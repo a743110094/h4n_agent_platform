@@ -1,0 +1,12 @@
+# 本地验收 override：本机 5432(local postgres)/6379(valkey)/8080 已被占用，
+# 只改宿主机侧映射端口，容器内部仍走 5432/6379/8080，服务互连不受影响。
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:15432:5432"
+  redis:
+    ports: !override
+      - "127.0.0.1:16379:6379"
+  worker:
+    ports: !override
+      - "127.0.0.1:18080:8080"

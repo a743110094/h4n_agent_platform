@@ -17,6 +17,11 @@ FROM node:22-bookworm-slim AS build
 
 WORKDIR /build
 
+# openssl：Prisma generate 靠它探测 libssl 版本（缺了会退成 openssl-1.1.x，
+# 与运行时 Debian bookworm 的 3.0 不匹配，引擎就找不到）。
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # 先拷 package.json 利用缓存层
 COPY package.json package-lock.json* ./
 

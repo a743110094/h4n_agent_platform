@@ -12,6 +12,9 @@
 
 generator client {
   provider = "prisma-client-js"
+  // 显式带上部署目标，避免 build 与 runtime 的 libssl 版本不一致导致引擎找不到。
+  // 运行时镜像基于 Debian bookworm（openssl 3.0）；native 供本机开发/测试。
+  binaryTargets = ["native", "linux-arm64-openssl-3.0.x", "debian-openssl-3.0.x"]
 }
 
 datasource db {
