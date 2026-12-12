@@ -261,6 +261,7 @@ function onDevUsernameChange(event) {
     </nav>
 
     <div class="sidebar-foot">
+      <button v-if="state.features.mcp" type="button" class="navrow" @click="togglePanel('mcp')">MCP 服务器</button>
       <button type="button" class="navrow" @click="togglePanel('skills')">
         <AppIcon name="puzzle" :size="16" /><span>技能</span>
         <span class="pill">{{ state.skills.length || '–' }}</span>

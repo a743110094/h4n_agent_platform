@@ -7,6 +7,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { assertPublicHttpsUrl } from './mcp/validate.js'
 
 /**
  * 从文件里补齐环境变量。
@@ -464,6 +465,24 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
       enabled: bool(env.AGENTS_ENABLED, true),
     },
 
+    /**
+     * MCP 服务器（远程 streamable HTTP）。
+     *
+     * 一期**不支持 stdio**：那会在平台容器里起任意进程、越过沙盒隔离，比
+     * SANDBOX_MODE=local 还开，所以连部署开关都不留（见 src/mcp/validate.js）。
+     * `MCP_ENABLED=0` 时接口 404、运行时不挂扩展 —— 行为与接这个功能之前完全一致。
+     */
+    mcp: {
+      enabled: bool(env.MCP_ENABLED, false),
+      allowedUrls: csvExact(env.MCP_ALLOWED_URLS).map(assertPublicHttpsUrl),
+      maxServers: num(env.MCP_MAX_SERVERS, 10),
+      /**
+       * 首轮 prompt 等服务器连上的上限（毫秒）。0 = 不等，工具连上之后才出现。
+       * 这是"服务器很慢"与"用户干等"之间的那个旋钮。
+       */
+      startupWaitMs: num(env.MCP_STARTUP_WAIT_MS, 10_000),
+    },
+
     cron: {
       // 关掉之后接口仍在（能看能改），只是不会自动触发 —— 与"调度副本"分开控制
       enabled: bool(env.CRON_ENABLED, true),
@@ -795,6 +814,14 @@ function validate(config) {
   }
   if (config.artifacts.maxBytes < 1024) errors.push(`ARTIFACT_MAX_BYTES 太小（当前 ${config.artifacts.maxBytes}），至少 1024`)
   if (config.artifacts.maxVersions < 1) errors.push(`ARTIFACT_MAX_VERSIONS 至少为 1，当前 ${config.artifacts.maxVersions}`)
+
+  // 上限不是拍脑袋：每台服务器都是一组会进模型工具声明的工具，几十台就等于把提示词塞满
+  if (!(config.mcp.maxServers >= 1 && config.mcp.maxServers <= 50)) {
+    errors.push(`MCP_MAX_SERVERS 必须落在 1~50，当前 ${config.mcp.maxServers}`)
+  }
+  if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
+    errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
+  }
 
   if (config.userWorkspace.root && !path.isAbsolute(config.userWorkspace.root)) {
     errors.push(`USER_WORKSPACE_ROOT 必须是绝对路径，当前 ${config.userWorkspace.root}`)
