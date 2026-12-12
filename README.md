@@ -40,11 +40,11 @@ AgentPod is a **server-side, multi-tenant AI agent service** powered by the [pi]
 ### Local Development
 
 The agent runs on the host (edit, restart, no image rebuild); its dependencies — the sandbox
-cluster and MySQL — run in containers. **The database is not optional**: structured data lives
-only in MySQL, there is no file mode (see [MySQL](#mysql-required) for why).
+cluster and PostgreSQL — run in containers. **The database is not optional**: structured data lives
+only in PostgreSQL, there is no file mode (see [PostgreSQL](#postgresql-required) for why).
 
 ```bash
-# Dependencies: worker + manager + redis + mysql
+# Dependencies: worker + manager + redis + postgres
 docker compose -f docker-compose.dev.yml up -d
 
 # Install and build the web UI (only needed once, or after changing web/)
@@ -54,7 +54,7 @@ npm run web:build
 # Configure and start the agent
 cp .env.example .env.dev
 # Change these lines (each one is marked "本地开发：" in the file):
-#   MYSQL_HOST=localhost
+#   DATABASE_URL=postgresql://user:pass@localhost:5432/agentpod?schema=public
 #   SANDBOX_MANAGER_URL=http://localhost:3000
 #   SANDBOX_MANAGER_CODE=dev-api-code
 #   LLM_MODE=faux
@@ -69,7 +69,7 @@ npm run dev
 half-lists that never reminded each other, so a few switches only ever existed in one of them).
 Its values are written for the full-stack deployment — containers find each other by service
 name — which is why local development needs the edits above; every such line is marked in place.
-The defaults cannot simply be `localhost`: compose feeds `.env` into `${MYSQL_HOST:-mysql}` for
+The defaults cannot simply be `localhost`: compose feeds `.env` into `${DATABASE_URL:-...}` for
 interpolation, so the agent container would try to reach itself.
 
 `LLM_MODE=faux` is a mock model — no API key, no network — but it **never calls a tool**, so
@@ -80,8 +80,8 @@ self-registration too, turn on `AUTH_ALLOW_REGISTER=1`, `REGISTER_VERIFY_EMAIL=1
 instead of sending it.
 
 `npm test` does **not** need a database: the store tests run against an in-memory double
-(`test/helpers/memory-storage.js`). Point `AP_TEST_MYSQL_URL` at a scratch database to additionally
-run the storage contract against real MySQL — CI should do that, since it is what catches the double
+(`test/helpers/memory-storage.js`). Point `AP_TEST_POSTGRES_URL` at a scratch database to additionally
+run the storage contract against real PostgreSQL — CI should do that, since it is what catches the double
 drifting from the real backend.
 
 ### Full Stack Deployment
@@ -219,10 +219,10 @@ See [`.env.example`](.env.example) for the complete annotated reference.
 | Variable | Values | Description |
 |----------|--------|-------------|
 | `AUTH_MODE` | `password` \| `dev` | `password`: built-in username/password + JWT sessions. `dev`: trusts `X-Username` header (local only) |
-| `LLM_MODE` | `platform` \| `db` \| `direct` \| `faux` | Model provider. `platform`: fetch the list and each user's llmToken from the backend. `db`: the list admins configure in the console, stored in MySQL and scoped by user group (see [Model configuration and user groups](#model-configuration-and-user-groups)). `direct`: connect to any OpenAI-compatible endpoint (local integration only). `faux`: mock model |
+| `LLM_MODE` | `platform` \| `db` \| `direct` \| `faux` | Model provider. `platform`: fetch the list and each user's llmToken from the backend. `db`: the list admins configure in the console, stored in PostgreSQL and scoped by user group (see [Model configuration and user groups](#model-configuration-and-user-groups)). `direct`: connect to any OpenAI-compatible endpoint (local integration only). `faux`: mock model |
 | `LLM_CONFIG_SECRET` | passphrase | Only meaningful under `LLM_MODE=db`: encrypts model API keys at rest. Empty = stored in plaintext |
 | `SANDBOX_MODE` | `manager` \| `http` \| `local` \| `none` | Execution backend. `manager`: cluster with ticket-based auth (recommended). `http`: direct worker connection. `local`: in-process (dev only) |
-| `MYSQL_HOST` etc. | — | **Required.** Sessions, projects, long-term memory, artifacts, shares/market, cron and accounts all live in the database — see the MySQL section below |
+| `DATABASE_URL` | — | **Required.** PostgreSQL connection string; sessions, projects, long-term memory, artifacts, shares/market, cron and accounts all live in the database — see the PostgreSQL section below |
 
 ### Feature Toggles
 
@@ -270,51 +270,45 @@ one plain-text message.
 | `MAIL_FROM` / `MAIL_FROM_NAME` | Sender. An empty `MAIL_FROM` falls back to `MAIL_SMTP_USER` |
 | `MAIL_TLS_REJECT_UNAUTHORIZED` | Default `1`. Turning it off lets this hop be intercepted — and the message carries the code. Forbidden in production |
 
-### MySQL (required)
+### PostgreSQL (required)
 
-**Structured data lives only in the database — there is no file mode.** Sessions, projects,
-long-term memory, artifacts, shares/market, cron, accounts and cron credentials are all in MySQL.
+**Structured data lives only in PostgreSQL — there is no file mode.** Sessions, projects,
+long-term memory, artifacts, shares/market, cron, accounts and cron credentials are all in the
+database. Prisma is the ORM; the schema is managed by Prisma Migrate
+([`prisma/schema.prisma`](prisma/schema.prisma)).
 
-The schema is brought up to date at startup — no manual import, and no separate upgrade step:
+The schema is created/upgraded automatically — no manual import:
 
 | Step | Where | Applies to |
 |------|-------|------------|
-| Create | [`src/persistence/schema.sql`](src/persistence/schema.sql) + [`src/sessions/schema.sql`](src/sessions/schema.sql) | New databases. All `CREATE TABLE IF NOT EXISTS`, safe to re-run |
-| Alter | [`src/persistence/migrations/`](src/persistence/migrations/) | Existing databases. Applied in filename order, recorded in `ap_schema_migration` so each runs once |
-| Verify | automatic at startup | Columns declared in schema.sql are checked against `information_schema`; **a missing column refuses to start** |
+| Create / alter | [`prisma/schema.prisma`](prisma/schema.prisma) + [`prisma/migrations/`](prisma/migrations/) | new and existing databases, applied by `prisma migrate deploy` |
+| Run migrations | automatically at container startup (`npx prisma migrate deploy`) | already-applied migrations are skipped; safe to re-run |
 
-Alters can't live in schema.sql: `CREATE TABLE IF NOT EXISTS` is a complete no-op against a table
-that already exists, so a change written there never happens on an existing database. Every schema
-change is therefore written in both places — schema.sql says *what the table should look like*,
-migrations/ says *how to get there from the previous shape*. Neither omission is silent: a missing
-migration fails the startup check and names the missing column, and a missing schema.sql update
-fails the consistency test in `test/migrations.test.js`.
-
-⚠️ Migrations must be **backward compatible** (add columns and indexes; never drop or rename): a
-failed deploy rolls the code back automatically, but it does not roll back a migration that already
-ran. See [`migrations/README.md`](src/persistence/migrations/README.md) before writing one.
+To change the schema: edit `schema.prisma` → `npx prisma migrate dev --name <desc>` (generates and
+applies a migration locally) → commit the new directory under `prisma/migrations/`. On deploy the
+container runs `prisma migrate deploy` on startup. Migrations must be **backward compatible** (add
+columns and indexes; never drop or rename): a failed deploy rolls the code back automatically, but it
+does not roll back a migration that already ran.
 
 ```bash
-docker compose up -d      # ships a mysql service; agent waits for its healthcheck
+docker compose up -d      # ships a postgres service; agent waits for its healthcheck and migrates
 ```
 
-The container port binds to loopback only (`MYSQL_BIND`): a database shouldn't become reachable
+The container port binds to loopback only (`PG_PORT`): a database shouldn't become reachable
 from the LAN just because someone ran a compose file.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MYSQL_HOST` / `MYSQL_PORT` | — / `3306` | |
-| `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | — | |
-| `MYSQL_CONNECTION_LIMIT` | `10` | The whole process **shares one pool** (separate pools per store would make this number meaningless, and multiply out to saturate the database across replicas) |
+| `DATABASE_URL` | — | **Required.** PostgreSQL connection string, e.g. `postgresql://user:pass@host:5432/agentpod?schema=public` |
+| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `agentpod` | Used only to initialise the bundled postgres container |
+| `PG_PORT` / `PG_BIND` | `5432` / `127.0.0.1` | Host port mapping and bind address |
 
-**Why the file mode was dropped**: supporting two backends costs something at *every* change — each
-storage operation has to be written twice, plus a contract test to pin them together, and the
-semantic differences between them only surface in production. On top of that the file backend could
-only ever be "fine on a single replica": its read-modify-write serialises within one process, with no
-cross-replica lock, so two replicas editing the same record have the later write clobber the earlier
-one; and being local disk, the same person hitting a different replica sees different history. MySQL
-does read-modify-write in a transaction with row locks, which holds across replicas. The long form is
-in the header of [`src/persistence/storage.js`](src/persistence/storage.js).
+**Why a single backend**: supporting two backends costs something at *every* change — each storage
+operation has to be written twice, plus a contract test to pin them together, and the semantic
+differences only surface in production. So only PostgreSQL is supported, with Prisma absorbing the
+dialect differences at the ORM layer. Cross-replica consistency relies on database transactions and
+row locks. The long form is in the header of
+[`src/persistence/storage.js`](src/persistence/storage.js).
 
 ⚠️ **No automatic migration.** Upgrading from a version that stored data under `DATA_DIR` will *not*
 move those sessions, projects, memories or artifacts into the database — they stay where they are and
@@ -327,7 +321,7 @@ that is a shared-filesystem job.
 
 ### Model configuration and user groups
 
-Under `LLM_MODE=db` the model list lives in MySQL and admins maintain it from **Admin console → Models**.
+Under `LLM_MODE=db` the model list lives in PostgreSQL and admins maintain it from **Admin console → Models**.
 Changes take effect **immediately, no restart**:
 
 | Field | Notes |
@@ -651,7 +645,7 @@ src/                    Core agent service
 ├── http/               Routes, SSE streaming, graceful shutdown
 ├── identity/           Authentication (password JWT / dev header) + user groups
 ├── models/             LLM provider client, model factory, retry logic, admin-configured model list
-├── sessions/           Session store (memory / file / mysql)
+├── sessions/           Session store (PostgreSQL)
 ├── artifacts/          Versioned multi-file artifacts (metadata + per-version file tree)
 ├── memory/             Long-term memory (MEMORY.md + optimistic locking)
 ├── projects/           Project management (grouping + instructions)
@@ -716,7 +710,7 @@ Run `npm run check:isolation` to verify the static rules. The check runs in CI a
 - **Frontend**: Vue 3 + Vite
 - **Sandbox**: Linux namespaces + cgroups (PID/mount/network/uts/ipc isolation)
 - **Manager**: Fastify + TypeScript + Redis
-- **Database**: MySQL (optional, for multi-replica session storage)
+- **Database**: PostgreSQL (Prisma)
 - **Container**: Docker + Docker Compose
 
 ## Contributing

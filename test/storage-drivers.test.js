@@ -18,9 +18,11 @@
  * ── 本地没有 MySQL 时 ───────────────────────────────────────────────────
  *
  * mysql 那一遍整块跳过，并且**说出来**；替身那一遍照跑，所以刚 clone 下来的仓库
- * `npm test` 仍然全绿。CI 上把 AP_TEST_MYSQL_URL 指到一个测试库就能跑全：
+ * `npm test` 仍然全绿。CI 上把 AP_TEST_POSTGRES_URL 指到一个测试库就能跑全：
  *
- *   AP_TEST_MYSQL_URL=mysql://aptest:aptest@127.0.0.1:13306/agentpod_test npm test
+ *   AP_TEST_POSTGRES_URL=postgresql://lrx:123456@127.0.0.1:5432/agentpod_test npm test
+ *
+ * 表结构由 prisma migrate 建：先把该 URL 设进 DATABASE_URL 跑一次 `prisma migrate deploy`。
  */
 import { test, describe, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -34,29 +36,12 @@ import { createUserStore } from '../src/identity/user-store.js'
 
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {}, child() { return silentLogger } }
 
-/** `mysql://user:pass@host:port/db` → config.mysql 那几个字段 */
-function parseMysqlUrl(raw) {
-  if (!raw) return null
-  try {
-    const url = new URL(raw)
-    return {
-      host: url.hostname,
-      port: Number(url.port || 3306),
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-      database: url.pathname.replace(/^\//, ''),
-      connectionLimit: 4,
-    }
-  } catch {
-    return null
-  }
-}
-
-const MYSQL = parseMysqlUrl(process.env.AP_TEST_MYSQL_URL)
+/** PostgreSQL 连接串由 AP_TEST_POSTGRES_URL 提供（不设就跳过真库那一遍，绝不用 DATABASE_URL 误伤真实库） */
+const PG_URL = process.env.AP_TEST_POSTGRES_URL || ''
 
 function buildConfig() {
   return {
-    mysql: MYSQL || { host: '', port: 3306, user: '', password: '', database: '', connectionLimit: 4 },
+    database: { url: PG_URL },
     auth: { mode: 'password', password: { users: '', sessionTtlHours: 24, allowRegister: false } },
     memory: { enabled: true },
     projects: { enabled: true },
@@ -67,25 +52,26 @@ function buildConfig() {
 
 /** 每个用例前把上一条留下的东西清干净，两边各按各的方式 */
 async function wipe(driver, storage) {
-  if (driver !== 'mysql') return storage.reset()
-  for (const table of ['ap_kv', 'ap_doc', 'ap_artifact_file', 'ap_usage']) {
-    await storage.pool.query(`DELETE FROM ${table}`)
-  }
-  return undefined
+  if (driver !== 'postgres') return storage.reset()
+  const c = storage.client
+  await c.kv.deleteMany()
+  await c.doc.deleteMany()
+  await c.artifactFile.deleteMany()
+  await c.usage.deleteMany()
 }
 
 /** 同一份用例，替身与真库各跑一遍 */
 function forEachDriver(title, define) {
-  for (const driver of ['memory', 'mysql']) {
-    const skip = driver === 'mysql' && !MYSQL
-      ? '未设置 AP_TEST_MYSQL_URL —— 跳过真库那一遍（本地没有数据库时这是正常的；CI 上必须跑）'
+  for (const driver of ['memory', 'postgres']) {
+    const skip = driver === 'postgres' && !PG_URL
+      ? '未设置 AP_TEST_POSTGRES_URL —— 跳过真库那一遍（本地没有数据库时这是正常的；CI 上必须跑）'
       : false
 
     describe(`${title}（${driver}）`, { skip }, () => {
       let storage
 
       before(async () => {
-        storage = driver === 'mysql'
+        storage = driver === 'postgres'
           ? await createStorage({ config: buildConfig(driver), logger: silentLogger })
           : createMemoryStorage()
       })

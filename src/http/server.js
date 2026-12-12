@@ -392,8 +392,8 @@ export function createServer({
            */
           runResume: typeof runService.attach === 'function',
         },
-        // 只有 mysql 一种，报出来是给运维确认"我确实连着库"
-        storage: 'mysql',
+        // 只有 postgres 一种，报出来是给运维确认"我确实连着库"
+        storage: 'postgres',
       })
     }
     if (url.pathname === '/metrics.json') {

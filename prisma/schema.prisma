@@ -89,7 +89,7 @@ model CloudSession {
   pinned     Boolean  @default(false)
   archived   Boolean  @default(false)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@id([username, sessionKey])
   @@index([username, updatedAt(sort: Desc)], map: "idx_username_updated")

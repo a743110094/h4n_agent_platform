@@ -40,14 +40,14 @@ async function main() {
   /**
    * 结构化存储的后端。**先于所有 store 建起来**，因为它们全都从它拿能力。
    *
-   * mysql 驱动会在这里连库并建表 —— 连不上就当场抛，服务起不来。
+   * Prisma 会在这里连库（表结构由 migrate deploy 预先建好）—— 连不上就当场抛，服务起不来。
    * 那是有意的：起来了但第一次写数据才报错，用户看到的是一条业务失败，
    * 而运维在部署日志里什么都看不到。
    */
   const storage = await createStorage({ config, logger })
 
-  // 会话与其余数据共用同一个连接池（mysql 驱动下），理由见 src/persistence/mysql.js
-  const store = await createSessionStore({ config, logger, pool: storage.pool || null })
+  // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
+  const store = await createSessionStore({ config, logger, client: storage.client || null })
 
   /**
    * 模型清单与用户分组。
@@ -89,7 +89,7 @@ async function main() {
   const usage = createUsageStore({ storage, logger })
 
   /**
-   * 结构化状态：全部按 username 分区，全部走同一个 storage 后端（MySQL）。
+   * 结构化状态：全部按 username 分区，全部走同一个 storage 后端（PostgreSQL）。
    *
    * 它们**不再各自决定存哪儿** —— 从前每个 store 自己拼路径、自己 writeAtomic，
    * 于是"接了数据库"这件事只完成了会话那一份，剩下几份仍然绑在本地盘上。
@@ -189,11 +189,11 @@ async function main() {
   logger.info('云端 Agent 已启动', {
     port: config.port,
     nodeEnv: config.nodeEnv,
-    // 只有路径和条数 —— 这个文件里有 SANDBOX_MANAGER_CODE / MYSQL_PASSWORD
+    // 只有路径和条数 —— 这个文件里有 SANDBOX_MANAGER_CODE / DATABASE_URL
     envFile: config.envFile.path ? `${config.envFile.path}（${config.envFile.keys} 项）` : '未使用（全靠环境变量）',
     authMode: config.auth.mode,
     llmMode: config.llm.mode,
-    storage: `mysql（${config.mysql.user}@${config.mysql.host}:${config.mysql.port}/${config.mysql.database}）`,
+    storage: 'postgres（Prisma）',
     memory: memory.enabled
       ? (memoryCapture.enabled
         ? `开（自动抓取：攒批 ${Math.round(config.memory.captureQuietMs / 1000)}s / ${config.memory.captureMaxTurns} 轮）`

@@ -32,7 +32,7 @@ function withDir(fn) {
  * password 和 platform，各自还要求 CONSOLE_USERS 和 SPEED_API_BASE。
  * dev + faux 是最省事的一对，而且与这组用例要测的东西完全无关。
  */
-const BASE = { SANDBOX_MODE: 'none', AUTH_MODE: 'dev', LLM_MODE: 'faux', MYSQL_HOST: 'db.example', MYSQL_USER: 'ap', MYSQL_DATABASE: 'ap' }
+const BASE = { SANDBOX_MODE: 'none', AUTH_MODE: 'dev', LLM_MODE: 'faux', DATABASE_URL: 'postgresql://u:p@localhost:5432/ap' }
 
 describe('从文件读配置', () => {
   test('默认读 <cwd>/.env', () => {
@@ -118,18 +118,18 @@ describe('从文件读配置', () => {
     withDir((dir) => {
       writeFileSync(
         path.join(dir, '.env'),
-        '# 注释\n\nARTIFACT_ALLOWED_ORIGINS=https://cdn.example.com,https://esm.example.com\nMYSQL_PASSWORD=a=b=c\n',
+        '# 注释\n\nARTIFACT_ALLOWED_ORIGINS=https://cdn.example.com,https://esm.example.com\nLLM_CONFIG_SECRET=a=b=c\n',
       )
-      const config = loadConfig({ cwd: dir, env: { ...BASE, SESSION_STORE: 'mysql', MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_DATABASE: 'd' } })
+      const config = loadConfig({ cwd: dir, env: { ...BASE } })
       assert.deepEqual(config.artifacts.allowedOrigins, ['https://cdn.example.com', 'https://esm.example.com'])
-      assert.equal(config.mysql.password, 'a=b=c', '值里的等号被截断了')
+      assert.equal(config.llm.configSecret, 'a=b=c', '值里的等号被截断了')
     })
   })
 
   test('启动日志用的那份摘要**不含任何值**', () => {
-    // 这个文件里躺着 SANDBOX_MANAGER_CODE / MYSQL_PASSWORD
+    // 这个文件里躺着 SANDBOX_MANAGER_CODE / LLM_CONFIG_SECRET
     withDir((dir) => {
-      writeFileSync(path.join(dir, '.env'), 'MYSQL_PASSWORD=super-secret-value\n')
+      writeFileSync(path.join(dir, '.env'), 'LLM_CONFIG_SECRET=super-secret-value\n')
       const config = loadConfig({ cwd: dir, env: { ...BASE } })
       assert.equal(JSON.stringify(config.envFile).includes('super-secret-value'), false)
       assert.equal(config.envFile.keys, 1)

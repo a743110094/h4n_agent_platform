@@ -377,34 +377,30 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
 
     /*
      * 这里曾经有一个 `dataDir`（DATA_DIR）—— 不接数据库时会话、记忆、项目、
-     * 定时任务的落地处。结构化数据只存 MySQL 之后它没有任何消费者了，删掉。
+     * 定时任务的落地处。结构化数据只存 PostgreSQL 之后它没有任何消费者了，删掉。
      *
      * 仍然写盘的只剩**会话工作区与用户技能**，那套走 USER_WORKSPACE_ROOT
      * （见下面 userWorkspace），与这个变量无关。
      */
 
     /**
-     * MySQL 连接。**必填** —— 本服务的结构化数据只存数据库。
+     * PostgreSQL 连接（DATABASE_URL）。**必填** —— 本服务的结构化数据只存数据库。
      *
      * 会话、项目、长期记忆、作品、分享/市场、定时任务、账号、定时任务凭据，
-     * 全在库里。曾经有过一个 `file` 驱动和一个 `STORAGE_DRIVER` 开关，去掉了：
-     * 同时维护两套后端的成本落在**每一处**改动上，而文件那套永远只能是
-     * "单副本时能用"。理由展开见 src/persistence/storage.js 的文件头。
+     * 全在库里。曾经支持过 file/mysql 驱动，都去掉了：同时维护多套后端的成本
+     * 落在**每一处**改动上，而文件那套永远只能是"单副本时能用"。现在只留
+     * PostgreSQL 一种，表结构由 Prisma Migrate 管理（见 prisma/schema.prisma）。
+     * 理由展开见 src/persistence/storage.js 的文件头。
      *
      * ⚠️ 不进库的只有一样：**会话工作区与用户技能**（USER_WORKSPACE_ROOT）。
-     * 那些要被整目录 stage 进沙盒、大小没有上限，属于共享文件系统的活，
-     * 塞进数据库只会把连接池卡死。见 src/workspace/store.js。
+     * 那些要被整目录 stage 进沙盒、大小没有上限，属于共享文件系统的活。
      *
-     * 整个进程**共用一个连接池**（见 src/persistence/mysql.js）：各建各的池会让
-     * connectionLimit 变成一个没人算得清的数字，多副本一乘就把数据库打满。
+     * 整个进程**共用一个 PrismaClient**（见 src/persistence/prisma.js）。
      */
-    mysql: {
-      host: str(env.MYSQL_HOST),
-      port: num(env.MYSQL_PORT, 3306),
-      user: str(env.MYSQL_USER),
-      password: str(env.MYSQL_PASSWORD),
-      database: str(env.MYSQL_DATABASE),
-      connectionLimit: num(env.MYSQL_CONNECTION_LIMIT, 10),
+    database: {
+      // PostgreSQL 连接串。唯一的结构化存储后端（由 Prisma 管理 schema）。
+      // 例：postgresql://user:pass@host:5432/agentpod?schema=public
+      url: str(env.DATABASE_URL),
     },
 
     sessions: {
@@ -412,7 +408,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
        * 只剩这一个值，留着是因为 `/healthz` 与调试信息里都在报它。
        * SESSION_STORE 那个环境变量已经取消 —— 配了也不再有任何效果。
        */
-      driver: 'mysql',
+      driver: 'postgres',
 
       /**
        * 会话第一轮时，让模型看着用户那句话起个标题。
@@ -804,12 +800,8 @@ function validate(config) {
    * 在启动时拦掉，而不是等第一次写数据才报错：后者的表现是服务起来了、
    * /healthz 全绿、用户发第一条消息时炸，而运维在部署日志里什么都没看到。
    */
-  const { host, user, database } = config.mysql
-  if (!host || !user || !database) {
-    errors.push('必须配置 MYSQL_HOST / MYSQL_USER / MYSQL_DATABASE：本服务的会话、项目、记忆、作品、账号都存在数据库里')
-  }
-  if (config.mysql.connectionLimit < 1) {
-    errors.push(`MYSQL_CONNECTION_LIMIT 至少为 1，当前 ${config.mysql.connectionLimit}`)
+  if (!config.database.url) {
+    errors.push('必须配置 DATABASE_URL（PostgreSQL 连接串）：本服务的会话、项目、记忆、作品、账号都存在数据库里')
   }
 
   // 生产环境的死线

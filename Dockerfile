@@ -37,8 +37,11 @@ RUN cd web && \
     fi
 
 # 拷入源码并构建前端
+COPY prisma/ ./prisma/
 COPY src/ ./src/
 COPY web/ ./web/
+# 生成 Prisma Client（产物落在 node_modules/.prisma + @prisma/client）
+RUN npx prisma generate
 RUN cd web && npm run build && rm -rf node_modules
 RUN test -f web/dist/index.html
 
@@ -76,6 +79,8 @@ COPY --from=build /build/package.json ./
 # 源码 + 前端产物
 COPY --from=build /build/src/ ./src/
 COPY --from=build /build/web/dist/ ./web/dist/
+# Prisma schema 与迁移：运行时 entrypoint 靠 `prisma migrate deploy` 建/升级表
+COPY --from=build /build/prisma/ ./prisma/
 
 # 技能资产
 COPY managed-skills/ ./managed-skills/
@@ -97,6 +102,8 @@ USER agent
 
 EXPOSE 8787
 
-# tini 处理僵尸进程回收与信号转发
+# tini 处理僵尸进程回收与信号转发。
+# 启动前先跑 Prisma Migrate（幂等：已应用的迁移会跳过），再起服务。
+# DATABASE_URL 由环境提供（见 .env / docker-compose）。
 ENTRYPOINT ["tini", "--"]
-CMD ["node", "src/index.js"]
+CMD ["sh", "-c", "npx prisma migrate deploy && exec node src/index.js"]

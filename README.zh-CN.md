@@ -39,12 +39,12 @@ AgentPod 是一个**服务端多租户 AI Agent 服务**，基于 [pi](https://g
 
 ### 本地开发
 
-agent 跑在宿主机（改完重启即可，不用重新构建镜像），它的依赖 —— 沙盒集群和 MySQL ——
+agent 跑在宿主机（改完重启即可，不用重新构建镜像），它的依赖 —— 沙盒集群和 PostgreSQL ——
 跑在容器里。**数据库不是可选项**：结构化数据只存数据库，没有文件模式
-（理由见 [MySQL 一节](#mysql必需)）。
+（理由见 [PostgreSQL 一节](#postgresql必需)）。
 
 ```bash
-# 依赖：worker + manager + redis + mysql
+# 依赖：worker + manager + redis + postgres
 docker compose -f docker-compose.dev.yml up -d
 
 # 安装并构建前端（只需执行一次，修改 web/ 后需要重新构建）
@@ -54,7 +54,7 @@ npm run web:build
 # 配置并启动 agent
 cp .env.example .env.dev
 # 改这几行（文件里每一处都标着「本地开发：」）：
-#   MYSQL_HOST=localhost
+#   DATABASE_URL=postgresql://user:pass@localhost:5432/agentpod?schema=public
 #   SANDBOX_MANAGER_URL=http://localhost:3000
 #   SANDBOX_MANAGER_CODE=dev-api-code
 #   LLM_MODE=faux
@@ -68,7 +68,7 @@ npm run dev
 **配置只有 `.env.example` 一份**（从前还有个 `.env.dev.template`，两份各列一半、
 谁也不提醒谁，结果是有几个开关只存在于其中一份里）。它的取值按全栈部署给
 ——容器之间用服务名互相找——所以本地开发要改上面那几行，文件里每一处都就地标了。
-不能反过来把默认值写成 `localhost`：compose 会把 `.env` 读进 `${MYSQL_HOST:-mysql}`
+不能反过来把默认值写成 `localhost`：compose 会把 `.env` 读进 `${DATABASE_URL:-...}`
 做插值，agent 容器会去连它自己。
 
 `LLM_MODE=faux` 是假模型，不需要 API 密钥和网络，但它**不会调用任何工具** ——
@@ -78,8 +78,8 @@ npm run dev
 把整封信连验证码一起打进服务日志。
 
 `npm test` **不需要数据库**：存储相关的用例跑在内存替身上
-（`test/helpers/memory-storage.js`）。把 `AP_TEST_MYSQL_URL` 指到一个测试库，
-存储契约会**额外**对真 MySQL 再跑一遍 —— CI 上应当这么做，那正是能抓出
+（`test/helpers/memory-storage.js`）。把 `AP_TEST_POSTGRES_URL` 指到一个测试库，
+存储契约会**额外**对真 PostgreSQL 再跑一遍 —— CI 上应当这么做，那正是能抓出
 "替身与真后端漂移"的地方。
 
 ### 全栈部署
@@ -220,7 +220,7 @@ sudo scripts/install-auto-deploy.sh --uninstall
 | `LLM_MODE` | `platform` \| `db` \| `direct` \| `faux` | 模型提供方式。`platform`：从平台后端按用户取清单与 llmToken。`db`：管理员在控制台里配的那份清单（存数据库，按用户分组开放，见下面「模型配置与用户分组」）。`direct`：直连 OpenAI 兼容端点（仅本地联调）。`faux`：假模型 |
 | `LLM_CONFIG_SECRET` | 一段口令 | 只在 `LLM_MODE=db` 下有用：模型 Key 的加密密钥。留空 = 明文入库 |
 | `SANDBOX_MODE` | `manager` \| `http` \| `local` \| `none` | 执行后端。`manager`：集群模式 + 票据鉴权（推荐）。`http`：直连 Worker。`local`：进程内执行（仅开发） |
-| `MYSQL_HOST` 等 | — | **必填**。会话、项目、长期记忆、作品、分享/市场、定时任务、账号全存数据库，见下面「MySQL」一节 |
+| `DATABASE_URL` | — | **必填**。PostgreSQL 连接串；会话、项目、长期记忆、作品、分享/市场、定时任务、账号全存数据库，见下面「PostgreSQL」一节 |
 
 ### 功能开关
 
@@ -267,45 +267,39 @@ sudo scripts/install-auto-deploy.sh --uninstall
 | `MAIL_FROM` / `MAIL_FROM_NAME` | 发件人。`MAIL_FROM` 留空就用 `MAIL_SMTP_USER` |
 | `MAIL_TLS_REJECT_UNAUTHORIZED` | 默认 `1`。关掉 = 这条链路可以被中间人接管，而信里带着验证码。生产下禁止关 |
 
-### MySQL（必需）
+### PostgreSQL（必需）
 
-**本服务的结构化数据只存数据库，没有文件模式。** 会话、项目、长期记忆、作品、
-分享/市场、定时任务、账号、定时任务凭据 —— 全在库里。
+**本服务的结构化数据只存 PostgreSQL，没有文件模式。** 会话、项目、长期记忆、作品、
+分享/市场、定时任务、账号、定时任务凭据 —— 全在库里。用 Prisma 作为 ORM，
+表结构由 Prisma Migrate 管理（[`prisma/schema.prisma`](prisma/schema.prisma)）。
 
-表结构由 agent 启动时自动对齐，不需要先手工导表，也没有单独的升级步骤：
+表结构自动建/升级，不需要手工导表：
 
 | 做什么 | 在哪 | 管谁 |
 |--------|------|------|
-| 建表 | [`src/persistence/schema.sql`](src/persistence/schema.sql) + [`src/sessions/schema.sql`](src/sessions/schema.sql) | 新库。全是 `CREATE TABLE IF NOT EXISTS`，可反复跑 |
-| 改表 | [`src/persistence/migrations/`](src/persistence/migrations/) | 老库。按文件名顺序执行，跑过的记在 `ap_schema_migration` 里不再跑 |
-| 核对 | 启动时自动 | 拿 schema.sql 声明的列去比 `information_schema`，**缺列就拒绝启动** |
+| 建表 / 改表 | [`prisma/schema.prisma`](prisma/schema.prisma) + [`prisma/migrations/`](prisma/migrations/) | 新旧库都靠 `prisma migrate deploy` 落地 |
+| 执行迁移 | 容器启动时自动（`npx prisma migrate deploy`） | 已应用的迁移自动跳过，可反复跑 |
 
-改表为什么不能写在 schema.sql 里：`CREATE TABLE IF NOT EXISTS` 对已经存在的表是
-彻底的空操作，写在那儿的改动在老库上一件都不会发生。所以一次改动两处都要写 ——
-schema.sql 说"这张表应该长什么样"，migrations/ 说"从旧形状怎么走到那儿"。
-写漏了不会安静过去：漏迁移则启动时核对不过并点名缺哪一列，漏 schema.sql 则
-`test/migrations.test.js` 里那条一致性检查不过。
-
-⚠️ 迁移必须**向后兼容**（只加列、加索引，不删不改名）：部署失败会自动回滚代码，
-但不会回滚已经执行的迁移。写迁移前先看 [`migrations/README.md`](src/persistence/migrations/README.md)。
+改表流程：改 `schema.prisma` → `npx prisma migrate dev --name <描述>`（本地生成迁移并应用）
+→ 提交 `prisma/migrations/` 下新生成的目录。部署时容器启动自动 `prisma migrate deploy`。
+迁移必须**向后兼容**（只加列、加索引，不删不改名）：部署失败会回滚代码，但不会回滚已执行的迁移。
 
 ```bash
-docker compose up -d      # 自带 mysql 服务，agent 等它健康检查通过再启动
+docker compose up -d      # 自带 postgres 服务，agent 等它健康检查通过后启动并自动迁移
 ```
 
-容器端口默认只监听回环（`MYSQL_BIND`）：数据库不该因为跑了一条 compose 就暴露在局域网上。
+容器端口默认只监听回环（`PG_PORT`）：数据库不该因为跑了一条 compose 就暴露在局域网上。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `MYSQL_HOST` / `MYSQL_PORT` | — / `3306` | |
-| `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | — | |
-| `MYSQL_CONNECTION_LIMIT` | `10` | 整个进程**共用一个连接池**（各建各的池会让这个数字失去意义，多副本一乘就把数据库打满） |
+| `DATABASE_URL` | — | **必填**。PostgreSQL 连接串，如 `postgresql://user:pass@host:5432/agentpod?schema=public` |
+| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `agentpod` | 仅供内置 postgres 容器初始化用 |
+| `PG_PORT` / `PG_BIND` | `5432` / `127.0.0.1` | 宿主机映射端口与监听地址 |
 
-**为什么去掉了文件模式**：同时维护两套后端的成本落在**每一处**改动上 —— 每加一个存储动作都要
-实现两遍、再写一条契约用例钉住它们一致，而两边的语义差异只在生产上现形。何况文件那套永远只能是
-"单副本时能用"：它的读改写只在进程内串行，跨副本没有锁，两个副本同时改同一条记录时后写的会盖掉
-先写的；而且它是本机磁盘，同一个人落到不同副本会看到不同的历史。MySQL 的读改写走事务 + 行锁，
-跨副本成立。展开的理由写在 [`src/persistence/storage.js`](src/persistence/storage.js) 的文件头。
+**为什么只留一种后端**：同时维护两套后端的成本落在**每一处**改动上 —— 每加一个存储动作都要
+实现两遍、再写一条契约用例钉住它们一致，而两边的语义差异只在生产上现形。所以只支持 PostgreSQL
+（用 Prisma 把方言差异收在 ORM 层）。跨副本一致性靠数据库事务 + 行锁。展开的理由写在
+[`src/persistence/storage.js`](src/persistence/storage.js) 的文件头。
 
 ⚠️ **旧数据不会自动搬迁**（与上面的表结构迁移是两回事）。从旧版本（数据落在 `DATA_DIR`
 的文件里）升上来时，那些会话、项目、记忆、作品**不会**被搬进数据库 —— 它们仍在原目录里，但服务不再读它。需要的话请自行导入，
@@ -619,7 +613,7 @@ src/                    Agent 主服务
 ├── http/               路由、SSE 流、优雅停机
 ├── identity/           身份认证（密码 JWT / dev 头信任）+ 用户分组
 ├── models/             大模型客户端、模型工厂、重试逻辑、管理台配的模型清单
-├── sessions/           会话存储（memory / file / mysql）
+├── sessions/           会话存储（PostgreSQL）
 ├── memory/             长期记忆（MEMORY.md + 乐观锁）
 ├── projects/           项目管理（分组 + 指令）
 ├── cron/               定时任务（5 段 cron + 时区）
@@ -685,7 +679,7 @@ npm run check:isolation
 - **前端**：Vue 3 + Vite
 - **沙盒**：Linux namespaces + cgroups（PID/mount/network/uts/ipc 隔离）
 - **管理台**：Fastify + TypeScript + Redis
-- **数据库**：MySQL（可选，多副本会话存储）
+- **数据库**：PostgreSQL（Prisma）
 - **容器化**：Docker + Docker Compose
 
 ## 参与贡献

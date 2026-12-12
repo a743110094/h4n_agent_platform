@@ -164,7 +164,7 @@ describe('历史里的压缩点', () => {
 describe('开关', () => {
   const BASE = {
     SANDBOX_MODE: 'none', AUTH_MODE: 'dev', LLM_MODE: 'faux',
-    MYSQL_HOST: 'db.example', MYSQL_USER: 'ap', MYSQL_DATABASE: 'ap',
+    DATABASE_URL: 'postgresql://ap:ap@db.example:5432/ap',
   }
   // cwd 指向一个不存在的目录：否则 loadConfig 会读到仓库根目录下真实的 .env
   const load = (extra = {}) => loadConfig({ env: { ...BASE, ...extra }, cwd: '/nonexistent' })
