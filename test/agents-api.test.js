@@ -53,7 +53,7 @@ async function startServer(dataDir, { config = buildConfig(dataDir) } = {}) {
       listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
     },
     store, agents,
-    mcp: { listAvailable: async () => [{ id: 'docs', name: 'Docs', description: '' }] },
+    mcp: { listAvailable: async ({ username }) => username === 'u1' ? [{ id: 'docs' }] : [] },
     metrics: { snapshot: () => ({}) },
   })
   await app.listen(0)
@@ -134,6 +134,10 @@ describe('增删改查', () => {
 
 describe('版本与乐观锁', () => {
   test('MCP bindings validate catalog membership and remain versioned', async () => {
+    const forged = { name: 'x', username: 'u1', mcpServerIds: ['docs'] }
+    assert.equal((await api.post('/v1/agents', forged, 'u2')).status, 400)
+    const other = await api.post('/v1/agents', { name: 'other' }, 'u2')
+    assert.equal((await api.patch(`/v1/agents/${other.body.agent.id}`, { ...forged, version: 1 }, 'u2')).status, 400)
     for (const mcpServerIds of [null, 'docs', [1], [''], [' docs'], ['docs', 'docs'], ['missing']]) {
       assert.equal((await api.post('/v1/agents', { name: 'x', mcpServerIds })).status, 400)
     }

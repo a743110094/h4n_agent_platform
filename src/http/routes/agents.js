@@ -10,11 +10,11 @@ import { Errors } from '../../errors.js'
 import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
 
 export function createAgentRoutes({ agents, config, mcp }) {
-  async function bindings(ids) {
+  async function bindings(username, ids) {
     if (ids === undefined) return undefined
     const selected = validateMcpServerIds(ids)
     if (selected.length) {
-      const available = new Set((mcp ? await mcp.listAvailable() : []).map(entry => entry.id))
+      const available = new Set((mcp ? await mcp.listAvailable({ username }) : []).map(entry => entry.id))
       if (selected.some(id => !available.has(id))) throw new Error('所选 MCP 服务不存在或未启用')
     }
     return selected
@@ -43,7 +43,7 @@ export function createAgentRoutes({ agents, config, mcp }) {
           systemPrompt: body.systemPrompt,
           skills: body.skills,
           tools: body.tools,
-          mcpServerIds: await bindings(body.mcpServerIds),
+          mcpServerIds: await bindings(subject.username, body.mcpServerIds),
         })
         return sendJson(res, 201, { ok: true, agent })
       } catch (error) {
@@ -81,7 +81,7 @@ export function createAgentRoutes({ agents, config, mcp }) {
           systemPrompt: body.systemPrompt,
           skills: body.skills,
           tools: body.tools,
-          mcpServerIds: await bindings(body.mcpServerIds),
+          mcpServerIds: await bindings(subject.username, body.mcpServerIds),
           archived: body.archived,
         })
         if (!updated) throw Errors.notFound('agent 不存在')

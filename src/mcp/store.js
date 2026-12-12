@@ -17,18 +17,26 @@ function masked(doc) {
   }])) }
 }
 
-const publicFields = { id: true, name: true, url: true, description: true, enabled: true, exposure: true, timeoutSeconds: true, toolExposure: true }
-const allFields = { ...publicFields, headers: true }
-const byName = { name: 'asc' }
+function identity(username) {
+  if (typeof username !== 'string' || !username.trim() || username !== username.trim()) throw new Error('Authenticated username required')
+}
+
+const publicFields = { id: true, code: true, visibility: true, name: true, url: true, description: true, enabled: true, exposure: true, timeoutSeconds: true, toolExposure: true }
+const allFields = { ...publicFields, headers: true, ownerId: true }
+const byCode = { code: 'asc' }
 const revision = { id: 1 }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-function entryFromRow({ name, timeoutSeconds, ...fields }) {
+function configFromRow({ code, name, id, visibility, ownerId, timeoutSeconds, ...fields }) {
   return Object.fromEntries(Object.entries({ ...fields, timeout: timeoutSeconds }).filter(([, v]) => v != null))
 }
 
-function rowData(name, entry) {
-  return { name, url: entry.url, description: entry.description ?? null, enabled: entry.enabled ?? null,
+function entryFromRow(row) {
+  return { ...configFromRow(row), id: row.id, name: row.name, visibility: row.visibility, owner_id: row.ownerId }
+}
+
+function rowData(code, entry) {
+  return { code, name: entry.name, visibility: entry.visibility, ownerId: entry.owner_id, url: entry.url, description: entry.description ?? null, enabled: entry.enabled ?? null,
     exposure: entry.exposure ?? null, timeoutSeconds: entry.timeout ?? null,
     headers: entry.headers ?? Prisma.DbNull, toolExposure: entry.toolExposure ?? Prisma.DbNull }
 }
@@ -44,17 +52,19 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
   const enabled = config.mcp?.enabled === true
   const policy = { maxServers: config.mcp?.maxServers || 10, allowedUrls: config.mcp?.allowedUrls }
 
-  async function available(selected) {
+  async function available(username, selected) {
+    identity(username)
     if (!enabled) return []
     const entries = []
     const rows = await db(() => client.mcpServer.findMany({ select: selected ? allFields : publicFields,
-      ...(selected && { where: { id: { in: selected } } }), orderBy: byName }))
+      where: { ...(selected && { id: { in: selected } }), AND: [
+        { OR: [{ visibility: 'public' }, { visibility: 'private', ownerId: username }] },
+        { OR: [{ enabled: true }, { enabled: null }] },
+      ] }, orderBy: byCode }))
     for (const row of rows) {
-      const { name } = row
-      const { id, ...entry } = entryFromRow(row)
-      if (entry.enabled === false) continue
+      const { code, id, visibility, name } = row
       try {
-        entries.push([name, id, cleanServers({ [name]: entry }, policy)[name]])
+        entries.push({ code, id, visibility, name, entry: cleanServers({ [code]: configFromRow(row) }, policy)[code] })
       } catch { logger.warn?.('跳过未通过当前安全策略的 MCP 配置', { name }) }
     }
     return entries
@@ -64,35 +74,40 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
     async get() {
       return db(() => client.$transaction(async tx => {
         const { version } = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
-        const rows = await tx.mcpServer.findMany({ select: allFields, orderBy: byName })
-        return masked({ version, mcpServers: Object.fromEntries(rows.map(row => [row.name, entryFromRow(row)])) })
+        const rows = await tx.mcpServer.findMany({ select: allFields, orderBy: byCode })
+        return masked({ version, mcpServers: Object.fromEntries(rows.map(row => [row.code, entryFromRow(row)])) })
       }, { isolationLevel: 'RepeatableRead' }))
     },
-    async listAvailable() { return (await available()).map(([name, id, entry]) => ({ id, name, description: entry.description ?? '' })) },
-    async loadForRun({ ids } = {}) {
+    async listAvailable({ username } = {}) { return (await available(username)).map(({ entry, ...summary }) => ({ ...summary, description: entry.description ?? '' })) },
+    async loadForRun({ username, ids } = {}) {
+      identity(username)
       if (!Array.isArray(ids) || !ids.length) return {}
       const selected = [...new Set(ids.filter(id => typeof id === 'string' && uuid.test(id)))]
       if (!selected.length) return {}
-      return Object.fromEntries((await available(selected)).map(([name, , entry]) => [name, entry]))
+      return Object.fromEntries((await available(username, selected)).map(({ code, entry }) => [code, entry]))
     },
-    async put({ version, mcpServers }) {
+    async put({ username, version, mcpServers }) {
+      identity(username)
       if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid version')
       if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers)) throw new Error('Invalid mcpServers')
-      const ids = new Map()
-      const incoming = cleanServers(Object.fromEntries(Object.entries(mcpServers).map(([name, { id, ...entry }]) => {
-        if (name !== name.trim() || name in Object.prototype) throw new Error('Invalid server name')
-        ids.set(name, id)
-        return [name, entry]
+      const metadata = new Map()
+      const incoming = cleanServers(Object.fromEntries(Object.entries(mcpServers).map(([code, { id, name, visibility, claimOwnership, ...entry }]) => {
+        if (!/^[a-z0-9_]{1,40}$/.test(code)) throw new Error('Code 只能是 1–40 位小写字母、数字或下划线')
+        if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Invalid display name')
+        if (visibility !== undefined && !['public', 'private'].includes(visibility)) throw new Error('Invalid visibility')
+        if (claimOwnership !== undefined && claimOwnership !== true) throw new Error('Invalid ownership claim')
+        metadata.set(code, { id, name: name.trim(), visibility, claimOwnership })
+        return [code, entry]
       })), policy)
       return client.$transaction(async tx => {
         const changed = await tx.mcpCatalogRevision.updateMany({ where: { ...revision, version }, data: { version: { increment: 1 } } })
         if (!changed.count) throw new McpVersionConflictError((await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version)
         const rows = await tx.mcpServer.findMany({ select: allFields })
         const previous = new Map(rows.map(row => [row.id, entryFromRow(row)]))
-        const names = new Map(rows.map(row => [row.name, row.id]))
+        const names = new Map(rows.map(row => [row.code, row.id]))
         const used = new Set()
         const servers = Object.fromEntries(Object.entries(incoming).map(([name, entry]) => {
-          let id = ids.get(name)
+          let { id, name: displayName, visibility, claimOwnership } = metadata.get(name)
           if (id === undefined) {
             if (names.has(name)) throw new Error('Existing server requires id')
             id = randomUUID()
@@ -100,12 +115,21 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
           used.add(id)
           const old = previous.get(id)
           const headers = Object.entries(entry.headers ?? {}).flatMap(([key, value]) => value !== MASK ? [[key, value]] : old?.url === entry.url && Object.hasOwn(old.headers ?? {}, key) ? [[key, old.headers[key]]] : [])
-          const result = { ...entry, id }
+          visibility ??= old?.visibility ?? 'private'
+          let owner = old ? old.owner_id : username
+          if (claimOwnership) {
+            if (old?.visibility !== 'public' || owner !== null || visibility !== 'private') throw new Error('Invalid ownership claim')
+            owner = username
+          }
+          if (visibility === 'private' && owner == null) throw new Error('Explicit ownership claim required')
+          const result = { ...entry, id, name: displayName, visibility, owner_id: owner }
           if (headers.length) result.headers = Object.fromEntries(headers)
           else delete result.headers
+          if (old?.visibility === 'private' && old.owner_id !== username && (names.get(name) !== id || !isDeepStrictEqual(old, result))) throw new Error('Private server modification requires owner')
           return [name, result]
         }))
         const removed = rows.filter(row => !used.has(row.id)).map(row => row.id)
+        if (rows.some(row => !used.has(row.id) && row.visibility === 'private' && row.ownerId !== username)) throw new Error('Private server deletion requires owner')
         if (removed.length) await tx.mcpServer.deleteMany({ where: { id: { in: removed } } })
         for (const [name, entry] of Object.entries(servers)) {
           const { id } = entry

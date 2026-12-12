@@ -19,8 +19,13 @@ export function createMcpTestStorage() {
       mcpServer: {
         findMany({ where, select, orderBy }) {
           reads.push({ where, select })
-          const rows = [...s.rows.values()].filter(r => !where || where.id.in.includes(r.id))
-          if (orderBy) rows.sort((a, b) => a.name.localeCompare(b.name))
+          const matches = (row, clause) => Object.entries(clause).every(([key, value]) => {
+            if (key === 'AND') return value.every(c => matches(row, c))
+            if (key === 'OR') return value.some(c => matches(row, c))
+            return value?.in ? value.in.includes(row[key]) : row[key] === value
+          })
+          const rows = [...s.rows.values()].filter(r => !where || matches(r, where))
+          if (orderBy) rows.sort((a, b) => a.code.localeCompare(b.code))
           return rows.map(r => Object.fromEntries(Object.keys(select).map(k => [k, r[k]])))
         },
         create({ data }) { writes.push(data.id); s.rows.set(data.id, normalize(data)) },

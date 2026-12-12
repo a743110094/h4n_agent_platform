@@ -97,3 +97,14 @@ MCP 界面 SHALL 使用与模型管理页一致的工具栏、列表和表单层
 - **WHEN** 两个管理员基于相同版本写入，或删除全部服务器
 - **THEN** 并发写入仅一个成功；冲突不产生部分变更；即使目录为空仍保留最新版本。
 
+### Requirement: Unique MCP code and owner
+系统 SHALL 为每台 MCP 保存唯一 code、visibility 和 owner_id，私有条目必须有所有者。
+
+#### Scenario: 新建或改名
+- **WHEN** 管理员创建 MCP 或修改已有条目的显示名
+- **THEN** 新建默认私有且归属当前账号，重复 code 被拒绝；修改显示名不改变工具命名空间或绑定 UUID。
+
+#### Scenario: 历史目录
+- **WHEN** 数据库升级
+- **THEN** 原条目迁为公共，保留 UUID，不伪造创建者。
+

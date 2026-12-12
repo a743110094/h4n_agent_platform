@@ -167,7 +167,7 @@ describe('agent profile 接进这一轮', () => {
     await agents.update({ username, agentId: agent.id, expectedVersion: 1, mcpServerIds: [] })
     await run()
     await run({ sessionKey: 'new', agentId: agent.id })
-    assert.deepEqual(catalogReads, [{ ids: ['docs'] }, { ids: ['docs'] }])
+    assert.deepEqual(catalogReads, [{ username, ids: ['docs'] }, { username, ids: ['docs'] }])
   })
 
   test('a missing pinned snapshot never grants newer MCP bindings, even on subsequent turns', async () => {
