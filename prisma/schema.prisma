@@ -1,0 +1,132 @@
+// AgentPod 结构化存储 —— PostgreSQL + Prisma
+//
+// 由 MySQL 迁移而来。表名 / 列名 / 主键与旧 schema 保持一致（用 @@map / @map），
+// 这样上层业务代码、契约测试里对字段形状的假设都不用改。
+//
+// 关键语义变化（相对 MySQL 版）：
+//   - ap_kv.payload：原 MEDIUMTEXT 存 JSON 字符串 → 这里用 jsonb（JavaSript 对象直接存取）。
+//     好处：PG 的 jsonb 有索引、能查询，(payload->>'field') 比 JSON_EXTRACT 干净得多。
+//   - 时间列：原 DATETIME(UTC) → timestamptz。PG 内部统一存 UTC，读出来带时区；
+//     "按 UTC 分天"用 date_trunc('day', created_at AT TIME ZONE 'UTC') 保证口径不变。
+//   - 自增主键：AUTO_INCREMENT → GENERATED (BigInt @default(autoincrement()))。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 通用 KV：账号 / 项目 / 定时任务 / 作品元信息 / 分享指针。
+/// payload 是任意 JSON；owner 就是 username（全局集合为空串）。
+model Kv {
+  collection String   @db.VarChar(32)
+  owner      String   @db.VarChar(64)
+  id         String   @db.VarChar(128)
+  payload    Json     @db.JsonB
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([collection, owner, id])
+  @@index([collection, owner], map: "idx_collection_owner")
+  @@map("ap_kv")
+}
+
+/// 整篇文档（长期记忆 MEMORY.md）。scope 空串=个人，否则 projectId。
+model Doc {
+  username  String   @db.VarChar(64)
+  scope     String   @default("") @db.VarChar(64)
+  kind      String   @default("memory") @db.VarChar(16)
+  content   String   @db.Text
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([username, kind, scope])
+  @@map("ap_doc")
+}
+
+/// 作品每一版的文件正文。每版是完整快照（非差量）。
+model ArtifactFile {
+  username   String   @db.VarChar(64)
+  artifactId String   @map("artifact_id") @db.VarChar(64)
+  version    Int
+  path       String   @db.VarChar(255)
+  content    String   @db.Text
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([username, artifactId, version, path])
+  @@map("ap_artifact_file")
+}
+
+/// Token 用量台账。一行 = 一次跑完的 run，只追加不更新。
+/// run_id 唯一：重试/重放同一个 run 不会记两遍。
+model Usage {
+  id              BigInt   @id @default(autoincrement())
+  username        String   @db.VarChar(64)
+  runId           String   @unique(map: "uk_run") @map("run_id") @db.VarChar(64)
+  source          String   @default("web") @db.VarChar(32)
+  modelId         String   @default("") @map("model_id") @db.VarChar(128)
+  inputTokens     BigInt   @default(0) @map("input_tokens")
+  outputTokens    BigInt   @default(0) @map("output_tokens")
+  cacheReadTokens BigInt   @default(0) @map("cache_read_tokens")
+  durationMs      Int      @default(0) @map("duration_ms")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt], map: "idx_created")
+  @@index([username, createdAt], map: "idx_username_created")
+  @@map("ap_usage")
+}
+
+/// 云端会话元数据。
+model CloudSession {
+  username   String   @db.VarChar(64)
+  sessionKey String   @map("session_key") @db.VarChar(128)
+  sessionId  String   @map("session_id") @db.VarChar(64)
+  title      String?  @db.VarChar(255)
+  entryCount Int      @default(0) @map("entry_count")
+  projectId  String   @default("") @map("project_id") @db.VarChar(64)
+  pinned     Boolean  @default(false)
+  archived   Boolean  @default(false)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([username, sessionKey])
+  @@index([username, updatedAt(sort: Desc)], map: "idx_username_updated")
+  @@index([username, projectId, updatedAt(sort: Desc)], map: "idx_username_project")
+  @@map("ap_cloud_session")
+}
+
+/// 会话正文（append-only JSONL 逐行）。
+model CloudSessionEntry {
+  id         BigInt   @id @default(autoincrement())
+  username   String   @db.VarChar(64)
+  sessionKey String   @map("session_key") @db.VarChar(128)
+  seq        Int
+  payload    String   @db.Text
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([username, sessionKey, seq], map: "uk_session_seq")
+  @@index([username, sessionKey, seq], map: "idx_username_session")
+  @@map("ap_cloud_session_entry")
+}
+
+/// 任务台账（定时任务 / 异步 run 的执行记录）。
+model CloudTaskRun {
+  runId          String    @id @map("run_id") @db.VarChar(64)
+  username       String    @db.VarChar(64)
+  sessionKey     String    @map("session_key") @db.VarChar(128)
+  source         String    @db.VarChar(32)
+  scheduleId     String?   @map("schedule_id") @db.VarChar(64)
+  idempotencyKey String?   @unique(map: "uk_idempotency") @map("idempotency_key") @db.VarChar(128)
+  status         String    @db.VarChar(24)
+  modelId        String?   @map("model_id") @db.VarChar(128)
+  errorCode      String?   @map("error_code") @db.VarChar(64)
+  errorMessage   String?   @map("error_message") @db.Text
+  startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  endedAt        DateTime? @map("ended_at") @db.Timestamptz(3)
+
+  @@index([username, startedAt(sort: Desc)], map: "idx_username_started")
+  @@index([scheduleId, startedAt(sort: Desc)], map: "idx_schedule")
+  @@map("ap_cloud_task_run")
+}
