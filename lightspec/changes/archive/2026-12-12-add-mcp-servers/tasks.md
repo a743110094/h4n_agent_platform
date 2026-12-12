@@ -36,4 +36,4 @@
 - [x] 4.1 容器内冒烟：`codemode` 的 QuickJS WASM 在镜像里可用（跑一条 codemode 脚本）
 - [x] 4.2 `npm run check`（isolation + lint + test）全绿
 - [x] 4.3 文档：`docs/ARCHITECTURE.md` 能力表补一行 MCP；`README` 的配置项表补 `MCP_*`
-- [ ] 4.4 `lightspec validate add-mcp-servers --strict`，然后 archive + 提 PR 到 `develop`
+- [x] 4.4 LightSpec 严格校验并归档，已提 [PR #1](https://github.com/a743110094/h4n_agent_platform/pull/1) 到 `develop`
