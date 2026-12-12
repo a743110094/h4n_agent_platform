@@ -2,6 +2,8 @@
 
 ## 管理员 MCP 目录与 Agent 绑定
 
+服务配置在 PostgreSQL `mcp_servers` 表，每台一行；`mcp_catalog_revision` 的单例行保存整份目录的乐观锁版本。已有全局 KV 配置只作为迁移源，不再读写。升级时先暂停旧版目录写入，备份，再运行 `prisma migrate deploy` 并部署新版本；确认 ID、目录版本与行数后开放写入。恢复写入后不可直接切回读取旧 KV 的代码。
+
 管理员通过 `/v1/admin/mcp` 维护带版本的共享目录；读取时认证头值脱敏。普通用户通过 `/v1/mcp/catalog` 只看已启用项的 ID、名称和说明。Agent 快照只存绑定 ID。每轮在连接前取当前快照与启用目录项的交集；通用聊天和未绑定 Agent 不连接、不发现 MCP 工具。停用或删除在下一轮生效，旧的个人配置不会自动升级成共享配置。管理员应为共享服务配置最小权限凭据。
 
 `MCP_ENABLED=0` 默认关闭；启用后仍限管理员 `MCP_ALLOWED_URLS` 明列的完整 HTTPS 端点（逗号分隔，空清单不放行）。不支持 stdio、OAuth 或旧版 SSE 传输。仅接受字面量 Authorization / X-API-Key，拒绝重定向。完整端点白名单不锁定 DNS：启用前必须用出站网络策略阻断内网、IPv6 保留地址和云元数据，否则保持关闭。

@@ -22,6 +22,29 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model McpServer {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @unique
+  url            String
+  description    String?
+  enabled        Boolean?
+  exposure       String?
+  timeoutSeconds Int?     @map("timeout_seconds")
+  headers        Json?    @db.JsonB
+  toolExposure   Json?    @map("tool_exposure") @db.JsonB
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("mcp_servers")
+}
+
+model McpCatalogRevision {
+  id      Int @id @default(1)
+  version Int
+
+  @@map("mcp_catalog_revision")
+}
+
 /// 通用 KV：账号 / 项目 / 定时任务 / 作品元信息 / 分享指针。
 /// payload 是任意 JSON；owner 就是 username（全局集合为空串）。
 model Kv {

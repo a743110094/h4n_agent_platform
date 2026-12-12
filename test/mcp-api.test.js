@@ -2,12 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from '../src/http/server.js'
 import { createMcpStore } from '../src/mcp/store.js'
-import { createMemoryStorage } from './helpers/memory-storage.js'
+import { createMcpTestStorage } from './helpers/mcp-storage.js'
 
 const endpoint = 'https://docs.example.com/mcp'
 async function setup(t, enabled = true, allowedUrls = [endpoint]) {
   const config = { auth: { mode: 'dev' }, mcp: { enabled, allowedUrls }, limits: { bodyLimitBytes: 65536 }, bridge: {} }
-  const mcp = createMcpStore({ config, storage: createMemoryStorage() })
+  const mcp = createMcpStore({ config, storage: createMcpTestStorage() })
   const logger = { child() { return this }, info() {}, error() {}, warn() {}, debug() {} }
   const app = createServer({ config, mcp, users: { get: async name => ({ role: name === 'alice' ? 'admin' : 'user' }) }, logger, runService: { snapshot: () => ({ activeRuns: 0 }) }, identity: { resolve: async req => ({ username: req.headers['x-username'] }) } })
   await app.listen(0)
