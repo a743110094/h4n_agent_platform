@@ -1,10 +1,12 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
+const createDialog = ref(null)
 
 import AppIcon from '@/components/AppIcon.vue'
 import SessionRow from './SessionRow.vue'
 import {
-  createAgent, createProject, currentAgent, deleteSession, getDevUsername, identityName, logout,
+  createProject, currentAgent, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
   startNewSession, state, switchAgent, switchProject,
   toggleTheme, togglePanel, openLibrary, openMarket, openAdmin, isAdmin,
@@ -49,16 +51,7 @@ async function onAgentChange(event) {
   const value = event.target.value
   if (value === '__new__') {
     event.target.value = state.agentId
-    const name = await askText({
-      title: '新建 agent',
-      message: 'agent 是一个角色：一段系统提示 + 它带的技能与工具。新建之后，新对话就能选它。',
-      label: 'agent 名称',
-      placeholder: '例如：问数助手',
-      confirmText: '创建',
-    })
-    if (!name) return
-    const agent = await createAgent(name)
-    if (agent) togglePanel('agent')
+    createDialog.value.open()
     return
   }
   switchAgent(value)
@@ -97,6 +90,7 @@ function onDevUsernameChange(event) {
 
 <template>
   <aside class="sidebar">
+    <CreateAgentDialog ref="createDialog" @created="state.panel !== 'agent' && togglePanel('agent')" />
     <div class="brand">
       <div class="brand-lockup">
         <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
@@ -261,7 +255,6 @@ function onDevUsernameChange(event) {
     </nav>
 
     <div class="sidebar-foot">
-      <button v-if="state.features.mcp" type="button" class="navrow" @click="togglePanel('mcp')">MCP 服务器</button>
       <button type="button" class="navrow" @click="togglePanel('skills')">
         <AppIcon name="puzzle" :size="16" /><span>技能</span>
         <span class="pill">{{ state.skills.length || '–' }}</span>

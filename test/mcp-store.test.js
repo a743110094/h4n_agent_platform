@@ -4,36 +4,34 @@ import { createMcpStore, McpVersionConflictError } from '../src/mcp/store.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
 
 const url = 'https://example.org/mcp'
-const username = 'alice'
 const config = { mcp: { enabled: true, allowedUrls: [url, url + '2'] } }
-const request = { username, version: 0, mcpServers: { docs: { url, headers: { Authorization: 'Bearer secret' } } } }
+const request = { version: 0, mcpServers: { docs: { url, headers: { Authorization: 'secret' } }, extra: { url }, disabled: { url, enabled: false } } }
 
-test('identical concurrent creates have exactly one winner; masks are endpoint-bound', async () => {
+test('catalog CAS, selection, and masked updates are bound to identity and endpoint', async () => {
   const storage = createMemoryStorage()
   const store = createMcpStore({ storage, config })
-  await assert.rejects(store.put({ ...request, version: '0' }))
   const results = await Promise.allSettled([store.put(request), store.put(request)])
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
-  const error = results.find(r => r.status === 'rejected').reason
-  assert.ok(error instanceof McpVersionConflictError)
-  assert.equal(error.currentVersion, 1)
-  const masked = await store.get({ username })
-  assert.equal(masked.mcpServers.docs.headers.Authorization, '***')
-  await store.put({ username, ...masked })
-  assert.equal((await store.loadForRun({ username })).docs.headers.Authorization, 'Bearer secret')
-  masked.mcpServers.docs.url += '2'
-  await store.put({ username, ...masked, version: 2 })
-  assert.equal((await store.loadForRun({ username })).docs.headers, undefined)
-})
-
-test('revalidate persisted configs under current deployment policy', async () => {
-  const storage = createMemoryStorage()
-  const logger = { warn() {} }
-  const store = createMcpStore({ storage, config, logger })
-  await store.put(request)
-  for (const mcp of [{ enabled: true }, { allowedUrls: [url] }]) {
-    assert.deepEqual(await createMcpStore({ config: { mcp }, storage, logger }).loadForRun({ username }), {})
-  }
-  await storage.mapFor('mcp_servers', username).put('config', { mcpServers: { docs: { url, headers: { Authorization: '$TOKEN' } } } })
-  assert.deepEqual(await store.loadForRun({ username }), {})
+  assert.ok(results.find(r => r.status === 'rejected').reason instanceof McpVersionConflictError)
+  const { mcpServers } = await store.get()
+  const { docs, disabled } = mcpServers
+  const ids = [docs.id, disabled.id, 'unknown']
+  assert.equal(docs.headers.Authorization, '***')
+  assert.deepEqual(await store.loadForRun({}), {})
+  assert.deepEqual(Object.keys(await store.loadForRun({ ids })), ['docs'])
+  assert.deepEqual((await store.listAvailable()).map(s => s.name), ['docs', 'extra'])
+  const restricted = createMcpStore({ storage, config: { mcp: { enabled: true, allowedUrls: [] } }, logger: { warn() {} } })
+  assert.deepEqual(await restricted.listAvailable(), [])
+  assert.deepEqual(await restricted.loadForRun({ ids }), {})
+  await assert.rejects(store.put({ ...request, version: 1 }))
+  await store.put({ version: 1, mcpServers: { renamed: docs } })
+  assert.equal((await store.loadForRun({ ids })).renamed.headers.Authorization, 'secret')
+  await store.put({ version: 2, mcpServers: { renamed: { ...docs, url: url + '2' } } })
+  assert.equal((await store.loadForRun({ ids })).renamed.headers, undefined)
+  await store.put({ version: 3, mcpServers: {} })
+  await assert.rejects(store.put({ version: 4, mcpServers: { docs } }))
+  const next = await store.put({ version: 4, mcpServers: { docs: { url, headers: docs.headers } } })
+  assert.notEqual(next.mcpServers.docs.id, docs.id)
+  assert.equal(next.mcpServers.docs.headers, undefined)
+  assert.deepEqual(await store.loadForRun({ ids }), {})
 })

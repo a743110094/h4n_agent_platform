@@ -112,6 +112,7 @@ describe('agent profile 接进这一轮', () => {
   let sessions
   let agents
   let runService
+  let catalogReads
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'ap-agent-run-'))
@@ -130,7 +131,9 @@ describe('agent profile 接进这一轮', () => {
     }
     sessions = createMemorySessionStore()
     agents = createAgentStore({ storage: testStorage, config, logger: silent })
+    catalogReads = []
     runService = createRunService({
+      mcp: { async loadForRun(selection) { catalogReads.push(selection); return {} } },
       config,
       logger: silent,
       store: sessions,
@@ -151,6 +154,32 @@ describe('agent profile 接进这一轮', () => {
     sessionKey: 'main',
     prompt: '你好',
     ...overrides,
+  })
+
+  test('only the pinned agent snapshot selects MCP connections', async () => {
+    const username = 'zhangsan'
+    await run({ sessionKey: 'generic', mcpServerIds: ['ignored'] })
+    const unbound = await agents.create({ username, name: 'unbound' })
+    await run({ sessionKey: 'unbound', agentId: unbound.id })
+    assert.deepEqual(catalogReads, [])
+    const agent = await agents.create({ username, name: 'bound', mcpServerIds: ['docs'] })
+    await run({ agentId: agent.id })
+    await agents.update({ username, agentId: agent.id, expectedVersion: 1, mcpServerIds: [] })
+    await run()
+    await run({ sessionKey: 'new', agentId: agent.id })
+    assert.deepEqual(catalogReads, [{ ids: ['docs'] }, { ids: ['docs'] }])
+  })
+
+  test('a missing pinned snapshot never grants newer MCP bindings, even on subsequent turns', async () => {
+    const username = 'zhangsan'
+    const agent = await agents.create({ username, name: 'x' })
+    await run({ agentId: agent.id })
+    await agents.update({ username, agentId: agent.id, expectedVersion: 1, mcpServerIds: ['docs'] })
+    await testStorage.mapFor('agent_versions', username).delete(`${agent.id}@1`)
+    await run()
+    await run()
+    assert.deepEqual(catalogReads, [])
+    assert.equal((await sessions.load({ username, sessionKey: 'main' })).agentVersion, 1)
   })
 
   test('角色说明进系统提示，技能只带白名单里的', async () => {

@@ -26,7 +26,6 @@ import ArtifactPanel from '@/modules/artifacts/components/ArtifactPanel.vue'
 import CronPanel from '@/modules/panels/components/CronPanel.vue'
 import DebugPanel from '@/modules/panels/components/DebugPanel.vue'
 import MemoryPanel from '@/modules/panels/components/MemoryPanel.vue'
-import McpPanel from '@/modules/panels/components/McpPanel.vue'
 import SkillsPanel from '@/modules/panels/components/SkillsPanel.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import AppDialog from '@/components/AppDialog.vue'
@@ -151,7 +150,6 @@ onBeforeUnmount(() => {
     <MarketPage v-else-if="state.view === 'market'" />
     <ChatPage v-else />
 
-    <McpPanel v-if="state.panel === 'mcp' && state.features.mcp" :key="state.account?.username" />
     <SkillsPanel v-if="state.panel === 'skills'" />
     <MemoryPanel v-else-if="state.panel === 'memory'" />
     <CronPanel v-else-if="state.panel === 'cron'" />

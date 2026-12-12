@@ -2,9 +2,11 @@
 import { computed, ref, watch } from 'vue'
 
 import SidePanel from '@/components/SidePanel.vue'
-import { askConfirm, askText } from '@/lib/dialog.js'
+import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
+import McpBindings from '@/components/McpBindings.vue'
+import { askConfirm } from '@/lib/dialog.js'
 import {
-  closePanel, createAgent, currentAgent, deleteAgent, loadAgent, saveAgent, state,
+  closePanel, currentAgent, deleteAgent, loadAgent, saveAgent, state,
 } from '@/stores/app.js'
 import { TOOL_LABELS } from '@/modules/chat/tools.js'
 
@@ -21,7 +23,7 @@ const saving = ref(false)
 const note = ref('')
 const noteWarn = ref(false)
 
-const form = ref({ name: '', description: '', systemPrompt: '', skills: [], tools: [] })
+const form = ref({ name: '', description: '', systemPrompt: '', skills: [], tools: [], mcpServerIds: [] })
 
 const agentId = computed(() => state.agentId)
 const isHistorical = computed(() => Boolean(viewVersion.value) && viewVersion.value !== loaded.value?.currentVersion)
@@ -69,12 +71,13 @@ async function reload(version) {
     description: record.description || '',
     systemPrompt: record.systemPrompt || '',
     skills: [...(record.skills || [])],
+    mcpServerIds: [...(record.mcpServerIds || [])],
     tools: [...(record.tools || [])],
   }
 }
 
 // 选中换了 / 面板每次打开都重新取：列表里只有头记录，正文得单独拿
-watch(() => state.panel, (panel) => {
+watch([() => state.panel, agentId], ([panel]) => {
   if (panel !== 'agent') return
   note.value = ''
   noteWarn.value = false
@@ -98,6 +101,7 @@ async function onSave() {
       description: form.value.description.trim(),
       systemPrompt: form.value.systemPrompt,
       skills: form.value.skills,
+      mcpServerIds: form.value.mcpServerIds,
       tools: form.value.tools,
     }, head.currentVersion)
 
@@ -120,18 +124,8 @@ async function onSave() {
   }
 }
 
-async function onNew() {
-  const name = await askText({
-    title: '新建 agent',
-    message: 'agent 是一个角色：一段系统提示 + 它带的技能与工具。新建之后，新对话就能选它。',
-    label: 'agent 名称',
-    placeholder: '例如：问数助手',
-    confirmText: '创建',
-  })
-  if (!name) return
-  await createAgent(name)
-  reload(0)
-}
+const createDialog = ref(null)
+function onNew() { createDialog.value.open() }
 
 async function onDelete() {
   const head = loaded.value
@@ -150,6 +144,7 @@ async function onDelete() {
 
 <template>
   <SidePanel title="Agent（带专长的角色）">
+    <CreateAgentDialog ref="createDialog" />
     <div v-if="!agentId" class="empty">
       <p class="panel-note">
         还没有选中 agent。新建一个之后，新对话就会带上它的角色、技能与工具。
@@ -190,6 +185,7 @@ async function onDelete() {
         <input v-model="form.description" type="text" placeholder="可选" :disabled="isHistorical" />
       </label>
 
+      <McpBindings v-model="form.mcpServerIds" :disabled="isHistorical" />
       <label class="field grow">
         <span>角色提示（每一轮都进系统提示）</span>
         <textarea

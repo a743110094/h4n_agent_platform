@@ -251,7 +251,7 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage })
+  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, mcp })
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -262,7 +262,7 @@ export function createServer({
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
-  const agentRoutes = createAgentRoutes({ agents, config })
+  const agentRoutes = createAgentRoutes({ agents, config, mcp })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
 
   /**
