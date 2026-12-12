@@ -33,6 +33,8 @@ import { createShareStore } from '../src/artifacts/shares.js'
 import { createProjectStore } from '../src/projects/store.js'
 import { createMemoryStore } from '../src/memory/store.js'
 import { createUserStore } from '../src/identity/user-store.js'
+import { createPrismaStore } from '../src/sessions/store.js'
+import { createMemorySessionStore } from './helpers/memory-session-store.js'
 
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {}, child() { return silentLogger } }
 
@@ -58,6 +60,8 @@ async function wipe(driver, storage) {
   await c.doc.deleteMany()
   await c.artifactFile.deleteMany()
   await c.usage.deleteMany()
+  await c.cloudSessionEntry.deleteMany()
+  await c.cloudSession.deleteMany()
 }
 
 /** 同一份用例，替身与真库各跑一遍 */
@@ -805,5 +809,60 @@ forEachDriver('账号', ({ config, storage }) => {
     assert.deepEqual(await usersOf({ users: 'admin:seedpass,bob:seedpass2' }).seedFromEnv(), { seeded: 0, skipped: 2 })
     assert.equal((await seeded.verify('admin', 'changed-by-user')).ok, true, '用户改过的密码被环境变量覆盖回去了')
     assert.equal((await seeded.verify('admin', 'seedpass')).ok, false)
+  })
+})
+
+/* ═══════════════ 会话元数据：load / patch 的字段形状 ═══════════════ */
+
+/**
+ * 这一组是为一个**真实的坑**加的。
+ *
+ * `store.load()` 一直只读正文那几列（sessionId / entryCount / title），
+ * 而 run-service 的 buildContext 还要从它身上拿 projectId、agentId、agentVersion。
+ * 少一列不会报错 —— 表现是"每次都被当成没有项目、通用 agent"，
+ * 项目指令、项目记忆、agent 角色全部静默失效。
+ *
+ * 尤其阴的一点：内存替身返回的是**整行**，所以替身那一遍永远是对的。
+ * 只有对着真库跑才能发现。契约测试就是为这种"替身比实现更正确"而存在的。
+ */
+forEachDriver('会话元数据', ({ driver, storage }) => {
+  const storeOf = async () => (driver === 'postgres'
+    ? createPrismaStore({ config: buildConfig('postgres'), logger: silentLogger, client: storage().client })
+    : createMemorySessionStore())
+
+  const seed = (store, overrides = {}) => store.save({
+    username: 'zhangsan', sessionKey: 'main', sessionId: 'sid', jsonl: '', entryCount: 0, title: '会话', ...overrides,
+  })
+
+  test('load 不存在的会话回 null', async () => {
+    assert.equal(await (await storeOf()).load({ username: 'zhangsan', sessionKey: 'nope' }), null)
+  })
+
+  test('load 带出 projectId / agentId / agentVersion —— 装配上下文要靠它们', async () => {
+    const store = await storeOf()
+    await seed(store)
+    const row = await store.load({ username: 'zhangsan', sessionKey: 'main' })
+
+    assert.equal(row.projectId, '')
+    assert.equal(row.agentId, '')
+    assert.equal(row.agentVersion, 0)
+  })
+
+  test('patch 写进去的 agent 绑定，load 读得回来', async () => {
+    const store = await storeOf()
+    await seed(store)
+    await store.patch({ username: 'zhangsan', sessionKey: 'main', agentId: 'a_1', agentVersion: 3 })
+
+    const row = await store.load({ username: 'zhangsan', sessionKey: 'main' })
+    assert.equal(row.agentId, 'a_1')
+    assert.equal(row.agentVersion, 3)
+  })
+
+  test('patch 写进去的项目归属，load 读得回来', async () => {
+    const store = await storeOf()
+    await seed(store)
+    await store.patch({ username: 'zhangsan', sessionKey: 'main', projectId: 'p_1' })
+
+    assert.equal((await store.load({ username: 'zhangsan', sessionKey: 'main' })).projectId, 'p_1')
   })
 })

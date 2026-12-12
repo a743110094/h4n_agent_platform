@@ -1,0 +1,367 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+
+import SidePanel from '@/components/SidePanel.vue'
+import { askConfirm, askText } from '@/lib/dialog.js'
+import {
+  closePanel, createAgent, currentAgent, deleteAgent, loadAgent, saveAgent, state,
+} from '@/stores/app.js'
+import { TOOL_LABELS } from '@/modules/chat/tools.js'
+
+/**
+ * 面板里编辑的那个 agent。
+ *
+ * 与"当前选中的 agent"分开存：换选择会开新对话，而面板可能正停在某一版上翻。
+ * `viewVersion` 非空即只读预览某一版 —— 历史版本**不提供编辑**，
+ * 要改就"回到这一版再存成新的"，否则乐观锁的语义会变得含糊。
+ */
+const loaded = ref(null)
+const viewVersion = ref(0)
+const saving = ref(false)
+const note = ref('')
+const noteWarn = ref(false)
+
+const form = ref({ name: '', description: '', systemPrompt: '', skills: [], tools: [] })
+
+const agentId = computed(() => state.agentId)
+const isHistorical = computed(() => Boolean(viewVersion.value) && viewVersion.value !== loaded.value?.currentVersion)
+
+/** 这一版能选回去的版本号。新→旧，当前那一版排在最前 */
+const versions = computed(() => {
+  const head = currentAgent()
+  const top = head?.currentVersion || loaded.value?.currentVersion || 1
+  return Array.from({ length: top }, (_, index) => top - index)
+})
+
+/** 可用技能。`state.skills` 是平台 + 个人的并集，与 run 期用的是同一份 */
+const skillOptions = computed(() => state.skills.map((skill) => ({
+  name: skill.name,
+  label: skill.displayName || skill.name,
+})))
+
+/**
+ * 可勾选的工具。
+ *
+ * 只有**插件工具**在这个清单里：沙盒版 bash / read / write / edit 是每轮都给的，
+ * 白名单挡不住它们（见 run-service 的注释）。把它们列进来会假装能关，
+ * 而勾掉之后什么也不会发生。
+ */
+const toolOptions = Object.entries(TOOL_LABELS)
+  .filter(([name]) => !['bash', 'read', 'write', 'edit'].includes(name))
+  .map(([name, label]) => ({ name, label }))
+
+async function reload(version) {
+  if (!agentId.value) return
+  const record = await loadAgent(agentId.value, version)
+  if (!record) {
+    // 那一版被清理了（服务端只留最近若干版）。退回当前版本，并说清楚为什么
+    if (version) {
+      note.value = `第 ${version} 版已被清理，只能看剩下的版本`
+      noteWarn.value = true
+      return reload(0)
+    }
+    return
+  }
+  loaded.value = record
+  viewVersion.value = version || 0
+  form.value = {
+    name: record.name || '',
+    description: record.description || '',
+    systemPrompt: record.systemPrompt || '',
+    skills: [...(record.skills || [])],
+    tools: [...(record.tools || [])],
+  }
+}
+
+// 选中换了 / 面板每次打开都重新取：列表里只有头记录，正文得单独拿
+watch(() => state.panel, (panel) => {
+  if (panel !== 'agent') return
+  note.value = ''
+  noteWarn.value = false
+  reload(0)
+}, { immediate: true })
+
+function toggle(list, name) {
+  const index = list.indexOf(name)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(name)
+}
+
+async function onSave() {
+  const head = loaded.value
+  if (!head) return
+  saving.value = true
+  note.value = ''
+  try {
+    const result = await saveAgent(head.id, {
+      name: form.value.name.trim(),
+      description: form.value.description.trim(),
+      systemPrompt: form.value.systemPrompt,
+      skills: form.value.skills,
+      tools: form.value.tools,
+    }, head.currentVersion)
+
+    if (result.conflict) {
+      /**
+       * 别人先改了。**不自动合并也不自动重试** —— 那等于把对方刚写的内容盖掉。
+       * 重新载入最新版，让用户看清之后再决定要不要重新改一遍。
+       */
+      note.value = `这个 agent 已被别处改成第 ${result.currentVersion} 版，已载入最新内容，请确认后重新保存`
+      noteWarn.value = true
+      await reload(0)
+      return
+    }
+    if (!result.ok) return
+    await reload(0)
+    note.value = '已保存为新版本'
+    noteWarn.value = false
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onNew() {
+  const name = await askText({
+    title: '新建 agent',
+    message: 'agent 是一个角色：一段系统提示 + 它带的技能与工具。新建之后，新对话就能选它。',
+    label: 'agent 名称',
+    placeholder: '例如：问数助手',
+    confirmText: '创建',
+  })
+  if (!name) return
+  await createAgent(name)
+  reload(0)
+}
+
+async function onDelete() {
+  const head = loaded.value
+  if (!head) return
+  const ok = await askConfirm({
+    title: `删除 agent「${head.name}」`,
+    message: '这个 agent 的所有历史版本都会被删除，此操作不可恢复。\n用它开过的对话不会被删除，但会退回通用 agent。',
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!ok) return
+  await deleteAgent(head.id)
+  closePanel()
+}
+</script>
+
+<template>
+  <SidePanel title="Agent（带专长的角色）">
+    <div v-if="!agentId" class="empty">
+      <p class="panel-note">
+        还没有选中 agent。新建一个之后，新对话就会带上它的角色、技能与工具。
+      </p>
+      <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
+    </div>
+
+    <div v-else-if="!loaded" class="empty">
+      <p class="panel-note">正在读取…</p>
+    </div>
+
+    <template v-else>
+      <div class="version-bar">
+        <label class="version">
+          <span>版本</span>
+          <select :value="viewVersion || loaded.currentVersion" @change="reload(Number($event.target.value))">
+            <option v-for="v in versions" :key="v" :value="v">
+              第 {{ v }} 版{{ v === loaded.currentVersion ? '（当前）' : '' }}
+            </option>
+          </select>
+        </label>
+        <span v-if="isHistorical" class="readonly-tag">只读预览</span>
+      </div>
+
+      <p v-if="note" class="panel-note" :class="{ warn: noteWarn }">{{ note }}</p>
+
+      <p v-if="isHistorical" class="panel-note">
+        历史版本只能看。要改它，切回当前版本改，或者把这里的内容复制过去。
+      </p>
+
+      <label class="field">
+        <span>名称</span>
+        <input v-model="form.name" type="text" :disabled="isHistorical" />
+      </label>
+
+      <label class="field">
+        <span>一句话说明</span>
+        <input v-model="form.description" type="text" placeholder="可选" :disabled="isHistorical" />
+      </label>
+
+      <label class="field grow">
+        <span>角色提示（每一轮都进系统提示）</span>
+        <textarea
+          v-model="form.systemPrompt"
+          :disabled="isHistorical"
+          placeholder="例：&#10;你是数据分析助手。只读查询，先看表结构再写 SQL，结果超过 200 行就分页。"
+        />
+      </label>
+
+      <div class="field">
+        <span>带的技能（一个都不勾 = 这个 agent 不带任何技能）</span>
+        <div class="chips">
+          <button
+            v-for="skill in skillOptions"
+            :key="skill.name"
+            type="button"
+            class="chip"
+            :class="{ on: form.skills.includes(skill.name) }"
+            :disabled="isHistorical"
+            @click="toggle(form.skills, skill.name)"
+          >
+            {{ skill.label }}
+          </button>
+          <span v-if="!skillOptions.length" class="hint">这个部署没有可用技能</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>可用工具（只影响插件工具；bash / 读写文件始终可用）</span>
+        <div class="chips">
+          <button
+            v-for="tool in toolOptions"
+            :key="tool.name"
+            type="button"
+            class="chip"
+            :class="{ on: form.tools.includes(tool.name) }"
+            :disabled="isHistorical"
+            @click="toggle(form.tools, tool.name)"
+          >
+            {{ tool.label }}
+          </button>
+          <span v-if="!toolOptions.length" class="hint">这个部署没有可配置的插件工具</span>
+        </div>
+      </div>
+    </template>
+
+    <template #footer>
+      <template v-if="!agentId">
+        <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
+      </template>
+      <template v-else-if="loaded">
+        <button
+          v-if="!isHistorical"
+          type="button"
+          class="primary-btn"
+          :disabled="saving"
+          @click="onSave"
+        >
+          {{ saving ? '保存中…' : '保存为新版本' }}
+        </button>
+        <button v-else type="button" class="primary-btn" @click="reload(0)">回到当前版本</button>
+        <span class="spacer" />
+        <button type="button" class="ghost-btn" @click="onNew">新建</button>
+        <button type="button" class="ghost-btn danger" @click="onDelete">删除</button>
+      </template>
+    </template>
+  </SidePanel>
+</template>
+
+<style scoped>
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+.version-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.version {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.version select {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+.readonly-tag {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.field.grow {
+  flex: 1;
+  min-height: 200px;
+}
+.field > span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.field input,
+.field textarea {
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+}
+.field textarea {
+  flex: 1;
+  min-height: 180px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  resize: none;
+}
+.field input:focus,
+.field textarea:focus {
+  border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--border));
+}
+.field input:disabled,
+.field textarea:disabled {
+  opacity: 0.7;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.chip.on {
+  border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--brand-accent) 12%, var(--background));
+  color: var(--foreground);
+}
+.chip:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.hint {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.spacer {
+  flex: 1;
+}
+</style>

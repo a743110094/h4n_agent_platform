@@ -397,6 +397,16 @@ export const api = {
   updateProject: (id, body) => request(`/v1/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
   deleteProject: (id) => request(`/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  /**
+   * Agent（带专长技能的角色）。
+   * 传入 version 的 PATCH 是乐观锁：对不上服务端回 409，details 里带当前版本号。
+   */
+  listAgents: (params = {}) => request(`/v1/agents${q(params)}`),
+  getAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}${q({ version })}`),
+  createAgent: (body) => request('/v1/agents', { method: 'POST', body }),
+  updateAgent: (id, body) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
+  deleteAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   getMemory: (projectId = '') => request(`/v1/memory${q({ projectId })}`),
   saveMemory: (projectId, content, revision) =>
     request(`/v1/memory${q({ projectId })}`, { method: 'PUT', body: { content, revision } }),
@@ -446,7 +456,7 @@ export const publicApi = {
  *
  * @returns {Promise<void>} 流结束时 resolve。中止请调用方持有 AbortController。
  */
-export async function streamChat({ prompt, sessionKey, model, projectId, attachments = [], signal }, onFrame) {
+export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], signal }, onFrame) {
   const startedAt = performance.now()
   streamTrace = { startedAt: Date.now(), frames: [], bytes: 0, dropped: 0, endedAt: 0 }
 
@@ -454,12 +464,13 @@ export async function streamChat({ prompt, sessionKey, model, projectId, attachm
     method: 'POST',
     credentials: 'include',
     headers: headers({ 'Content-Type': 'application/json' }),
-    // projectId 只在会话第一轮生效（服务端以存储里的归属为准），所以每轮都带上也无害
+    // projectId / agentId 只在会话第一轮生效（服务端以存储里的绑定为准），所以每轮都带上也无害
     body: JSON.stringify({
       prompt,
       sessionKey,
       model,
       projectId: projectId || '',
+      agentId: agentId || '',
       source: 'web',
       ...(attachments.length ? { attachments } : {}),
     }),

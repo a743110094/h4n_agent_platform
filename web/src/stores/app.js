@@ -22,7 +22,13 @@ import { ADMIN_TABS, parsePath, pathFor } from '../lib/route.js'
 // 留在这儿会让任何拆分都撞上循环 import（见那个文件的开头）
 export { state } from './state.js'
 import { state } from './state.js'
-import { MODEL_KEY, PROJECT_KEY, THEME_KEY, newSessionKey } from './state.js'
+import { AGENT_KEY, MODEL_KEY, PROJECT_KEY, THEME_KEY, newSessionKey } from './state.js'
+
+// Agent（带专长技能的角色）搬到了 ./agents.js，理由同项目与会话
+export {
+  currentAgent, refreshAgents, switchAgent, loadAgent, createAgent, saveAgent, deleteAgent,
+} from './agents.js'
+import { refreshAgents } from './agents.js'
 
 
 
@@ -719,8 +725,11 @@ async function onPopState() {
 async function bootAfterLogin(route = parsePath()) {
   state.features = state.health?.features || {}
   state.projectId = localStorage.getItem(PROJECT_KEY) || ''
+  state.agentId = localStorage.getItem(AGENT_KEY) || ''
 
   await refreshProjects()
+  // agent 清单要在刷新会话之前拿到：侧栏要给每条对话标出它用的是什么角色
+  await refreshAgents()
   await Promise.all([
     loadModels(),
     loadSkills(),

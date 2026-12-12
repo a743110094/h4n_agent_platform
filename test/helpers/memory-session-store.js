@@ -45,6 +45,9 @@ export function createMemorySessionStore() {
         // 若它能覆盖，用户改过的名字会在下一轮对话后被悄悄改回去。
         title: existing?.title || normalizeTitle(row.title),
         projectId: existing?.projectId || row.projectId || '',
+        // agent 绑定只在建会话那一轮定下来：之后换 agent 走 patch，save 不改写它
+        agentId: existing?.agentId || row.agentId || '',
+        agentVersion: existing?.agentVersion ?? row.agentVersion ?? 0,
         pinned: Boolean(existing?.pinned),
         archived: Boolean(existing?.archived),
         createdAt: existing?.createdAt || Date.now(),
@@ -108,6 +111,8 @@ export function createMemorySessionStore() {
       if (query.pinned !== undefined) row.pinned = Boolean(query.pinned)
       if (query.archived !== undefined) row.archived = Boolean(query.archived)
       if (query.projectId !== undefined) row.projectId = String(query.projectId || '')
+      if (query.agentId !== undefined) row.agentId = String(query.agentId || '')
+      if (query.agentVersion !== undefined) row.agentVersion = Number(query.agentVersion) || 0
       const { jsonl, ...rest } = row
       return rest
     },

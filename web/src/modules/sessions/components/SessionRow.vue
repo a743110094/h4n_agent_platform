@@ -1,8 +1,9 @@
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import { formatTime } from '@/lib/format.js'
+import { state } from '@/stores/app.js'
 
 const props = defineProps({
   session: { type: Object, required: true },
@@ -13,6 +14,18 @@ const props = defineProps({
 const emit = defineEmits(['open', 'action'])
 
 const menuOpen = ref(false)
+
+/**
+ * 这条对话用的是什么角色。
+ *
+ * agent 被删之后仍然显示一行字而不是留空：那些对话现在跑的是通用 agent，
+ * 而"当初是问数助手开的"这件事对用户仍然有意义。
+ */
+const agentName = computed(() => {
+  const id = props.session.agentId
+  if (!id) return ''
+  return state.agents.find((agent) => agent.id === id)?.name || '已删除的 agent'
+})
 
 /**
  * 四个操作收进一个菜单，而不是在行上摆四个图标。
@@ -48,6 +61,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
       </span>
       <span class="meta">
         {{ formatTime(props.session.updatedAt) }}
+        <template v-if="agentName"> · {{ agentName }}</template>
         <template v-if="props.session.archived"> · 已归档</template>
       </span>
       <span

@@ -20,6 +20,8 @@ import { reactive } from 'vue'
 
 export const MODEL_KEY = 'ap.model'
 export const PROJECT_KEY = 'ap.projectId'
+/** 新对话默认用哪个 agent。与项目一样是“持续选择”，不是每次新建再选一遍的参数 */
+export const AGENT_KEY = 'ap.agentId'
 export const THEME_KEY = 'ap.theme'
 export const ARTIFACT_WIDTH_KEY = 'ap.artifactWidth'
 export const DRAFT_PREFIX = 'ap.draft.'
@@ -105,6 +107,17 @@ export const state = reactive({
   projects: [],
   /** 当前项目。空串 = 全部对话 */
   projectId: '',
+
+  // ── Agent ──
+  /** 可用的 agent 清单（只含头记录：名字、当前版本号） */
+  agents: [],
+  /**
+   * 新对话用哪个 agent。空串 = 通用 agent。
+   *
+   * 它只影响**新开的**对话：已有会话的 agent 在服务端那边钉住了
+   * （见会话表的 agent_id / agent_version），前端传了也不生效。
+   */
+  agentId: '',
 
   // ── 记忆 ──
   memoryScope: 'personal',

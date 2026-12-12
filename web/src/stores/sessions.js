@@ -23,6 +23,7 @@ import { parsePickedElement } from '../modules/artifacts/artifact-view.js'
 import { state, DRAFT_PREFIX, newSessionKey } from './state.js'
 import { showBanner, reportLoadError } from './ui.js'
 import { refreshArtifacts, syncSessionArtifacts } from './artifacts.js'
+import { setAgent as syncAgentSelection } from './agents.js'
 import { resumeActiveRun } from './chat.js'
 
 /**
@@ -254,6 +255,9 @@ export async function openSession(key, { keepView = false } = {}) {
     if (state.activeKey !== key) return false
     state.turns = toTurns(detail.messages || [])
     state.pendingNew = false
+    // 选择器跟着这条会话的角色走：它显示的是"现在在跟谁说话"，
+    // 而这条对话的角色是当年钉下来的（后端不会再改）
+    syncAgentSelection(detail.agentId)
     /**
      * 历史归位之后，看看这条会话上还有没有正在跑的一轮要接回来。
      * **不 await** —— 那是一条可能挂着好几分钟的流，await 它等于让

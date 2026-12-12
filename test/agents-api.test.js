@@ -1,0 +1,221 @@
+/**
+ * agent 的 HTTP 接口。
+ *
+ * 这一层测的不是存储逻辑（那些在 agents.test.js），而是**只有经过 HTTP 才会犯的错**：
+ *   1. 能力关掉时是 404 还是崩掉
+ *   2. PATCH 不带 version 是 400、版本对不上是 409（而不是静默覆盖）
+ *   3. 请求体里塞 `username` 改不到别人的东西
+ *   4. 会话绑定 agent 时，悬空引用要被拦住
+ */
+import { test, describe, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { createServer } from '../src/http/server.js'
+import { createAgentStore } from '../src/agents/store.js'
+import { createMemorySessionStore } from './helpers/memory-session-store.js'
+import { createMemoryStorage } from './helpers/memory-storage.js'
+
+const testStorage = createMemoryStorage()
+beforeEach(() => testStorage.reset())
+
+const silentLogger = { info() {}, warn() {}, error() {}, debug() {}, child() { return silentLogger } }
+
+function buildConfig(dataDir, overrides = {}) {
+  return {
+    dataDir,
+    auth: { mode: 'dev' },
+    llm: { mode: 'faux' },
+    sandbox: { mode: 'none' },
+    bridge: { enabled: false, browserCookieDomains: [] },
+    limits: { bodyLimitBytes: 256 * 1024, maxConcurrentRuns: 8, maxRunsPerUser: 2 },
+    projects: { enabled: true },
+    agents: { enabled: true },
+    devConsole: false,
+    webUi: false,
+    ...overrides,
+  }
+}
+
+async function startServer(dataDir, { config = buildConfig(dataDir) } = {}) {
+  const store = createMemorySessionStore()
+  const agents = createAgentStore({ storage: testStorage, config, logger: silentLogger })
+
+  const app = createServer({
+    config,
+    logger: silentLogger,
+    identity: { resolve: async (req) => ({ username: req.headers['x-username'] || 'u1', credential: 'sso=fake' }) },
+    broker: { getLlmAccess: async () => ({ models: [], user: null }), invalidate() {} },
+    runService: {
+      snapshot: () => ({ activeRuns: 0, budget: 8, perUserLimit: 2, users: [] }),
+      listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
+    },
+    store, agents,
+    metrics: { snapshot: () => ({}) },
+  })
+  await app.listen(0)
+  return { app, base: `http://127.0.0.1:${app.server.address().port}`, store, agents }
+}
+
+function client(base) {
+  const call = async (method, url, body, username = 'u1') => {
+    const response = await fetch(`${base}${url}`, {
+      method,
+      headers: { 'X-Username': username, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+    const text = await response.text()
+    return { status: response.status, body: text ? JSON.parse(text) : null }
+  }
+  return {
+    get: (url, username) => call('GET', url, null, username),
+    post: (url, body, username) => call('POST', url, body, username),
+    patch: (url, body, username) => call('PATCH', url, body, username),
+    del: (url, username) => call('DELETE', url, null, username),
+  }
+}
+
+let dataDir
+let server
+let api
+
+beforeEach(async () => {
+  if (server) await server.app.close({ timeoutMs: 500 })
+  if (dataDir) await rm(dataDir, { recursive: true, force: true })
+  dataDir = await mkdtemp(path.join(tmpdir(), 'ap-agents-'))
+  server = await startServer(dataDir)
+  api = client(server.base)
+})
+after(async () => {
+  if (server) await server.app.close({ timeoutMs: 500 })
+  if (dataDir) await rm(dataDir, { recursive: true, force: true })
+})
+
+describe('增删改查', () => {
+  test('建、列、读、删', async () => {
+    const created = await api.post('/v1/agents', { name: '问数', systemPrompt: '只读查询' })
+    assert.equal(created.status, 201)
+    const id = created.body.agent.id
+    assert.equal(created.body.agent.version, 1)
+
+    const list = await api.get('/v1/agents')
+    assert.equal(list.body.agents.length, 1)
+    assert.equal(list.body.agents[0].id, id)
+
+    const read = await api.get(`/v1/agents/${id}`)
+    assert.equal(read.body.agent.systemPrompt, '只读查询')
+
+    const removed = await api.del(`/v1/agents/${id}`)
+    assert.equal(removed.status, 200)
+    assert.equal((await api.get(`/v1/agents/${id}`)).status, 404)
+  })
+
+  test('请求体里的 username 改不到归属', async () => {
+    const created = await api.post('/v1/agents', { name: 'x', username: 'u2' })
+    const id = created.body.agent.id
+    // u1 建的东西，u2 看不见也读不到
+    assert.deepEqual((await api.get('/v1/agents', 'u2')).body.agents, [])
+    assert.equal((await api.get(`/v1/agents/${id}`, 'u2')).status, 404)
+  })
+
+  test('能力关掉时是 404，不是崩掉', async () => {
+    const off = await startServer(dataDir, { config: buildConfig(dataDir, { agents: { enabled: false } }) })
+    try {
+      const offApi = client(off.base)
+      assert.equal((await offApi.get('/v1/agents')).status, 404)
+    } finally {
+      await off.app.close({ timeoutMs: 500 })
+    }
+  })
+})
+
+describe('版本与乐观锁', () => {
+  test('PATCH 不带 version 是 400', async () => {
+    const created = await api.post('/v1/agents', { name: 'x' })
+    const response = await api.patch(`/v1/agents/${created.body.agent.id}`, { systemPrompt: '改' })
+    assert.equal(response.status, 400)
+  })
+
+  test('版本对不上是 409，并带当前版本号', async () => {
+    const created = await api.post('/v1/agents', { name: 'x' })
+    const id = created.body.agent.id
+    const ok = await api.patch(`/v1/agents/${id}`, { version: 1, systemPrompt: 'A' })
+    assert.equal(ok.status, 200)
+
+    const stale = await api.patch(`/v1/agents/${id}`, { version: 1, systemPrompt: 'B' })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.details.currentVersion, 2)
+
+    // 冲突那次没有改坏内容
+    assert.equal((await api.get(`/v1/agents/${id}`)).body.agent.systemPrompt, 'A')
+  })
+
+  test('旧版本能按 version 读回，只读', async () => {
+    const created = await api.post('/v1/agents', { name: 'x', systemPrompt: '第一版' })
+    const id = created.body.agent.id
+    await api.patch(`/v1/agents/${id}`, { version: 1, systemPrompt: '第二版' })
+
+    const old = await api.get(`/v1/agents/${id}?version=1`)
+    assert.equal(old.body.agent.systemPrompt, '第一版')
+    assert.equal(old.body.agent.version, 1)
+    assert.equal(old.body.agent.currentVersion, 2)
+  })
+})
+
+describe('会话绑定 agent', () => {
+  /**
+   * 会话得先存在，否则 PATCH 会先撞上"会话不存在"的 404 ——
+   * 那样这条用例即使通过，验的也是另一件事。
+   */
+  async function makeSession(key = 's1') {
+    await server.store.save({
+      username: 'u1', sessionKey: key, sessionId: 'sid', jsonl: '', entryCount: 0, title: '会话',
+    })
+  }
+
+  test('绑到不存在的 agent 上被拦住', async () => {
+    await makeSession()
+    const response = await api.patch('/v1/sessions/s1', { agentId: 'a_nope' })
+    assert.equal(response.status, 404)
+    assert.match(response.body.message, /agent 不存在/)
+  })
+
+  test('绑定之后钉住当时那一版', async () => {
+    await makeSession()
+    const created = await api.post('/v1/agents', { name: '问数' })
+    const id = created.body.agent.id
+    // 再存一版，让 currentVersion 走到 2
+    await api.patch(`/v1/agents/${id}`, { version: 1, systemPrompt: '改过一次' })
+
+    const bound = await api.patch('/v1/sessions/s1', { agentId: id })
+    assert.equal(bound.status, 200)
+    assert.equal(bound.body.session.agentId, id)
+    // 钉的是**当时那一版**，不是"永远跟着 currentVersion 跑"
+    assert.equal(bound.body.session.agentVersion, 2)
+  })
+
+  test('会话详情把绑定回给前端 —— 打开会话时要靠它同步选择器', async () => {
+    await makeSession()
+    const created = await api.post('/v1/agents', { name: '问数' })
+    const id = created.body.agent.id
+    await api.patch('/v1/sessions/s1', { agentId: id })
+
+    const detail = await api.get('/v1/sessions/s1')
+    assert.equal(detail.body.agentId, id)
+    assert.equal(detail.body.agentVersion, 1)
+  })
+
+  test('解绑回通用 agent', async () => {
+    await makeSession()
+    const created = await api.post('/v1/agents', { name: 'x' })
+    const id = created.body.agent.id
+    await api.patch('/v1/sessions/s1', { agentId: id })
+
+    const unbound = await api.patch('/v1/sessions/s1', { agentId: '' })
+    assert.equal(unbound.status, 200)
+    assert.equal(unbound.body.session.agentId, '')
+    assert.equal(unbound.body.session.agentVersion, 0)
+  })
+})

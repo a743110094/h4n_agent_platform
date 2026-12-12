@@ -62,7 +62,18 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
       assertScoped(query, 'store.load')
       const head = await client.cloudSession.findUnique({
         where: { username_sessionKey: { username: query.username, sessionKey: query.sessionKey } },
-        select: { sessionId: true, entryCount: true, title: true },
+        /**
+         * projectId / agentId / agentVersion 必须一起读出来。
+         *
+         * `load` 不只是"取正文"，装配上下文那一层（run-service 的 buildContext）
+         * 也拿它判断这条会话属于哪个项目、绑了哪个 agent。少一列的表现不是报错，
+         * 而是**每次都被当成"没有项目、通用 agent"** —— 项目指令与记忆、角色设定
+         * 全都静默失效，而界面上什么都看不出来。
+         */
+        select: {
+          sessionId: true, entryCount: true, title: true,
+          projectId: true, agentId: true, agentVersion: true,
+        },
       })
       if (!head) return null
       const lines = await client.cloudSessionEntry.findMany({
@@ -73,6 +84,9 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         sessionId: head.sessionId,
         entryCount: head.entryCount,
         title: head.title || '',
+        projectId: head.projectId || '',
+        agentId: head.agentId || '',
+        agentVersion: Number(head.agentVersion) || 0,
         jsonl: lines.map((row) => row.payload).join('\n') + (lines.length ? '\n' : ''),
       }
     },

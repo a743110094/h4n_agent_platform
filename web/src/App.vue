@@ -27,6 +27,7 @@ import CronPanel from '@/modules/panels/components/CronPanel.vue'
 import DebugPanel from '@/modules/panels/components/DebugPanel.vue'
 import MemoryPanel from '@/modules/panels/components/MemoryPanel.vue'
 import SkillsPanel from '@/modules/panels/components/SkillsPanel.vue'
+import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import {
@@ -153,6 +154,7 @@ onBeforeUnmount(() => {
     <MemoryPanel v-else-if="state.panel === 'memory'" />
     <CronPanel v-else-if="state.panel === 'cron'" />
     <ProjectPanel v-else-if="state.panel === 'project'" />
+    <AgentPanel v-else-if="state.panel === 'agent'" />
     <AccountPanel v-else-if="state.panel === 'account'" />
     <ArtifactPanel v-else-if="state.panel === 'artifact'" />
     <DebugPanel v-else-if="state.panel === 'debug'" />

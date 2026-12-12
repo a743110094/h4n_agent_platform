@@ -105,6 +105,8 @@ export async function send() {
         model: state.modelId || undefined,
         // 只在会话第一轮生效，服务端以存储里的归属为准
         projectId: state.projectId,
+        // 同上：已有会话的 agent 在服务端钉死了（见会话表的 agent_id / agent_version）
+        agentId: state.agentId,
         attachments: attachments.map(toWire),
         signal,
       },

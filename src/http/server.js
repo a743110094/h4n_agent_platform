@@ -1027,6 +1027,12 @@ export function createServer({
           sessionId: row.sessionId || sessionId,
           title: row.title || '',
           entryCount: row.entryCount || 0,
+          /**
+           * 这条会话用的是什么角色。前端打开会话时拿它同步 agent 选择器 ——
+           * 不回的话选择器会一直写着"通用 agent"，而这条对话明明是别的角色开的。
+           */
+          agentId: row.agentId || '',
+          agentVersion: row.agentVersion || 0,
           messages,
         })
       }
