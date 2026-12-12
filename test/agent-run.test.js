@@ -163,8 +163,10 @@ describe('agent profile 接进这一轮', () => {
     const captured = captureSystemPrompt()
     await run({ agentId: agent.id })
 
+    assert.match(captured.systemPrompt, /You are the assistant defined below/)
     assert.match(captured.systemPrompt, /当前 agent：问数助手/)
     assert.match(captured.systemPrompt, /只读查询，先看表结构再写 SQL/)
+    assert.doesNotMatch(captured.systemPrompt, /expert coding assistant/)
     // 技能白名单生效：勾了的在，没勾的不在
     assert.match(captured.systemPrompt, /data-query/)
     assert.doesNotMatch(captured.systemPrompt, /weekly-report/)

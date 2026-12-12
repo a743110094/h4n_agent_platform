@@ -340,10 +340,14 @@ export async function runTurn({
      * `toSandboxSkills` 改写过路径的那份 —— 位置写成相对工作区根，
      * 这样模型 read 到的和 bash 里 cd 进去的是沙盒里的同一份。
      */
+    const agentPrompt = contextPrompts.find((prompt) => prompt?.startsWith('## 当前 agent：'))
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
       settingsManager,
+      ...(agentPrompt
+        ? { systemPrompt: `You are the assistant defined below. Follow this role for every response.\n\n${agentPrompt}` }
+        : {}),
       noExtensions: true, noSkills: true,
       skillsOverride: () => ({ skills: toSandboxSkills(usableSkills), diagnostics: [] }),
       /**
@@ -356,11 +360,15 @@ export async function runTurn({
         ...(hasSandbox ? [workspacePrompt()] : []),
         // 紧挨着沙盒说明：讲的是同一件事的下一层——这个沙盒是新的还是上一轮那个
         ...(resumed ? [continuityPrompt(resumed)].filter(Boolean) : []),
-        ...contextPrompts.filter(Boolean),
+        ...contextPrompts.filter((prompt) => prompt && prompt !== agentPrompt),
       ],
     })
     await resourceLoader.reload()
 
+    if (agentPrompt && sessionManager.getLeafId()) {
+      sessionManager.resetLeaf()
+      sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: '以下按角色定义回答：' }], timestamp: Date.now() })
+    }
     const created = await createAgentSession({
       cwd,
       agentDir,
