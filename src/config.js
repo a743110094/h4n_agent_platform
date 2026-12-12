@@ -459,6 +459,11 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
       enabled: bool(env.PROJECTS_ENABLED, true),
     },
 
+    /** 带专长的 agent（含版本历史）。关掉之后 /v1/agents 返回 404，会话一律按通用 agent 跑 */
+    agents: {
+      enabled: bool(env.AGENTS_ENABLED, true),
+    },
+
     cron: {
       // 关掉之后接口仍在（能看能改），只是不会自动触发 —— 与"调度副本"分开控制
       enabled: bool(env.CRON_ENABLED, true),

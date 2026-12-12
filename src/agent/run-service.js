@@ -16,12 +16,13 @@ import { buildModel, pickModel } from '../models/model-factory.js'
 import { buildApTools } from '../tools/index.js'
 import { memoryPrompt } from '../memory/capture.js'
 import { projectPrompt } from '../projects/store.js'
+import { agentSystemPrompt, selectAgentSkills, selectAgentTools } from '../agents/prompt.js'
 import { generateTitle } from '../sessions/title.js'
 
 export function createRunService({
   config, logger, store, sandbox, broker, metrics, workspace = null,
   skillManager = null, memory = null, memoryCapture = null, projects = null, crons = null,
-  artifacts = null, usage = null, registry = null, quota = null,
+  artifacts = null, usage = null, registry = null, quota = null, agents = null,
 }) {
   const active = new Map() // runId -> { username, abort, startedAt, source }
   const perUser = new Map() // username -> count
@@ -121,16 +122,30 @@ export function createRunService({
    * 整段都包在 try 里：记忆读不出来不该让对话跑不起来。降级的表现是"这轮它不记得
    * 我是谁"，比"发不出消息"轻得多。
    */
-  async function buildContext({ username, sessionKey, requestedProjectId }) {
+  async function buildContext({ username, sessionKey, requestedProjectId, requestedAgentId = '' }) {
     const prompts = []
     let projectId = ''
     // 起标题只在会话的第一轮做一次。判据就在这儿：这次跑之前存储里还没有它。
     // **不能事后判**（跑完它一定存在了），所以顺着这次已经发生的 load 一起带出去
     let isNew = false
+    /** 会话绑定的 agent 快照。空 = 通用 agent，本轮行为与没有这个功能时一致 */
+    let agent = null
     try {
       const existing = await store.load({ username, sessionKey })
       isNew = !existing
       projectId = existing ? String(existing.projectId || '') : String(requestedProjectId || '')
+
+      /**
+       * agent 绑定与会话归属项目一样，**存储说了算** —— 只有新会话才认请求里带来的
+       * agentId。否则前端一个参数就能把老会话换成一另一个角色，而历史对话是按
+       * 原角色产生的，换角色等于让模型从中间开始演另一个人。
+       */
+      if (agents?.enabled) {
+        const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
+        agent = await agents.resolveForRun({ username, agentId, version: existing?.agentVersion })
+        // 角色说明排在最前面：它是这一轮的“你是谁”，项目与记忆是背景
+        if (agent?.systemPrompt) prompts.push(agentSystemPrompt(agent))
+      }
 
       let project = null
       if (projectId && projects?.enabled) {
@@ -161,7 +176,7 @@ export function createRunService({
     } catch (error) {
       logger.warn('上下文装配失败，本轮不带项目与记忆', { username, sessionKey, err: error?.message })
     }
-    return { prompts, projectId, isNew }
+    return { prompts, projectId, isNew, agent }
   }
 
   function snapshot() {
@@ -237,7 +252,7 @@ export function createRunService({
      * @param {{username: string, credential: string}} params.subject 服务端校验过的主体
      */
     async execute({
-      subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '',
+      subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '',
       source = 'api', onFrame = () => {},
     }) {
       const { username } = subject
@@ -316,7 +331,7 @@ export function createRunService({
          * 必须排在 buildApTools **之前**：memory 工具要知道本轮属于哪个项目
          * （决定它读写哪一份 MEMORY.md），而那个 projectId 正是这里算出来的。
          */
-        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId })
+        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
 
         // 移植过来的 AP 工具：闭包里绑本 run 的上下文，凭据取不出来（见 src/tools/context.js）
         const { tools: apTools, skipped, hooks: toolHooks } = buildApTools({
@@ -344,6 +359,16 @@ export function createRunService({
         if (skipped.length) runLogger.debug('部分 AP 工具未启用', { skipped })
 
         /**
+         * agent 的工具白名单只作用于**AP 插件工具**（artifact / browser / memory / cron 那几类）。
+         *
+         * 沙盒版 `bash` / `read` / `write` / `edit` 是在 runTurn 里才加上的四件套，
+         * 不经过这里 —— 所以一份不含它们的白名单**挡不住**它们。这是有意的：
+         * 没有 bash 与文件工具，这个 agent 连工作区里的东西都碰不到。
+         * 白名单只能收窄，越不过 src/tools/index.js 的能力闸门。
+         */
+        const runTools = context.agent ? selectAgentTools(apTools, context.agent) : apTools
+
+        /**
          * 起标题，**与本轮并行**。
          *
          * 不排在 runTurn 后面，是因为那样它的耗时会实打实地加在用户等待上 ——
@@ -364,7 +389,7 @@ export function createRunService({
           prompt,
           attachments,
           model,
-          apTools,
+          apTools: runTools,
           toolHooks,
           apiKey: llm.key || access.apiKey,
           store,
@@ -376,7 +401,10 @@ export function createRunService({
             injectMeToken: config.sandbox?.injectMeToken === true,
           }),
           skillLibsDir: config.skills.libsDir,
-          skills: await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
+          skills: selectAgentSkills(
+            await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
+            context.agent,
+          ),
           contextPrompts: context.prompts,
           workspace,
           /**
@@ -492,6 +520,24 @@ export function createRunService({
         if (context.projectId && store.patch) {
           await store.patch({ username, sessionKey, projectId: context.projectId }).catch((error) => {
             runLogger.warn('会话归入项目失败', { projectId: context.projectId, err: error?.message })
+          })
+        }
+
+        /**
+         * 新会话绑上这一轮用的 agent 快照。
+         *
+         * 与项目一样只在**真的选了一个 agent** 时才写：没选就不碰这两列，
+         * 老会话的行为与没有这个功能时一致。写入的是**本轮的版本号**而不是
+         * currentVersion —— 会话要钉在路上跑的那一版上（见 schema.sql 的注释）。
+         */
+        if (context.agent && store.patch) {
+          await store.patch({
+            username,
+            sessionKey,
+            agentId: context.agent.id,
+            agentVersion: context.agent.version,
+          }).catch((error) => {
+            runLogger.warn('会话绑定 agent 失败', { agentId: context.agent.id, err: error?.message })
           })
         }
 

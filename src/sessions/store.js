@@ -32,6 +32,8 @@ function toListRow(username) {
     title: row.title || '',
     entryCount: row.entryCount,
     projectId: row.projectId || '',
+    agentId: row.agentId || '',
+    agentVersion: Number(row.agentVersion) || 0,
     pinned: Boolean(row.pinned),
     archived: Boolean(row.archived),
     createdAt: row.createdAt ? new Date(row.createdAt).getTime() : 0,
@@ -41,7 +43,7 @@ function toListRow(username) {
 
 const LIST_SELECT = {
   sessionKey: true, sessionId: true, title: true, entryCount: true,
-  projectId: true, pinned: true, archived: true, createdAt: true, updatedAt: true,
+  projectId: true, agentId: true, agentVersion: true, pinned: true, archived: true, createdAt: true, updatedAt: true,
 }
 
 /**
@@ -158,6 +160,8 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
       if (query.pinned !== undefined) data.pinned = Boolean(query.pinned)
       if (query.archived !== undefined) data.archived = Boolean(query.archived)
       if (query.projectId !== undefined) data.projectId = String(query.projectId || '')
+      if (query.agentId !== undefined) data.agentId = String(query.agentId || '')
+      if (query.agentVersion !== undefined) data.agentVersion = Number(query.agentVersion) || 0
       if (!Object.keys(data).length) return null
       await client.cloudSession.updateMany({
         where: { username: query.username, sessionKey: query.sessionKey }, data,

@@ -1,0 +1,313 @@
+/**
+ * Agent profile：一份"带专长的助手"定义。
+ *
+ * ── 它解决什么 ──────────────────────────────────────────────────────────
+ *
+ * 项目解决"同一个项目里不用重复交代背景"，agent 解决"同一个**角色**不用重复交代
+ * 身份与纪律"。问数助手、写作助手、运维助手的区别不在会话，而在这三样：
+ *
+ *   systemPrompt  它是谁、守什么规矩
+ *   skills        它带哪些技能（技能名白名单，空 = 不带）
+ *   tools         它可用的工具（白名单，只能**收窄**，不能放权）
+ *
+ * 会话只是挑一个来用（会话元数据上的 agentId），空 = 通用 agent。
+ *
+ * ── 版本：历史 + 乐观锁 ────────────────────────────────────────────────
+ *
+ * 每次保存都是一份**新快照**，不覆盖旧内容：
+ *
+ *   ap_kv(collection=agents)          id=<agentId>              头记录：currentVersion 与元信息
+ *   ap_kv(collection=agent_versions)  id=<agentId>@<version>    每一版的完整快照
+ *
+ * 编辑必须带上 `version`（客户端读到的哪一版）。与头记录不一致时返回 409 ——
+ * 两个标签页同时改，后提交的不该静默赢掉。
+ *
+ * 并发靠 `map.update(id, fn)`：它在事务里带行锁读改写，比较与递增在同一个事务内完成。
+ * 写快照放在事务之后、且**在头记录已经赢下 CAS 之后**才写 —— 反过来的话，
+ * 输的那次会留下一版版本号相同、内容不同的孤儿快照。
+ *
+ * ── 为什么按 username 隔离 ─────────────────────────────────────────────
+ *
+ * 与项目一致：所有存储按 username 强隔离（隔离契约 #4）。做共享要先有权限层。
+ */
+import { randomUUID } from 'node:crypto'
+
+import { assertSegment } from '../persistence/paths.js'
+import { requireStorage } from '../persistence/storage.js'
+
+const NAME_MAX = 60
+const DESCRIPTION_MAX = 500
+const SYSTEM_PROMPT_MAX = 8000
+const SKILLS_MAX = 50
+const TOOLS_MAX = 50
+/** 最多留这么多版。够回滚，又不会把 KV 表撑成日志库 */
+const MAX_VERSIONS = 30
+
+const HEADS = 'agents'
+const VERSIONS = 'agent_versions'
+
+/** 乐观锁冲突。上层据此回 409，别让调用方去猜错误文案 */
+export class VersionConflictError extends Error {
+  constructor(currentVersion) {
+    super('这个 agent 已被别处修改，请刷新后重试')
+    this.name = 'VersionConflictError'
+    this.code = 'version_conflict'
+    this.currentVersion = currentVersion
+  }
+}
+
+function cleanName(name) {
+  return String(name || '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
+}
+
+function cleanText(text, max) {
+  return String(text || '').replace(/\r\n/g, '\n').trim().slice(0, max)
+}
+
+/**
+ * 名字白名单。只校验形状 —— 这些名字**是否真的存在**由 http 层拿技能清单
+ * 与工具清单核对（stores 不该知道平台上有哪些技能）。
+ */
+function cleanNames(list, max) {
+  if (!Array.isArray(list)) return []
+  return [...new Set(list.map((item) => String(item || '').trim()).filter(Boolean))].slice(0, max)
+}
+
+function newAgentId() {
+  return `a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+}
+
+const versionKey = (agentId, version) => `${agentId}@${version}`
+
+function toPublic(head) {
+  if (!head) return null
+  return {
+    id: head.id,
+    name: head.name || '',
+    description: head.description || '',
+    currentVersion: head.currentVersion || 1,
+    archived: Boolean(head.archived),
+    createdAt: head.createdAt || 0,
+    updatedAt: head.updatedAt || 0,
+  }
+}
+
+function toContent(agentId, snapshot) {
+  if (!snapshot) return null
+  return {
+    id: agentId,
+    name: snapshot.name || '',
+    description: snapshot.description || '',
+    systemPrompt: snapshot.systemPrompt || '',
+    skills: snapshot.skills || [],
+    tools: snapshot.tools || [],
+    version: snapshot.version || 1,
+    createdAt: snapshot.createdAt || 0,
+  }
+}
+
+/** 把 patch 里认识的字段清洗成快照字段。undefined = 没改 */
+function cleanContent(patch) {
+  const out = {}
+  if (patch.name !== undefined) {
+    const clean = cleanName(patch.name)
+    if (!clean) throw new Error('agent 名不能为空')
+    out.name = clean
+  }
+  if (patch.description !== undefined) out.description = cleanText(patch.description, DESCRIPTION_MAX)
+  if (patch.systemPrompt !== undefined) out.systemPrompt = cleanText(patch.systemPrompt, SYSTEM_PROMPT_MAX)
+  if (patch.skills !== undefined) out.skills = cleanNames(patch.skills, SKILLS_MAX)
+  if (patch.tools !== undefined) out.tools = cleanNames(patch.tools, TOOLS_MAX)
+  return out
+}
+
+/**
+ * @param {object} params
+ * @param {object} params.storage 结构化存储后端（mysql | postgres），见 src/persistence/storage.js
+ */
+export function createAgentStore({ config, storage, logger = console }) {
+  requireStorage(storage, 'createAgentStore')
+  const enabled = config.agents?.enabled !== false
+
+  function map(username, collection = HEADS) {
+    assertSegment(username, 'username')
+    return storage.mapFor(collection, username)
+  }
+
+  async function readSnapshot(username, agentId, version) {
+    return toContent(agentId, await map(username, VERSIONS).get(versionKey(agentId, version)))
+  }
+
+  /**
+   * 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null。
+   *
+   * 写成独立函数而不是对象方法：`resolveForRun` 要用它，而靠 `this` 的话，
+   * 调用方一旦解构（`const { resolveForRun } = agents`）就会断。
+   */
+  async function getAgent({ username, agentId, version }) {
+    if (!agentId) return null
+    const id = assertSegment(agentId, 'agentId')
+    const head = await map(username).get(id)
+    if (!head) return null
+    const wanted = Number(version) || head.currentVersion || 1
+    return { head: toPublic(head), content: await readSnapshot(username, id, wanted), version: wanted }
+  }
+
+  /** 超出的旧版本从最旧的开始删。失败只记日志 —— 多留几版不影响正确性 */
+  async function pruneVersions(username, agentId, currentVersion) {
+    const versions = map(username, VERSIONS)
+    for (let v = currentVersion - MAX_VERSIONS; v >= 1 && v > 0; v -= 1) {
+      await versions.delete(versionKey(agentId, v)).catch((error) => {
+        logger.warn?.('旧版本清理失败', { username, agentId, version: v, err: error?.message })
+      })
+    }
+  }
+
+  return {
+    enabled,
+
+    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [] }) {
+      const content = cleanContent({ name, description, systemPrompt, skills, tools })
+      if (!content.name) throw new Error('agent 名不能为空')
+      const now = Date.now()
+      const head = {
+        id: newAgentId(),
+        name: content.name,
+        description: content.description || '',
+        currentVersion: 1,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      }
+      const snapshot = { ...content, version: 1, createdAt: now }
+      // 先快照后头：中途崩掉只留下一个孤儿快照，不会留下指向空版本的头
+      await map(username, VERSIONS).put(versionKey(head.id, 1), snapshot)
+      await map(username).put(head.id, head)
+      return { ...toPublic(head), ...toContent(head.id, snapshot) }
+    },
+
+    /** 头记录列表，不含内容 */
+    async list({ username, includeArchived = false } = {}) {
+      const all = await map(username).all()
+      return all
+        .filter((head) => includeArchived || !head.archived)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .map(toPublic)
+    },
+
+    /** 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null */
+    get: getAgent,
+
+    /**
+     * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
+     * 而"不传就当覆盖"正是要消灭的行为。
+     */
+    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, archived }) {
+      const id = assertSegment(agentId, 'agentId')
+      const want = Number(expectedVersion)
+      if (!Number.isInteger(want) || want <= 0) {
+        throw new Error('更新 agent 必须带上 version（客户端读到的版本号）')
+      }
+
+      const patch = cleanContent({ name, description, systemPrompt, skills, tools })
+      /** 只改归档时不开新版本：归档不是内容变更，否则 currentVersion 会变成"点过几次归档" */
+      const contentChange = Object.keys(patch).length > 0
+
+      /**
+       * 第一步：在事务里比较版本并递增。
+       *
+       * 头记录在这里就地递增 —— 它同时是 CAS 的结果和"最新版本号"的唯一来源。
+       * `conflictAt` 通过闭包带出来，因为 `update()` 的回调是同步的。
+       */
+      let conflictAt = 0
+      const head = await map(username).update(id, (current) => {
+        const currentVersion = current.currentVersion || 1
+        if (currentVersion !== want) {
+          conflictAt = currentVersion
+          return current
+        }
+        const next = { ...current, updatedAt: Date.now() }
+        if (archived !== undefined) next.archived = Boolean(archived)
+        if (contentChange) {
+          next.currentVersion = want + 1
+          if (patch.name !== undefined) next.name = patch.name
+          if (patch.description !== undefined) next.description = patch.description
+        }
+        return next
+      })
+      if (!head) return null
+      if (conflictAt) throw new VersionConflictError(conflictAt)
+      if (!contentChange) return { ...toPublic(head), content: await readSnapshot(username, id, want) }
+
+      /**
+       * 第二步：写快照。此时头已经赢了 CAS，所以并发里只有一个执行到这里。
+       * 写失败就把头回滚到 `want`，让下一次编辑能用同一个版本号重试 ——
+       * 否则这一个 agent 会永久卡在"头指向一版不存在的快照"上。
+       */
+      const snapshot = { ...patch, version: want + 1, createdAt: Date.now() }
+      // 名字/说明没在这次改，就对内保留旧值，否则快照会出现空名字
+      if (snapshot.name === undefined) snapshot.name = head.name || ''
+      if (snapshot.description === undefined) snapshot.description = head.description || ''
+      // systemPrompt/skills/tools 没改时是**继承上一版**，不是清空
+      const previous = await readSnapshot(username, id, want)
+      for (const key of ['systemPrompt', 'skills', 'tools']) {
+        if (snapshot[key] === undefined && previous) snapshot[key] = previous[key]
+      }
+      if (snapshot.systemPrompt === undefined) snapshot.systemPrompt = ''
+      if (snapshot.skills === undefined) snapshot.skills = []
+      if (snapshot.tools === undefined) snapshot.tools = []
+      try {
+        await map(username, VERSIONS).put(versionKey(id, want + 1), snapshot)
+      } catch (error) {
+        await map(username).update(id, (current) => (
+          current.currentVersion === want + 1 ? { ...current, currentVersion: want } : current
+        )).catch(() => {})
+        throw error
+      }
+      await pruneVersions(username, id, want + 1)
+      return { ...toPublic(head), content: toContent(id, snapshot) }
+    },
+
+    /** 删 agent 与它的所有快照，否则快照永远没人能访问到 */
+    async remove({ username, agentId }) {
+      const id = assertSegment(agentId, 'agentId')
+      const head = await map(username).get(id)
+      if (!head) return false
+      const versions = map(username, VERSIONS)
+      // 按 version 逐个删：快照的 key 是 `<id>@<n>`，而值里没有 key 本身，
+      // 只有 1..currentVersion 这一段是真实存在的
+      for (let v = 1; v <= (head.currentVersion || 1); v += 1) {
+        await versions.delete(versionKey(id, v)).catch((error) => {
+          logger.warn?.('版本快照删除失败', { username, agentId: id, version: v, err: error?.message })
+        })
+      }
+      await map(username).delete(id)
+      return true
+    },
+
+    /**
+     * 给 run 装配用：拿到这一轮该用的快照。
+     *
+     * 返回 null = 按通用 agent 跑（没传 agentId、agent 已删、快照缺失、读取报错）。
+     * 这些都是**降级**而不是报错：会话上的 agentId 可能是历史残留，因为
+     * 它让整轮对话发不出去，代价远大于"这次它没有专长"。
+     */
+    async resolveForRun({ username, agentId, version }) {
+      if (!agentId) return null
+      try {
+        const found = await getAgent({ username, agentId, version })
+        if (!found) {
+          logger.warn?.('会话引用的 agent 已不存在，按通用 agent 跑', { username, agentId })
+          return null
+        }
+        if (found.content) return found.content
+        logger.warn?.('agent 版本快照缺失，退回当前版本', { username, agentId, version: found.version })
+        const current = await getAgent({ username, agentId })
+        return current?.content || null
+      } catch (error) {
+        logger.warn?.('agent 读取失败，本轮按通用 agent 跑', { username, agentId, err: error?.message })
+        return null
+      }
+    },
+  }
+}

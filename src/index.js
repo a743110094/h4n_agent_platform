@@ -22,6 +22,7 @@ import { createServer } from './http/server.js'
 import { createMemoryStore } from './memory/store.js'
 import { createMemoryCapture } from './memory/capture.js'
 import { createProjectStore } from './projects/store.js'
+import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
@@ -97,6 +98,7 @@ async function main() {
   const memory = createMemoryStore({ config, storage, logger })
   const memoryCapture = createMemoryCapture({ memory, config, logger })
   const projects = createProjectStore({ config, storage, logger })
+  const agents = createAgentStore({ config, storage, logger })
   const artifacts = createArtifactStore({ config, storage, logger })
   // 分享**依赖**作品而不是反过来：作品不知道自己被分享了也照样成立
   const shares = createShareStore({ config, storage, logger, artifacts })
@@ -171,7 +173,7 @@ async function main() {
 
   const runService = createRunService({
     config, logger, store, sandbox, broker, metrics, workspace, skillManager,
-    memory, memoryCapture, projects, crons, artifacts, usage, quota, registry: runRegistry,
+    memory, memoryCapture, projects, crons, artifacts, usage, quota, registry: runRegistry, agents,
   })
   // 调度器要用 runService，所以只能排在它后面建
   const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
@@ -180,6 +182,7 @@ async function main() {
     // 它只是 passthrough broker 的内部依赖
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, modelStore, groups,
+    agents,
     mailer,
   })
 
@@ -200,6 +203,7 @@ async function main() {
         : '开（由模型经 memory 工具写入，不额外调模型）')
       : '关',
     projects: projects.enabled ? '开' : '关',
+    agents: agents.enabled ? '开' : '关',
     artifacts: artifacts.enabled
       ? `开（预览外部源：${config.artifacts.allowedOrigins.length ? config.artifacts.allowedOrigins.join(' ') : '全部禁止'}）`
       : '关',

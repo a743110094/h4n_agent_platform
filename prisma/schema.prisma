@@ -89,6 +89,9 @@ model CloudSession {
   title      String?  @db.VarChar(255)
   entryCount Int      @default(0) @map("entry_count")
   projectId  String   @default("") @map("project_id") @db.VarChar(64)
+  /// 绑定的 agent，空串 = 通用 agent。版本号跟着走，见 src/agents/store.js
+  agentId      String @default("") @map("agent_id") @db.VarChar(64)
+  agentVersion Int    @default(0) @map("agent_version")
   pinned     Boolean  @default(false)
   archived   Boolean  @default(false)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)

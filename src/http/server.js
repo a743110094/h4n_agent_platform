@@ -21,6 +21,7 @@ import { createAccountRoutes } from './routes/accounts.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
+import { createAgentRoutes } from './routes/agents.js'
 import { createCronRoutes } from './routes/crons.js'
 import { parseTranscript } from '../sessions/transcript.js'
 import { describeCredential } from '../tools/context.js'
@@ -216,7 +217,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
-  mailer = null,
+  agents = null, mailer = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -259,6 +260,7 @@ export function createServer({
    */
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
   const projectRoutes = createProjectRoutes({ projects, store, config })
+  const agentRoutes = createAgentRoutes({ agents, config })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
 
   /**
@@ -360,6 +362,7 @@ export function createServer({
           // 因为它落的是 DATA_DIR，与会话驱动无关
           memory: Boolean(memory?.enabled),
           projects: Boolean(projects?.enabled),
+          agents: Boolean(agents?.enabled),
           cron: Boolean(crons?.enabled),
           cronScheduler: Boolean(scheduler?.enabled),
           cronCredentialMode: config.cron.credentialMode,
@@ -1053,8 +1056,20 @@ export function createServer({
           }
           patch.projectId = projectId
         }
+        /**
+         * 换 agent。**只影响之后的轮次**，不会重写历史 —— 历史消息已经按当时的角色产生，
+         * 去追改它们既做不到也不对。前端换 agent 时应当提示“建议开新会话”。
+         */
+        if (body.agentId !== undefined) {
+          const agentId = String(body.agentId || '')
+          const clean = agentId && (await agents?.get({ username: subject.username, agentId }))
+          if (agentId && !clean) throw Errors.notFound(`agent 不存在：${agentId}`)
+          patch.agentId = agentId
+          // 指向当时那一版：agent 之后改了，老会话不会静默变成新角色
+          patch.agentVersion = clean ? clean.head.currentVersion : 0
+        }
         if (Object.keys(patch).length === 2) {
-          throw Errors.badRequest('没有可更新的字段（title / pinned / archived / projectId）')
+          throw Errors.badRequest('没有可更新的字段（title / pinned / archived / projectId / agentId）')
         }
         const updated = await store.patch(patch)
         if (!updated) throw Errors.notFound('会话不存在')
@@ -1087,6 +1102,7 @@ export function createServer({
     /* ─────────────── 项目 ─────────────── */
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
     if (await projectRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
+    if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
 
     /* ─────────────── 长期记忆 ─────────────── */
 
@@ -1157,6 +1173,8 @@ export function createServer({
           modelId: body.model,
           // 只对**新会话**生效：已有会话的归属以存储为准（见 run-service 的 buildContext）
           projectId: String(body.projectId || ''),
+          // 同上：已有会话的 agent 以存储为准
+          agentId: String(body.agentId || ''),
           source: body.source || 'web',
           /**
            * `final` / `error` 是**最后一帧**，收到就把流收掉，不等 execute 返回。
