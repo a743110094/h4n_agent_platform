@@ -11,7 +11,7 @@
  */
 import { readFileSync } from 'node:fs'
 
-import { loadSkillsFromDir, formatSkillsForPrompt } from '@mariozechner/pi-coding-agent'
+import { loadSkillsFromDir, formatSkillsForPrompt } from '@earendil-works/pi-coding-agent'
 
 /**
  * 补回 pi 丢掉的**展示用**元信息。

@@ -108,14 +108,14 @@ async function main() {
   let broker
   let llmInfoClient = null
   if (config.llm.mode === 'faux') {
-    const { registerFauxProvider } = await import('@mariozechner/pi-ai')
+    const { registerFauxProvider } = await import('@earendil-works/pi-ai/compat')
     const faux = registerFauxProvider({
       api: 'openai-completions',
       provider: 'ap-gateway',
       models: [{ id: 'ap-dev', name: '本地开发假模型', contextWindow: 128000, maxTokens: 4096 }],
       tokensPerSecond: 45,
     })
-    const { fauxAssistantMessage } = await import('@mariozechner/pi-ai')
+    const { fauxAssistantMessage } = await import('@earendil-works/pi-ai/compat')
     const responder = (context) => {
       faux.appendResponses([responder])
       const texts = []

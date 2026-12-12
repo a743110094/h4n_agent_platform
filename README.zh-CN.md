@@ -18,7 +18,7 @@
 
 ---
 
-AgentPod 是一个**服务端多租户 AI Agent 服务**，基于 [pi](https://github.com/nicholasgasior/pi-coding-agent) 编程智能体引擎构建。单个 Node.js 进程可并发服务多个用户——每次请求创建一个 `AgentSession`，执行完毕即销毁，所有状态外置到可插拔的存储后端。
+AgentPod 是一个**服务端多租户 AI Agent 服务**，基于 [pi](https://github.com/earendil-works/pi) 编程智能体引擎构建。单个 Node.js 进程可并发服务多个用户——每次请求创建一个 `AgentSession`，执行完毕即销毁，所有状态外置到可插拔的存储后端。
 
 **核心特性：**
 
@@ -675,7 +675,7 @@ npm run check:isolation
 ## 技术栈
 
 - **运行时**：Node.js ≥ 20.11（ESM）
-- **Agent 引擎**：[@mariozechner/pi-coding-agent](https://github.com/nicholasgasior/pi-coding-agent)
+- **Agent 引擎**：[@earendil-works/pi-coding-agent](https://github.com/earendil-works/pi)
 - **前端**：Vue 3 + Vite
 - **沙盒**：Linux namespaces + cgroups（PID/mount/network/uts/ipc 隔离）
 - **管理台**：Fastify + TypeScript + Redis

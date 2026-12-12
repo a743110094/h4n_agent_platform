@@ -17,7 +17,7 @@
  * 提示词是这套机制的核心，直接决定 MEMORY.md 三个月后是有用还是全是噪音。
  * 三条硬约束：出处必须是用户自己说的、排除机制性细节、宁缺毋滥。
  */
-import { completeSimple } from '@mariozechner/pi-ai'
+import { completeSimple } from '@earendil-works/pi-ai/compat'
 
 import { bullets } from './notebook.js'
 

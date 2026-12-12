@@ -52,8 +52,8 @@ RUN test -f web/dist/index.html
 
 # 构建期自检：pi 引擎与源码可按 ESM 加载
 RUN node --input-type=module -e "\
-  const ai = await import('@mariozechner/pi-ai'); \
-  const coding = await import('@mariozechner/pi-coding-agent'); \
+  const ai = await import('@earendil-works/pi-ai'); \
+  const coding = await import('@earendil-works/pi-coding-agent'); \
   if (!ai || !coding) throw new Error('pi 引擎导入结果为空'); \
   console.log('✅ pi 引擎可按 ESM 加载');"
 RUN node --input-type=module -e "\

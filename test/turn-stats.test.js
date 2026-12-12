@@ -9,7 +9,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { registerFauxProvider, fauxAssistantMessage } from '@mariozechner/pi-ai'
+import { registerFauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/compat'
 
 import { parseTranscript, attachTurnStats } from '../src/sessions/transcript.js'
 import { runTurn } from '../src/agent/run-turn.js'

@@ -17,7 +17,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@mariozechner/pi-ai'
+import { getCurrentSystemPrompt, registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat'
 
 import { runTurn } from '../src/agent/run-turn.js'
 import { loadSkills } from '../src/agent/skills.js'
@@ -307,7 +307,7 @@ describe('端到端：模型看得见技能，也用得上', () => {
   test('技能清单进系统提示，位置是相对路径', async () => {
     let systemPrompt = ''
     const responder = (context) => {
-      systemPrompt = context.systemPrompt || ''
+      systemPrompt = getCurrentSystemPrompt(context.messages) || ''
       return fauxAssistantMessage('好的')
     }
     faux.setResponses([responder])
@@ -340,7 +340,7 @@ describe('端到端：模型看得见技能，也用得上', () => {
       }
       // 关键：位置**从系统提示里现读**，不写死。
       // 写死的话，即便宣告出去的是个沙盒里根本不存在的绝对路径，这条用例照样绿。
-      usedLocation = (context.systemPrompt || '').match(/<location>([^<]*demo-skill[^<]*)<\/location>/)?.[1] || ''
+      usedLocation = (getCurrentSystemPrompt(context.messages) || '').match(/<location>([^<]*demo-skill[^<]*)<\/location>/)?.[1] || ''
       return fauxAssistantMessage([fauxToolCall('read', { path: usedLocation })], { stopReason: 'toolUse' })
     }
     faux.setResponses([responder])
@@ -385,7 +385,7 @@ describe('端到端：模型看得见技能，也用得上', () => {
   test('没有沙盒就不宣告技能 —— 免得模型对着跑不了的东西反复试', async () => {
     let systemPrompt = ''
     faux.setResponses([(context) => {
-      systemPrompt = context.systemPrompt || ''
+      systemPrompt = getCurrentSystemPrompt(context.messages) || ''
       return fauxAssistantMessage('好的')
     }])
 
@@ -401,7 +401,7 @@ describe('端到端：模型看得见技能，也用得上', () => {
   test('不扫本机磁盘找技能 —— 只认配置里给的那些', async () => {
     let systemPrompt = ''
     faux.setResponses([(context) => {
-      systemPrompt = context.systemPrompt || ''
+      systemPrompt = getCurrentSystemPrompt(context.messages) || ''
       return fauxAssistantMessage('好的')
     }])
 

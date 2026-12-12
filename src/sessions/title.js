@@ -19,7 +19,7 @@
  * 一个会话没有好标题只是不好看；而为了标题让一次对话失败，或者让侧栏里
  * 出现一行模型的自言自语，都比"不好看"糟。
  */
-import { completeSimple } from '@mariozechner/pi-ai'
+import { completeSimple } from '@earendil-works/pi-ai/compat'
 
 /**
  * 标题上限。**按显示宽度算，不按字符数。**

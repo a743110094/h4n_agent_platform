@@ -26,7 +26,7 @@ import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 
-import { streamOpenAICompletions } from '@mariozechner/pi-ai'
+import { createInitialSystemMessage, streamOpenAICompletions } from '@earendil-works/pi-ai/compat'
 
 import { buildModel } from '../src/models/model-factory.js'
 
@@ -65,8 +65,8 @@ describe('请求体的兼容口味', () => {
     seen.length = 0
     const model = buildModel({ server: baseUrl, key: 'k', ...llm }, options)
     const stream = streamOpenAICompletions(model, {
-      systemPrompt: '你是助手',
-      messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+
+      messages: [createInitialSystemMessage('你是助手'), { role: 'user', content: [{ type: 'text', text: '你好' }] }],
     }, { apiKey: 'k' })
     // 把流走完，否则请求可能还没发完
     for await (const _event of stream) { /* drain */ }
@@ -119,7 +119,7 @@ describe('上限字段名可切换（下一个嫌疑人）', () => {
       { maxTokensField },
     )
     const stream = streamOpenAICompletions(model, {
-      systemPrompt: 's', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      messages: [createInitialSystemMessage('s'), { role: 'user', content: [{ type: 'text', text: 'hi' }] }],
     }, { apiKey: 'k', maxTokens: 8192 })
     for await (const _event of stream) { /* drain */ }
     return seen[0]

@@ -29,14 +29,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import {
-  AuthStorage,
-  ModelRegistry,
   SettingsManager,
   SessionManager,
   DefaultResourceLoader,
   createAgentSession,
-} from '@mariozechner/pi-coding-agent'
+} from '@earendil-works/pi-coding-agent'
 
+import { createRunModelRuntime } from "../models/run-runtime.js"
 import { Errors, toAppError } from '../errors.js'
 
 /**
@@ -108,8 +107,7 @@ export async function compactSession({
     const sessionManager = SessionManager.open(sessionFile, sessionDir, cwd)
 
     // 凭据只在内存，只属于这一次（隔离契约 #1）
-    const authStorage = AuthStorage.inMemory()
-    authStorage.setRuntimeApiKey(model.provider, apiKey || 'unused')
+    const modelRuntime = await createRunModelRuntime(model, apiKey)
     const settingsManager = SettingsManager.inMemory({
       /**
        * 只给两个尺寸，**不给 `enabled`**。
@@ -129,7 +127,7 @@ export async function compactSession({
      * 多租户服务里那等于把宿主机上的东西端给模型。压缩用不到技能，但这个默认值
      * 危险到不该依赖"反正也用不上"。
      */
-    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true })
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true })
     await resourceLoader.reload()
 
     const created = await createAgentSession({
@@ -137,8 +135,7 @@ export async function compactSession({
       agentDir,
       model,
       thinkingLevel,
-      authStorage,
-      modelRegistry: ModelRegistry.inMemory(authStorage),
+      modelRuntime,
       settingsManager,
       sessionManager,
       resourceLoader,
@@ -178,7 +175,7 @@ export async function compactSession({
     throw toAppError(error)
   } finally {
     try {
-      session?.dispose()
+      await session?.dispose()
     } catch (error) {
       logger.warn?.('compact session.dispose 失败', { username, sessionKey, err: error?.message })
     }

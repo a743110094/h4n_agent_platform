@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '20.19'
+          node-version: '22.19.0'
           cache: npm
       - run: npm ci
       - run: npm run lint
@@ -54,9 +54,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          # package.json 的 engines 写的是 >=20.11。**按下限跑** ——
-          # 在最新版上跑只能证明"在最新版上能跑"，而部署环境未必是最新版。
-          node-version: '20.19'
+          # 与 package.json 的服务端最低版本一致。
+          node-version: '22.19.0'
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -90,7 +89,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          # 前端的 engines 要求比服务端高（Vite 7 的下限）
+          # Web 单独按 Vite 7 的最低 Node 版本测试。
           node-version: '20.19'
           cache: npm
           cache-dependency-path: web/package-lock.json

@@ -18,7 +18,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { registerFauxProvider, fauxAssistantMessage } from '@mariozechner/pi-ai'
+import { getCurrentSystemPrompt, registerFauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/compat'
 
 import { runTurn } from '../src/agent/run-turn.js'
 import { createMemorySessionStore as createMemoryStore } from './helpers/memory-session-store.js'
@@ -49,7 +49,7 @@ describe('工作区约定进了系统提示（跑真的一轮）', () => {
   async function systemPromptOf(sandbox) {
     let systemPrompt = ''
     faux.setResponses([(context) => {
-      systemPrompt = context.systemPrompt || systemPrompt
+      systemPrompt = getCurrentSystemPrompt(context.messages) || systemPrompt
       return fauxAssistantMessage('好的')
     }])
     await runTurn({

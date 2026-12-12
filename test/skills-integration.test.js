@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@mariozechner/pi-ai'
+import { getCurrentSystemPrompt, registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat'
 
 import { loadConfig as loadWorkerConfig } from '../sandbox-worker/src/config.js'
 import { createLeaseManager } from '../sandbox-worker/src/leases.js'
@@ -109,7 +109,7 @@ describe('真实技能 × 真实沙盒', { skip }, () => {
     let systemPrompt = ''
     let i = 0
     const responder = (context) => {
-      systemPrompt = context.systemPrompt || systemPrompt
+      systemPrompt = getCurrentSystemPrompt(context.messages) || systemPrompt
       for (const m of context.messages || []) {
         if (m.role !== 'toolResult') continue
         const text = JSON.stringify(m.content ?? m.output ?? '')

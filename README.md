@@ -18,7 +18,7 @@
 
 ---
 
-AgentPod is a **server-side, multi-tenant AI agent service** powered by the [pi](https://github.com/nicholasgasior/pi-coding-agent) coding agent engine. A single Node.js process serves multiple users concurrently — each request spawns an `AgentSession` that runs to completion and is destroyed, with all state externalized to pluggable storage backends.
+AgentPod is a **server-side, multi-tenant AI agent service** powered by the [pi](https://github.com/earendil-works/pi) coding agent engine. A single Node.js process serves multiple users concurrently — each request spawns an `AgentSession` that runs to completion and is destroyed, with all state externalized to pluggable storage backends.
 
 **Key features:**
 
@@ -706,7 +706,7 @@ Run `npm run check:isolation` to verify the static rules. The check runs in CI a
 ## Tech Stack
 
 - **Runtime**: Node.js ≥ 20.11 (ESM)
-- **Agent Engine**: [@mariozechner/pi-coding-agent](https://github.com/nicholasgasior/pi-coding-agent)
+- **Agent Engine**: [@earendil-works/pi-coding-agent](https://github.com/earendil-works/pi)
 - **Frontend**: Vue 3 + Vite
 - **Sandbox**: Linux namespaces + cgroups (PID/mount/network/uts/ipc isolation)
 - **Manager**: Fastify + TypeScript + Redis

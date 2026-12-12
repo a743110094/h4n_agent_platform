@@ -18,14 +18,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import {
-  AuthStorage,
-  ModelRegistry,
   SettingsManager,
   SessionManager,
   DefaultResourceLoader,
   createAgentSession,
-} from '@mariozechner/pi-coding-agent'
+} from '@earendil-works/pi-coding-agent'
 
+import { createRunModelRuntime } from "../models/run-runtime.js"
 import { Errors, toAppError } from '../errors.js'
 import { buildPromptContent, describeAttachments } from './attachments.js'
 import { buildTools } from './tools.js'
@@ -252,9 +251,7 @@ export async function runTurn({
     }
 
     // ---- 2. 凭据：只在内存，只属于这一个 run（隔离契约 #1）----
-    const authStorage = AuthStorage.inMemory()
-    authStorage.setRuntimeApiKey(model.provider, apiKey || 'unused')
-    const modelRegistry = ModelRegistry.inMemory(authStorage)
+    const modelRuntime = await createRunModelRuntime(model, apiKey)
     /**
      * 退避重试的次数与间隔。
      *
@@ -347,7 +344,7 @@ export async function runTurn({
       cwd,
       agentDir,
       settingsManager,
-      noSkills: true,
+      noExtensions: true, noSkills: true,
       skillsOverride: () => ({ skills: toSandboxSkills(usableSkills), diagnostics: [] }),
       /**
        * 顺序是有讲究的：沙盒说明在前，项目/记忆在后。
@@ -369,8 +366,7 @@ export async function runTurn({
       agentDir,
       model,
       thinkingLevel,
-      authStorage,
-      modelRegistry,
+      modelRuntime,
       settingsManager,
       sessionManager,
       resourceLoader,
@@ -471,7 +467,7 @@ export async function runTurn({
   } finally {
     // ---- 6. 清场：进程里不留这个用户的任何东西（隔离契约 #3/#5）----
     try {
-      session?.dispose()
+      await session?.dispose()
     } catch (error) {
       logger.warn?.('session.dispose 失败', { runId, err: error?.message })
     }

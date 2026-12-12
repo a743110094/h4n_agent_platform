@@ -14,7 +14,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { registerFauxProvider, fauxAssistantMessage } from '@mariozechner/pi-ai'
+import { getCurrentSystemPrompt, registerFauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/compat'
 
 import { runTurn } from '../src/agent/run-turn.js'
 import { createRunService } from '../src/agent/run-service.js'
@@ -65,11 +65,11 @@ function captureSystemPrompt() {
    */
   const responder = (context) => {
     faux.appendResponses([responder])
-    if (context.systemPrompt === TITLE_PROMPT) {
+    if (getCurrentSystemPrompt(context.messages) === TITLE_PROMPT) {
       captured.titleCalls += 1
       return fauxAssistantMessage('测试标题')
     }
-    captured.systemPrompt = context.systemPrompt || captured.systemPrompt
+    captured.systemPrompt = getCurrentSystemPrompt(context.messages) || captured.systemPrompt
     return fauxAssistantMessage('好的')
   }
   faux.setResponses([responder])

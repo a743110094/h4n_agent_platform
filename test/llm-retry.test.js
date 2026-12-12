@@ -16,7 +16,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { SettingsManager } from '@mariozechner/pi-coding-agent'
+import { SettingsManager } from '@earendil-works/pi-coding-agent'
 
 import { compilePatterns, matchesExtraPattern, installRetryPolicy } from '../src/models/retry.js'
 import { loadConfig } from '../src/config.js'
@@ -123,7 +123,7 @@ describe('挂到 pi 的判定上', () => {
    * 否则前面几条测的就是一个我们自己造的东西。
    */
   test('真的 AgentSession 原型上确实有这个方法', async () => {
-    const { AgentSession } = await import('@mariozechner/pi-coding-agent')
+    const { AgentSession } = await import('@earendil-works/pi-coding-agent')
     assert.equal(
       typeof AgentSession?.prototype?._isRetryableError,
       'function',
@@ -135,7 +135,7 @@ describe('挂到 pi 的判定上', () => {
 describe('重试的次数与间隔可配置', () => {
   test('pi 认我们塞进去的 retry 设置', () => {
     const manager = SettingsManager.inMemory({ retry: { enabled: true, maxRetries: 5, baseDelayMs: 500 } })
-    assert.deepEqual(manager.getRetrySettings(), { enabled: true, maxRetries: 5, baseDelayMs: 500 })
+    assert.deepEqual(manager.getRetrySettings(), { maxAgentDelayMs: 60000, enabled: true, maxRetries: 5, baseDelayMs: 500 })
   })
 
   // 只求校验能过：这一组测的是 retry，不是沙盒

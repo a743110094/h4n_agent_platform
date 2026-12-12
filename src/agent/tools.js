@@ -14,7 +14,7 @@ import {
   createWriteToolDefinition,
   createReadToolDefinition,
   createEditToolDefinition,
-} from '@mariozechner/pi-coding-agent'
+} from '@earendil-works/pi-coding-agent'
 
 import { createSandboxFileOperations, SANDBOX_WORKSPACE_ROOT } from './sandbox-files.js'
 import { applyToolHooks } from '../tools/plugin-api.js'

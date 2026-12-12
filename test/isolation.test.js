@@ -11,7 +11,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@mariozechner/pi-ai'
+import { registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat'
 
 import { runTurn } from '../src/agent/run-turn.js'
 import { createMemorySessionStore as createMemoryStore } from './helpers/memory-session-store.js'

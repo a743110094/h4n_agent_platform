@@ -70,7 +70,7 @@ describe('bash 工具的 timeout 单位换算', () => {
    * 而不是线上又一次"命令偶发被杀"。
    */
   test('pi 的 schema 仍然写着 seconds', async () => {
-    const { createBashToolDefinition } = await import('@mariozechner/pi-coding-agent')
+    const { createBashToolDefinition } = await import('@earendil-works/pi-coding-agent')
     const tool = createBashToolDefinition('/w', { operations: { exec: async () => ({}) } })
     const description = JSON.stringify(tool.parameters)
     assert.match(
