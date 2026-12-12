@@ -33,7 +33,8 @@ for (const exposure of ['direct', 'deferred', 'codemode', 'codemode-deferred']) 
   })
   let session
   try {
-    const extensionFactories = await buildMcpExtensions({ agentDir: dir, allowedUrls: [url], mcpServers: { docs: { url, exposure, headers: { Authorization: 'PATH' } } } })
+    const headers = exposure === 'direct' ? undefined : { Authorization: 'PATH' }
+    const extensionFactories = await buildMcpExtensions({ agentDir: dir, allowedUrls: [url], mcpServers: { docs: { url, exposure, headers } } })
     const loader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, noExtensions: true, noSkills: true, extensionFactories })
     await loader.reload()
     ;({ session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, sessionManager: SessionManager.inMemory(dir), noTools: 'builtin', excludeTools: excludedHostTools([]) }))
@@ -57,5 +58,5 @@ for (const exposure of ['direct', 'deferred', 'codemode', 'codemode-deferred']) 
     await rm(dir, { recursive: true, force: true })
   }
   assert.ok(closed)
-  assert.ok(calls.every(([target, redirect, header]) => target === url && redirect === 'error' && header === 'PATH'))
+  assert.ok(calls.every(([target, redirect, header]) => target === url && redirect === 'error' && header === (exposure === 'direct' ? null : 'PATH')))
 })

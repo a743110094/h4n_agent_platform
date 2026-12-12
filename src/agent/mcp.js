@@ -30,7 +30,11 @@ export async function buildMcpExtensions({ mcpServers, allowedUrls, agentDir, st
   const { StreamableHttpTransport } = await import(transportModule.href)
   const endpoints = new Map(servers.map(s => [s.name, s.config]))
   const mcp = createMcpExtension({
-    credentials: { tokens: () => undefined }, // no process-wide credential store
+    credentials: {
+      tokens: () => undefined,
+      // Pi requests a store even for public endpoints; never load or persist OAuth credentials.
+      forServer: () => ({ load: () => undefined, save() { throw new Error('MCP OAuth is disabled') } }),
+    },
     loadConfig: () => ({ servers, errors: [] }),
     logPath: path.join(agentDir, 'mcp.log'),
     createTransport({ name, config }) {
