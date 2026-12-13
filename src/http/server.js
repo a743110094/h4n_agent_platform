@@ -220,7 +220,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
-  mcp = null, agents = null, mailer = null, settings = null,
+  mcp = null, agents = null, mailer = null, settings = null, audit = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -253,7 +253,7 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings })
+  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, audit })
 
   /* ── OIDC 一次性 code：回调换 token 用。存进程内 Map，60s TTL，用后即删 ── */
   const oidcCodes = new Map()
@@ -315,11 +315,11 @@ export function createServer({
    * 成立的（前缀匹配谁先谁后、鉴权在哪一行之后），重排不会报错，
    * 只会让某条路由被别人提前吃掉 —— 而现象是"接口写好了却永远调不通"。
    */
-  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
+  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config, audit })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
   const agentRoutes = createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger })
-  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
+  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config, audit })
 
   /**
    * 429 要带 `Retry-After` 头 —— 不带的话客户端只能靠猜，而猜出来的多半是
@@ -390,7 +390,7 @@ export function createServer({
     const reqLogger = logger.child({ requestId, traceId })
 
     try {
-      await route({ req, res, url, reqLogger, traceId })
+      await route({ req, res, url, reqLogger, traceId, requestId })
     } catch (error) {
       const appError = toAppError(error)
       if (appError.status >= 500) reqLogger.error('请求失败', { path: url.pathname, code: appError.code, message: appError.message })
@@ -400,7 +400,7 @@ export function createServer({
     }
   })
 
-  async function route({ req, res, url, reqLogger, traceId }) {
+  async function route({ req, res, url, reqLogger, traceId, requestId }) {
     // ---------- 无需身份 ----------
     if (url.pathname === '/healthz') {
       return sendJson(res, 200, {
@@ -683,6 +683,7 @@ export function createServer({
           // 日志里记下真实原因（禁用 / 密码错 / 无此人），**响应里一律同一句** ——
           // 区分开就等于告诉撞库的人"这个用户名是对的，继续猜密码"
           reqLogger.warn('密码登录失败', { username, reason })
+          await audit?.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: username, action: 'auth.login', target: username, result: 'failure', metadata: { reason } }).catch((error) => reqLogger.error('认证审计写入失败', { err: error?.message }))
           if (reason === 'disabled') throw Errors.unauthenticated('该账号已被禁用')
           throw Errors.unauthenticated('用户名或密码错误')
         }
@@ -696,6 +697,7 @@ export function createServer({
         const version = users ? (await users.authState(username))?.tokenVersion || 0 : 0
         const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
         reqLogger.info('密码登录成功', { username })
+        await audit?.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: username, action: 'auth.login', target: username, result: 'success' }).catch((error) => reqLogger.error('认证审计写入失败', { err: error?.message }))
         return sendJson(res, 200, { ok: true, token, expiresAt, username })
       }
 
@@ -989,6 +991,7 @@ export function createServer({
 
     // ---------- 以下都需要服务端校验过的身份 ----------
     const subject = await identity.resolve(req)
+    const auditContext = { ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId }
     reqLogger.debug('请求', { path: url.pathname, username: subject.username, credentialSource: subject.credentialSource })
 
     /**
@@ -1029,7 +1032,7 @@ export function createServer({
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
     // The agent router owns /v1/admin/agent-market/featured and checks the stored role.
     if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
-    if (await accountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (await accountRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发
     if (req.method === 'GET' && url.pathname === '/v1/models') {
@@ -1262,7 +1265,7 @@ export function createServer({
 
     /* ─────────────── 作品 ─────────────── */
     // 这一块搬到了 ./routes/artifacts.js（顺序保持不变）
-    if (await artifactRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody, readArtifactOr404 })) return
+    if (await artifactRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody, readArtifactOr404 })) return
 
     /* ─────────────── 项目 ─────────────── */
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
@@ -1337,7 +1340,7 @@ export function createServer({
 
     /* ─────────────── 定时任务 ─────────────── */
     // 这一块搬到了 ./routes/crons.js（顺序保持不变）
-    if (await cronRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (await cronRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 中止
     if (req.method === 'POST' && /^\/v1\/runs\/[^/]+\/abort$/.test(url.pathname)) {
@@ -1366,6 +1369,7 @@ export function createServer({
       try {
         await runService.execute({
           traceId,
+          requestId,
           subject,
           sessionKey,
           prompt: body.prompt || '',

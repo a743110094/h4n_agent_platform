@@ -5,8 +5,8 @@
  */
 import { Errors } from '../../errors.js'
 
-export function createCronRoutes({ crons, scheduler, cronVault, config }) {
-  return async function handle({ req, res, url, reqLogger, subject, sendJson, readJsonBody }) {
+export function createCronRoutes({ crons, scheduler, cronVault, config, audit = null }) {
+  return async function handle({ req, res, url, reqLogger, subject, auditContext = {}, sendJson, readJsonBody }) {
 
   if (url.pathname === '/v1/crons' || url.pathname.startsWith('/v1/crons/')) {
     if (!crons?.enabled) throw Errors.notFound('本部署未启用定时任务（CRON_ENABLED=0）')
@@ -42,6 +42,7 @@ export function createCronRoutes({ crons, scheduler, cronVault, config }) {
           enabled: body.enabled,
         })
         await rememberCredential()
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'cron.create', target: cron.id, metadata: { enabled: Boolean(cron.enabled) } })
         return sendJson(res, 201, { ok: true, cron })
       } catch (error) {
         throw Errors.badRequest(error.message)
@@ -59,6 +60,7 @@ export function createCronRoutes({ crons, scheduler, cronVault, config }) {
       if (!scheduler) throw Errors.notFound('本副本没有调度能力')
       await rememberCredential()
       const outcome = await scheduler.runNow({ username: subject.username, id: cronId })
+      await audit?.append({ ...auditContext, actor: subject.username, action: 'cron.run', target: cronId, result: outcome.ok ? 'success' : 'failure', metadata: { status: outcome.status || 'unknown' } })
       return sendJson(res, 200, { ok: outcome.ok, status: outcome.status || 'ok' })
     }
 
@@ -84,6 +86,7 @@ export function createCronRoutes({ crons, scheduler, cronVault, config }) {
         })
         if (!cron) throw Errors.notFound('定时任务不存在')
         await rememberCredential()
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'cron.update', target: cronId, metadata: { enabled: Boolean(cron.enabled), archived: Boolean(cron.archived) } })
         return sendJson(res, 200, { ok: true, cron })
       } catch (error) {
         if (error.status) throw error
@@ -97,6 +100,7 @@ export function createCronRoutes({ crons, scheduler, cronVault, config }) {
       // 别让它在盘上一直躺到过期
       const left = await crons.list({ username: subject.username, includeArchived: true })
       if (!left.length) await cronVault?.forget({ username: subject.username }).catch(() => {})
+      await audit?.append({ ...auditContext, actor: subject.username, action: 'cron.delete', target: cronId })
       return sendJson(res, 200, { ok: true })
     }
   }

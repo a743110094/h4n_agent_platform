@@ -259,6 +259,9 @@ export const state = reactive({
    *   usage   token 用量
    */
   adminTab: 'users',
+  adminAuditEvents: [],
+  adminAuditLoading: false,
+  adminAuditFilters: { actor: '', action: '', from: '', to: '' },
 
   /**
    * 模型配置。
