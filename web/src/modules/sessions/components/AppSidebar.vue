@@ -1,15 +1,12 @@
 <script setup>
-import { computed, ref } from 'vue'
-import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
-const createDialog = ref(null)
-
+import { computed } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import SessionRow from './SessionRow.vue'
 import {
-  createProject, currentAgent, deleteSession, getDevUsername, identityName, logout,
+  createProject, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
-  startNewSession, state, switchAgent, switchProject,
-  toggleTheme, togglePanel, openLibrary, openMarket, openConnectors, openAdmin, isAdmin,
+  startNewSession, state, switchProject,
+  toggleTheme, togglePanel, openLibrary, openMarket, openAgents, openConnectors, openAdmin, isAdmin,
 } from '@/stores/app.js'
 import { askConfirm, askText } from '@/lib/dialog.js'
 
@@ -39,22 +36,6 @@ async function onProjectChange(event) {
     return
   }
   switchProject(value)
-}
-
-/**
- * agent 选择器。
- *
- * 与项目不同，选 agent **不筛会话列表** —— agent 不是分组维度，一条对话用的是什么角色
- * 看的是会话自己的绑定。选了之后开一条新对话：换角色就是换一个人接着说话。
- */
-async function onAgentChange(event) {
-  const value = event.target.value
-  if (value === '__new__') {
-    event.target.value = state.agentId
-    createDialog.value.open()
-    return
-  }
-  switchAgent(value)
 }
 
 async function onRowAction(action, session) {
@@ -90,7 +71,6 @@ function onDevUsernameChange(event) {
 
 <template>
   <aside class="sidebar">
-    <CreateAgentDialog ref="createDialog" @created="state.panel !== 'agent' && togglePanel('agent')" />
     <div class="brand">
       <div class="brand-lockup">
         <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
@@ -133,34 +113,6 @@ function onDevUsernameChange(event) {
           class="icon-btn"
           title="项目设置"
           @click="togglePanel('project')"
-        >
-          <AppIcon name="settings" :size="16" />
-        </button>
-      </div>
-
-      <!--
-        agent 选择器：决定**新对话**用哪个角色。
-        已有会话的角色在服务端钉死了，所以这里换个选择不会改写当前这条对话 ——
-        因此换选择会顺手开一条新对话（见 switchAgent）。
-      -->
-      <div v-if="state.features.agents" class="project-bar">
-        <div class="select-wrap">
-          <AppIcon name="puzzle" :size="14" class="select-icon" />
-          <select :value="state.agentId" title="新对话使用的 agent" @change="onAgentChange">
-            <option value="">通用 agent</option>
-            <option v-for="agent in state.agents" :key="agent.id" :value="agent.id">
-              {{ agent.name }}
-            </option>
-            <option value="__new__">＋ 新建 agent…</option>
-          </select>
-          <AppIcon name="chevron-down" :size="13" class="select-caret" />
-        </div>
-        <button
-          v-if="currentAgent()"
-          type="button"
-          class="icon-btn"
-          title="agent 设置"
-          @click="togglePanel('agent')"
         >
           <AppIcon name="settings" :size="16" />
         </button>
@@ -297,6 +249,10 @@ function onDevUsernameChange(event) {
         @click="openMarket"
       >
         <AppIcon name="store" :size="16" /><span>作品市场</span>
+      </button>
+      <button v-if="state.features.agents" type="button" class="navrow"
+        :class="{ on: state.view === 'agents' }" :aria-current="state.view === 'agents' ? 'page' : undefined" @click="openAgents">
+        <AppIcon name="sparkle" :size="16" /><span>智能体应用</span>
       </button>
       <button
         type="button"

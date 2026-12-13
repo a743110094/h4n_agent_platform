@@ -583,6 +583,12 @@ watch(
   },
 )
 
+export function openAgents() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'agents'
+}
+
 export function openConnectors() {
   state.panel = ''
   state.artifactDetail = null
@@ -598,6 +604,10 @@ export function openConnectors() {
 async function applyRoute(route) {
   applyingUrl = true
   try {
+    if (route.name === 'agents' && state.features.agents) {
+      openAgents()
+      return
+    }
     if (route.name === 'connectors') {
       openConnectors()
       return
@@ -683,6 +693,8 @@ export function initRoute() {
     state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
   } else if (route.name === 'artifacts') {
     state.view = 'artifacts'
+  } else if (route.name === 'agents') {
+    openAgents()
   } else if (route.name === 'connectors') {
     openConnectors()
   } else if (route.name === 'market') {

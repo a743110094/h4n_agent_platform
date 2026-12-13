@@ -40,7 +40,7 @@ export async function refreshAgents() {
       localStorage.removeItem(AGENT_KEY)
     }
   } catch (error) {
-    reportLoadError('agent 列表加载失败', error)
+    reportLoadError('智能体应用列表加载失败', error)
   }
 }
 
@@ -79,24 +79,20 @@ export async function loadAgent(agentId = state.agentId, version) {
     const { agent } = await api.getAgent(agentId, version)
     return agent || null
   } catch (error) {
-    reportLoadError('agent 读取失败', error)
+    reportLoadError('智能体应用读取失败', error)
     return null
   }
 }
 
-/**
- * 新建。建完直接选中它，并开一条新对话 —— 否则"刚建好却还在用旧的"
- * 看起来就像没建成。
- */
+/** 新建只更新个人列表，不切换聊天。 */
 export async function createAgent(name, mcpServerIds = []) {
   if (!name?.trim()) return null
   try {
     const { agent } = await api.createAgent({ name: name.trim(), mcpServerIds })
     await refreshAgents()
-    switchAgent(agent.id)
     return agent
   } catch (error) {
-    showBanner(`创建 agent 失败：${error.message}`)
+    showBanner(`创建智能体应用失败：${error.message}`)
     return null
   }
 }
@@ -121,7 +117,7 @@ export async function saveAgent(agentId, patch, version) {
       await refreshAgents()
       return { ok: false, conflict: true, currentVersion: error.details?.currentVersion }
     }
-    showBanner(`保存 agent 失败：${error.message}`)
+    showBanner(`保存智能体应用失败：${error.message}`)
     return { ok: false }
   }
 }
@@ -131,10 +127,9 @@ export async function deleteAgent(agentId = state.agentId) {
   try {
     await api.deleteAgent(agentId)
     await refreshAgents()
-    if (state.agentId === agentId) switchAgent('')
     return true
   } catch (error) {
-    showBanner(`删除 agent 失败：${error.message}`)
+    showBanner(`删除智能体应用失败：${error.message}`)
     return false
   }
 }

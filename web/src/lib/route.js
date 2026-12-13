@@ -65,6 +65,7 @@ function decode(value) {
 export function parsePath(pathname = location.pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
 
+  if (path === '/agents') return { name: 'agents' }
   if (path === '/connectors') return { name: 'connectors' }
   if (path === MARKET_PATH) return { name: 'market' }
   if (path.startsWith('/s/')) return { name: 'share', token: decode(path.slice('/s/'.length)) }
@@ -90,6 +91,7 @@ export function parsePath(pathname = location.pathname) {
  */
 export function pathFor(state) {
   if (state.view === 'admin') return `/admin/${ADMIN_TABS.includes(state.adminTab) ? state.adminTab : ADMIN_TABS[0]}`
+  if (state.view === 'agents') return '/agents'
   if (state.view === 'connectors') return '/connectors'
   if (state.view === 'market') return MARKET_PATH
   if (state.view === 'artifacts') {

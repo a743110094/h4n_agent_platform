@@ -75,6 +75,7 @@ describe('前端目录约定', () => {
     }
     assert.deepEqual(pages.sort(), [
       'pages/AdminPage.vue',
+      'pages/AgentsPage.vue',
       'pages/ArtifactsPage.vue',
       'pages/ChatPage.vue',
       'pages/ConnectorsPage.vue',

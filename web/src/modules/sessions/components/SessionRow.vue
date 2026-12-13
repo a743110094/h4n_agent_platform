@@ -24,7 +24,7 @@ const menuOpen = ref(false)
 const agentName = computed(() => {
   const id = props.session.agentId
   if (!id) return ''
-  return state.agents.find((agent) => agent.id === id)?.name || '已删除的 agent'
+  return state.agents.find((agent) => agent.id === id)?.name || '已删除的智能体应用'
 })
 
 /**

@@ -16,10 +16,10 @@ async function submit() {
 }
 </script>
 <template>
-  <dialog ref="dialog" @close="opened = false" aria-label="新建 agent">
+  <dialog ref="dialog" @close="opened = false" aria-label="新建智能体应用">
     <form v-if="opened" @submit.prevent="submit">
-      <h2>新建 agent</h2>
-      <label>agent 名称 <input v-model.trim="name" required></label>
+      <h2>新建智能体应用</h2>
+      <label>智能体应用名称 <input v-model.trim="name" required></label>
       <McpBindings v-model="ids" />
       <button type="button" :disabled="busy" @click="dialog.close()">取消</button>
       <button :disabled="busy || !name">创建</button>

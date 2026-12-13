@@ -28,7 +28,7 @@ import CronPanel from '@/modules/panels/components/CronPanel.vue'
 import DebugPanel from '@/modules/panels/components/DebugPanel.vue'
 import MemoryPanel from '@/modules/panels/components/MemoryPanel.vue'
 import SkillsPanel from '@/modules/panels/components/SkillsPanel.vue'
-import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
+import AgentsPage from '@/pages/AgentsPage.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import {
@@ -99,7 +99,7 @@ function onKeydown(event) {
   }
   if (state.view === 'market') { closeMarket(); return }
   if (state.view === 'admin') { closeAdmin(); return }
-  if (state.view !== 'connectors' && state.live) stop()
+  if (state.view === 'chat' && state.live) stop()
 }
 
 // 关标签页之前把草稿收好。刷新一下就丢半屏字是最没道理的一种丢失。
@@ -156,13 +156,13 @@ onBeforeUnmount(() => {
     <ArtifactsPage v-if="state.view === 'artifacts'" />
     <MarketPage v-else-if="state.view === 'market'" />
     <ConnectorsPage v-else-if="state.view === 'connectors'" :key="`${state.account?.username}:${state.account?.role}`" :standalone-preview="connectorPreview" />
+    <AgentsPage v-else-if="state.view === 'agents'" />
     <ChatPage v-else />
 
     <SkillsPanel v-if="state.panel === 'skills'" />
     <MemoryPanel v-else-if="state.panel === 'memory'" />
     <CronPanel v-else-if="state.panel === 'cron'" />
     <ProjectPanel v-else-if="state.panel === 'project'" />
-    <AgentPanel v-else-if="state.panel === 'agent'" />
     <AccountPanel v-else-if="state.panel === 'account'" />
     <ArtifactPanel v-else-if="state.panel === 'artifact'" />
     <DebugPanel v-else-if="state.panel === 'debug'" />

@@ -16,8 +16,8 @@ onMounted(async () => {
 </script>
 <template>
   <fieldset v-if="state.features.mcp || ids.length" :disabled="disabled">
-    <legend>MCP 服务器</legend>
-    <p v-if="failed">无法读取服务器目录。</p>
+    <legend>连接器</legend>
+    <p v-if="failed">无法读取连接器目录。</p>
     <label v-for="server in servers" :key="server.id" :title="server.description">
       <input v-model="ids" type="checkbox" :value="server.id"> {{ server.name }}（{{ server.code }}）
     </label>

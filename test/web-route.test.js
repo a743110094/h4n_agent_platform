@@ -30,6 +30,11 @@ afterEach(() => {
   else globalThis.location = original
 })
 
+test('智能体应用有独立地址', () => {
+  assert.deepEqual(parsePath('/agents/'), { name: 'agents' })
+  assert.equal(pathFor({ view: 'agents' }), '/agents')
+})
+
 describe('地址 → 路由', () => {
   test('/s/<token> 认出来，并把 token 取干净', () => {
     assert.deepEqual(parsePath('/s/s_112233445566778899aabbcc'), {

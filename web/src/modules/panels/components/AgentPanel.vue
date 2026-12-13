@@ -1,12 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import SidePanel from '@/components/SidePanel.vue'
-import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
 import McpBindings from '@/components/McpBindings.vue'
 import { askConfirm } from '@/lib/dialog.js'
 import {
-  closePanel, currentAgent, deleteAgent, loadAgent, saveAgent, state,
+  deleteAgent, loadAgent, saveAgent, state,
 } from '@/stores/app.js'
 import { TOOL_LABELS } from '@/modules/chat/tools.js'
 
@@ -33,12 +31,14 @@ const valid = computed(() => welcomeLength.value <= 200 && lists.every(({ key })
 let readId = 0
 onBeforeUnmount(() => { readId++ })
 
-const agentId = computed(() => state.agentId)
+const props = defineProps({ agentId: { type: String, required: true } })
+const emit = defineEmits(['done'])
+const agentId = computed(() => props.agentId)
 const isHistorical = computed(() => Boolean(viewVersion.value) && viewVersion.value !== loaded.value?.currentVersion)
 
 /** 这一版能选回去的版本号。新→旧，当前那一版排在最前 */
 const versions = computed(() => {
-  const head = currentAgent()
+  const head = state.agents.find(agent => agent.id === props.agentId)
   const top = head?.currentVersion || loaded.value?.currentVersion || 1
   return Array.from({ length: top }, (_, index) => top - index)
 })
@@ -91,8 +91,7 @@ async function reload(version) {
 }
 
 // 选中换了 / 面板每次打开都重新取：列表里只有头记录，正文得单独拿
-watch([() => state.panel, agentId], ([panel]) => {
-  if (panel !== 'agent') { readId++; loaded.value = null; return }
+watch(agentId, () => {
   note.value = ''
   noteWarn.value = false
   reload(0)
@@ -133,49 +132,36 @@ async function onSave() {
        * 别人先改了。**不自动合并也不自动重试** —— 那等于把对方刚写的内容盖掉。
        * 重新载入最新版，让用户看清之后再决定要不要重新改一遍。
        */
-      note.value = `这个 agent 已被别处改成第 ${result.currentVersion} 版，已载入最新内容，请确认后重新保存`
+      note.value = `这个智能体应用已被别处改成第 ${result.currentVersion} 版，已载入最新内容，请确认后重新保存`
       noteWarn.value = true
       await reload(0)
       return
     }
     if (!result.ok) return
-    note.value = '已保存为新版本'
-    noteWarn.value = false
-    await reload(0)
+    emit('done')
   } finally {
     saving.value = false
   }
 }
 
-const createDialog = ref(null)
-function onNew() { createDialog.value.open() }
-
 async function onDelete() {
   const head = loaded.value
   if (!head) return
   const ok = await askConfirm({
-    title: `删除 agent「${head.name}」`,
-    message: '这个 agent 的所有历史版本都会被删除，此操作不可恢复。\n用它开过的对话不会被删除，但会退回通用 agent。',
+    title: `删除智能体应用「${head.name}」`,
+    message: '这个智能体应用的所有历史版本都会被删除，此操作不可恢复。\n用它开过的对话不会被删除，但会退回通用智能体应用。',
     confirmText: '删除',
     danger: true,
   })
   if (!ok) return
-  await deleteAgent(head.id)
-  closePanel()
+  if (await deleteAgent(head.id)) emit('done')
 }
 </script>
 
 <template>
-  <SidePanel title="Agent（带专长的角色）">
-    <CreateAgentDialog ref="createDialog" />
-    <div v-if="!agentId" class="empty">
-      <p class="panel-note">
-        还没有选中 agent。新建一个之后，新对话就会带上它的角色、技能与工具。
-      </p>
-      <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
-    </div>
-
-    <div v-else-if="!loaded" class="empty">
+  <section class="agent-editor" aria-label="编辑智能体应用">
+    <h2>编辑智能体应用</h2>
+    <div v-if="!loaded" class="empty">
       <p class="panel-note">正在读取…</p>
     </div>
 
@@ -233,7 +219,7 @@ async function onDelete() {
       </label>
 
       <div class="field">
-        <span>带的技能（一个都不勾 = 这个 agent 不带任何技能）</span>
+        <span>带的技能（一个都不勾 = 这个智能体应用不带任何技能）</span>
         <div class="chips">
           <button
             v-for="skill in skillOptions"
@@ -269,11 +255,9 @@ async function onDelete() {
       </div>
     </template>
 
-    <template #footer>
-      <template v-if="!agentId">
-        <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
-      </template>
-      <template v-else-if="loaded">
+    <footer>
+      <button type="button" class="ghost-btn" :disabled="saving" @click="emit('done')">取消</button>
+      <template v-if="loaded">
         <button
           v-if="!isHistorical"
           type="button"
@@ -285,14 +269,15 @@ async function onDelete() {
         </button>
         <button v-else type="button" class="primary-btn" @click="reload(0)">回到当前版本</button>
         <span class="spacer" />
-        <button type="button" class="ghost-btn" @click="onNew">新建</button>
         <button type="button" class="ghost-btn danger" @click="onDelete">删除</button>
       </template>
-    </template>
-  </SidePanel>
+    </footer>
+  </section>
 </template>
 
 <style scoped>
+.agent-editor { display: grid; gap: 16px; max-width: 760px; }
+footer { display: flex; flex-wrap: wrap; gap: 8px; }
 .empty {
   display: flex;
   flex-direction: column;

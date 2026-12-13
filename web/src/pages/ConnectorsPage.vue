@@ -253,7 +253,7 @@ function toggleAdded(item) {
             <div class="overview-copy">
               <span class="overview-kicker"><AppIcon name="plug" :size="13" /> CONNECTORS</span>
               <h1>生态连接器</h1>
-              <p>连接企业系统，让 Agent 调用团队能力。</p>
+              <p>连接企业系统，让智能体应用调用团队能力。</p>
             </div>
             <button v-if="admin && state.features.mcp" type="button" class="primary-btn" @click="managing = !managing">{{ managing ? '返回目录' : '管理连接器' }}</button>
             <button v-if="standalonePreview" type="button" class="primary-btn" @click="openCreate"><AppIcon name="plus" :size="16" />新建连接器</button>
@@ -262,10 +262,10 @@ function toggleAdded(item) {
 
           <template v-if="!standalonePreview">
             <div v-if="admin && (managing || !state.features.mcp)" class="live-content">
-              <p v-if="!state.features.mcp" role="status">MCP 运行时已关闭。仍可管理已保存的服务器和端点授权，但 Agent 不会连接或调用这些端点。</p>
+              <p v-if="!state.features.mcp" role="status">MCP 运行时已关闭。仍可管理已保存的服务器和端点授权，但智能体应用不会连接或调用这些端点。</p>
               <ServerManager /><ConnectorGrants />
             </div>
-            <p v-else-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，Agent 也不会调用连接器。</p>
+            <p v-else-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，智能体应用也不会调用连接器。</p>
             <template v-else>
               <div class="toolbar"><strong>可用连接器 · {{ catalog.length }}</strong><label class="search"><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器" placeholder="搜索连接器" /></label><button class="ghost-btn" :disabled="loading" @click="reload++">刷新</button></div>
               <p v-if="loading" role="status">正在加载目录…</p>
@@ -273,7 +273,7 @@ function toggleAdded(item) {
               <div v-else-if="catalogResults.length" class="card-grid live-content">
                 <article v-for="server in catalogResults" :key="server.id" class="connector-card">
                   <div class="card-top"><span class="system-mark"><AppIcon name="plug" :size="18" /></span><div class="card-heading"><h2>{{ server.name }}</h2><span class="system-name">{{ server.code }}</span></div><span class="status">{{ server.visibility === 'private' ? '私有' : '公开' }}</span></div>
-                  <p>{{ server.description || '暂无描述' }}</p><div class="card-foot"><AppIcon name="link" :size="13" />MCP · 可在 Agent 配置中绑定</div>
+                  <p>{{ server.description || '暂无描述' }}</p><div class="card-foot"><AppIcon name="link" :size="13" />MCP · 可在智能体应用配置中绑定</div>
                 </article>
               </div>
               <p v-else class="empty">{{ query ? '没有匹配的连接器。' : '暂无可用连接器。' }}</p>

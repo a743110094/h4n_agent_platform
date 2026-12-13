@@ -63,7 +63,7 @@ async function saveMcp() {
   await persistMcp({ ...servers, [code]: entry })
 }
 async function removeMcp(name) {
-  if (!await askConfirm({ title: `删除 ${name}？`, message: '绑定此服务器的 Agent 将无法再调用它。', confirmText: '删除', danger: true })) return
+  if (!await askConfirm({ title: `删除 ${name}？`, message: '绑定此服务器的智能体应用将无法再调用它。', confirmText: '删除', danger: true })) return
   const servers = { ...mcpDoc.value.mcpServers }; delete servers[name]
   await persistMcp(servers)
 }
