@@ -218,6 +218,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
         scopes: 'openid profile email',
         usernameClaim: 'preferred_username',
         nicknameClaim: 'nickname',
+        idClaim: 'sub',
         provisioning: 'auto',
       },
     },
