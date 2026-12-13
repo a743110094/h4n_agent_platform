@@ -117,6 +117,7 @@ describe('agent profile 接进这一轮', () => {
   let agents
   let runService
   let catalogReads
+  let diagnosticStarts
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'ap-agent-run-'))
@@ -136,7 +137,9 @@ describe('agent profile 接进这一轮', () => {
     sessions = createMemorySessionStore()
     agents = createAgentStore({ storage: testStorage, config, logger: silent })
     catalogReads = []
+    diagnosticStarts = []
     runService = createRunService({
+      diagnostics: { start(row) { diagnosticStarts.push(row) }, event() {}, finish() {} },
       mcp: { async loadForRun(selection) { catalogReads.push(selection); return {} } },
       config,
       logger: silent,
@@ -158,6 +161,28 @@ describe('agent profile 接进这一轮', () => {
     sessionKey: 'main',
     prompt: '你好',
     ...overrides,
+  })
+
+  test('market runs bind only the caller and reject replaced or withdrawn sessions before model access', async () => {
+    const draft = await agents.create({ username: 'author', name: 'Public', systemPrompt: 'Published role', mcpServerIds: ['docs'] })
+    const args = { username: 'author', agentId: draft.id, version: 1 }
+    const { id } = await agents.publish(args)
+    const captured = captureSystemPrompt()
+    await run({ agentId: id })
+    assert.match(captured.systemPrompt, /Published role/)
+    assert.deepEqual(diagnosticStarts.map(row => [row.username, row.chatAgentId]), [['zhangsan', id]])
+    assert.deepEqual(catalogReads, [{ username: 'zhangsan', ids: ['docs'] }])
+    const saved = await sessions.load({ username: 'zhangsan', sessionKey: 'main' })
+    assert.equal(saved.agentId, id)
+    assert.equal(saved.agentVersion, 1)
+    await agents.update({ ...args, expectedVersion: 1, systemPrompt: 'Replacement' })
+    await agents.publish({ ...args, version: 2 })
+    await assert.rejects(run(), { status: 409 })
+    await agents.unpublish(args)
+    await assert.rejects(run({ agentId: draft.id }), { status: 404 })
+    await assert.rejects(run({ agentId: id, sessionKey: 'fresh' }), { status: 404 })
+    assert.deepEqual(await sessions.load({ username: 'zhangsan', sessionKey: 'main' }), saved)
+    assert.equal(catalogReads.length, 1)
   })
 
   test('only the pinned agent snapshot selects MCP connections', async () => {

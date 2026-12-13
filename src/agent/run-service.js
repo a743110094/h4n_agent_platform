@@ -96,12 +96,13 @@ export function createRunService({
    *
    * 读不到停用清单时**不撤任何技能**：把技能全关掉比多显示一个更糟。
    */
-  async function applyDisabled(list, username, runLogger) {
+  async function applyDisabled(list, username, runLogger, failClosed) {
     if (!skillManager?.enabled || !list.length) return list
     let disabled
     try {
       disabled = await skillManager.disabledNames(username)
     } catch (error) {
+      if (failClosed) return []
       runLogger.warn?.('读不到技能停用清单，本轮不做过滤', { username, err: error?.message })
       return list
     }
@@ -132,22 +133,18 @@ export function createRunService({
     /** 会话绑定的 agent 快照。空 = 通用 agent，本轮行为与没有这个功能时一致 */
     let pinnedVersion = 0
     let agent = null
+    // A failed session lookup is not evidence of a new/unbound session.
+    const existing = await store.load({ username, sessionKey })
+    isNew = !existing
+    projectId = existing ? String(existing.projectId || '') : String(requestedProjectId || '')
+    const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
+    pinnedVersion = existing?.agentVersion || 0
+    if (agents?.enabled) agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
+    if (agentId.startsWith('market_') && (!agent || (existing && !pinnedVersion))) {
+      throw Errors.notFound('市场智能体或会话版本不可用')
+    }
+
     try {
-      const existing = await store.load({ username, sessionKey })
-      isNew = !existing
-      projectId = existing ? String(existing.projectId || '') : String(requestedProjectId || '')
-
-      /**
-       * agent 绑定与会话归属项目一样，**存储说了算** —— 只有新会话才认请求里带来的
-       * agentId。否则前端一个参数就能把老会话换成一另一个角色，而历史对话是按
-       * 原角色产生的，换角色等于让模型从中间开始演另一个人。
-       */
-      if (agents?.enabled) {
-        const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
-        pinnedVersion = existing?.agentVersion || 0
-        agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
-      }
-
       let project = null
       if (projectId && projects?.enabled) {
         project = await projects.get({ username, projectId })
@@ -298,6 +295,7 @@ export function createRunService({
       const startedAt = Date.now()
       try {
         const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
+        const marketRun = context.agent?.id.startsWith('market_')
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
         diagnostics?.start({ runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt) })
@@ -418,7 +416,7 @@ export function createRunService({
           }),
           skillLibsDir: config.skills.libsDir,
           skills: selectAgentSkills(
-            await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
+            await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger, marketRun),
             context.agent,
           ),
           agentPrompt: context.agent?.systemPrompt ? agentSystemPrompt(context.agent) : undefined,
@@ -479,6 +477,12 @@ export function createRunService({
          * 晚一步的话侧栏上会先闪一下截断标题，过一会儿才变 —— 而这一下闪动
          * 看起来就像"标题被改错了又改回来"。
          */
+        if (marketRun && context.isNew) {
+          // Do not acknowledge a successful first turn until the binding is durable.
+          const bound = await store.patch({ username, sessionKey, agentId: context.agent.id, agentVersion: context.agent.version })
+          if (!bound) throw Errors.internal('市场智能体会话绑定失败')
+        }
+
         let title = ''
         if (titling) {
           title = await titling
@@ -568,7 +572,7 @@ export function createRunService({
          * 老会话的行为与没有这个功能时一致。写入的是**本轮的版本号**而不是
          * currentVersion —— 会话要钉在路上跑的那一版上（见 schema.sql 的注释）。
          */
-        if (context.agent && store.patch) {
+        if (!marketRun && context.agent && store.patch) {
           await store.patch({
             username,
             sessionKey,

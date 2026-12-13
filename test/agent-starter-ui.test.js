@@ -15,7 +15,7 @@ import Panel from '/src/modules/panels/components/AgentPanel.vue'
 import Agents from '/src/pages/AgentsPage.vue'
 import {dialog, confirmDialog, cancelDialog} from '/src/lib/dialog.js'
 import Chat from '/src/pages/ChatPage.vue'
-import {state} from '/src/stores/app.js'
+import {state,refreshAgents,currentAgent} from '/src/stores/app.js'
 import {api} from '/src/lib/api.js'
 const check = (condition, message) => { if (!condition) throw Error(message) }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -41,7 +41,14 @@ try {
     if (conflict) { head={...head,welcomeWords:'Remote',domain:'Remote domain',tags:['Remote tag'],version:4,currentVersion:4}; throw Object.assign(Error('conflict'),{status:409,details:{currentVersion:4}}) }
     head={...head,...patch,currentVersion:3,version:3}
   }
+  let published, marketDown=false; const releases=[], privateReads=[]
+  const preset={id:'',name:'通用智能体',author:'平台'}
+  api.agentMarket=async()=>{if(marketDown) throw Error('offline');return {agents:[preset,...(published?[published]:[])],usageHistoryPartial:true}}
+  api.publishAgent=async(id,version)=>{releases.push([id,version]);published={id:'market_'+id,sourceAgentId:id,name:'Public B',currentVersion:version,author:'owner',taskExample:'Market prompt',featured:true,hot:true,isNew:true,isMine:true,usageCount:3}}
+  api.unpublishAgent=async id=>{check(id==='b','unpublish target');published=null}
   api.listAgents = async () => ({agents:list()})
+  const privateRead=api.getAgent;api.getAgent=async(id,v)=>{privateReads.push(id);return privateRead(id,v)}
+  state.booted=true
   api.createAgent = async patch => ({agent:created={id:'new',version:1,currentVersion:1,...patch}})
   api.deleteAgent = async id => { deleted=id; if(id==='new') created=null }
   const staleApp=createApp({render:()=>h('div',[h(Chat),h(Panel,{agentId:state.agentId})])}); staleApp.mount('#app')
@@ -54,6 +61,15 @@ try {
   check(cardFor('通用智能体') && button('智能体市场').getAttribute('aria-pressed')==='true' && !button('编辑'),'default market')
   await click('我的智能体'); const card=cardFor('B');
   check(['作者 · owner','你已使用 2 次','工单系统','内容整理','ID: kb1'].every(text=>card.innerText.includes(text)),'owner, usage and visible resource names');
+  check(card.lastElementChild.tagName==='FOOTER' && q('.overview p').textContent.includes('用户发布'),'footer follows publication controls; overview describes market')
+  await click('发布到市场',card);check(dialog.open && dialog.message.includes('v2') && !dialog.message.includes('kb1'),'confirm public snapshot');cancelDialog();await tick();check(!releases.length,'cancel publish')
+  await click('发布到市场',card);confirmDialog();await tick();check(releases[0].join()==='b,2','publish exact version')
+  await click('智能体市场');const pub=cardFor('Public B');const badgeRow=pub.firstElementChild;const badges=[...badgeRow.children];
+  check(badgeRow.getAttribute('aria-label')==='市场标记' && Math.abs(badges.at(-1).getBoundingClientRect().right-badgeRow.getBoundingClientRect().right)<1 && badges.map(b=>b.textContent).join()==='Hot,精选,新上,我的','exact top-right badges');
+  check(new Set(badges.map(b=>getComputedStyle(b).getPropertyValue('--tint'))).size===4,'four distinct badge tints');
+  check(pub.innerText.includes('你已使用 3 次') && pub.lastElementChild.tagName==='FOOTER' && !pub.innerText.includes('kb1') && !button('编辑',pub),'public footer and no private controls')
+  await click('开始对话',pub);check(state.agentId==='market_b' && q('.hero h2').textContent==='Public B' && q('.hero-card').textContent==='Market prompt' && !privateReads.includes('market_b'),'market start from public data')
+  await click('我的智能体');await click('开始对话',card)
   const more=card.querySelector('summary'); more.click(); check(card.innerText.includes('ID: kb4'),'expanded resource group');
   await click('编辑',card)
   check(domainField().value==='' && tagFields().length===0,'legacy profile defaults')
@@ -96,6 +112,10 @@ try {
   check(deleted==='new' && !editor() && !cardFor('Created'),'delete returns to list')
   state.agentId=''; state.pendingNew=false; await tick(); await click('开始对话',cardFor('B'))
   check(state.view==='chat' && state.agentId==='b' && state.pendingNew && q('.hero h2').textContent==='Remote','start new chat with selected agent')
+  await click('更新发布版本',cardFor('B')); confirmDialog();await tick();check(releases.at(-1).join()==='b,4','release newer head');await click('下架',cardFor('B'));confirmDialog();await tick();check(!published && button('发布到市场',cardFor('B')),'unpublish')
+  marketDown=true;await click('发布到市场',cardFor('B'));confirmDialog();await tick();check(!button('发布到市场',cardFor('B')) && button('重试'),'failed market hides mutation controls');await click('智能体市场');check(!cardFor('通用智能体') && !cardFor('Public B') && !q('[aria-label="市场标记"]'),'no placeholder cards or ranks')
+  let resolveOld; api.agentMarket=()=>new Promise(resolve=>resolveOld=resolve);const oldRefresh=refreshAgents();api.agentMarket=async()=>({agents:[preset]});await refreshAgents();resolveOld({agents:[published]});await oldRefresh;await tick();check(cardFor('通用智能体') && !cardFor('Public B'),'late market list ignored')
+  state.agentId='market_b'; await tick();check(currentAgent()===null && !privateReads.includes('market_b') && !q('.hero h2').textContent.includes('Public B'),'missing publication never resolves private binding')
   document.body.dataset.result='passed'
 } catch(error) { document.body.dataset.error=error.stack }
 `
@@ -104,7 +124,7 @@ test('agent editor and new-chat starters respect snapshot, boundaries and stale 
   const requireWeb = createRequire(new URL('../web/package.json', import.meta.url))
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(join(tmpdir(), 'starter-ui-'))
-  const server = await createServer({root:'web', server:{host:'127.0.0.1',port:0}, plugins:[{
+  const server = await createServer({root:'web',cacheDir:join(profile,'vite-cache'), server:{host:'127.0.0.1',port:0}, plugins:[{
     name:'starter-fixture',
     resolveId(id) { if (id === '/starter-test.js') return '\0starter-test.js' },
     load(id) { if (id === '\0starter-test.js') return fixture },

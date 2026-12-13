@@ -19,6 +19,7 @@
  * 因为自动重试等于把对方刚写的内容盖掉。这里的做法是把它当一次明确的失败报出来，
  * 让用户自己决定要不要在对方的基础上改。
  */
+import { watch } from 'vue'
 import { api } from '../lib/api.js'
 import { reportLoadError, showBanner } from './ui.js'
 import { AGENT_KEY, state } from './state.js'
@@ -26,23 +27,61 @@ import { startNewSession } from './sessions.js'
 
 /** 当前选中的 agent 头记录。空串或查不到时返回 null（= 通用 agent） */
 export function currentAgent() {
-  return state.agents.find((agent) => agent.id === state.agentId) || null
+  const list = !state.agentId || state.agentId.startsWith('market_') ? state.marketAgents : state.agents
+  return list.find(agent => agent.id === state.agentId) || null
 }
 
+let refreshSequence = 0
+// Both private cards and the market's ownership/usage fields are account-scoped.
+watch(() => state.user?.username, () => {
+  ++refreshSequence
+  state.agents = []
+  state.marketAgents = []
+  state.agentMarketStatus = 'idle'
+  state.marketUsageHistoryPartial = false
+  state.usageHistoryPartial = false
+  state.presetUsageCount = null
+}, { flush: 'sync' })
 export async function refreshAgents() {
+  const sequence = ++refreshSequence
   if (!state.features.agents) return
-  try {
-    const { agents, presetUsageCount, usageHistoryPartial } = await api.listAgents()
-    state.usageHistoryPartial = Boolean(usageHistoryPartial)
-    state.presetUsageCount = presetUsageCount ?? null
-    state.agents = agents || []
-    // 选中的那个被删了：退回通用，而不是卡在一个查不到的 id 上
-    if (state.agentId && !state.agents.some((agent) => agent.id === state.agentId)) {
+  const user = state.user?.username
+  const current = () => sequence === refreshSequence && user === state.user?.username
+  const resetMissing = list => {
+    if (state.pendingNew && state.agentId && !list.some(agent => agent.id === state.agentId)) {
       state.agentId = ''
       localStorage.removeItem(AGENT_KEY)
     }
-  } catch (error) {
-    reportLoadError('智能体应用列表加载失败', error)
+  }
+  state.agentMarketStatus = 'loading'
+  await Promise.all([loadMarket(), loadPrivate()])
+
+  async function loadMarket() {
+    try {
+      const data = await api.agentMarket()
+      if (!current()) return
+      if (!Array.isArray(data?.agents)) throw Error('无市场数据')
+      state.marketAgents = data.agents
+      state.marketUsageHistoryPartial = Boolean(data.usageHistoryPartial)
+      state.agentMarketStatus = 'ready'
+      if (state.agentId.startsWith('market_')) resetMissing(data.agents)
+    } catch {
+      if (!current()) return
+      state.marketAgents = []
+      state.agentMarketStatus = 'unavailable'
+    }
+  }
+  async function loadPrivate() {
+    try {
+      const { agents, presetUsageCount, usageHistoryPartial } = await api.listAgents()
+      if (!current()) return
+      state.usageHistoryPartial = Boolean(usageHistoryPartial)
+      state.presetUsageCount = presetUsageCount ?? null
+      state.agents = agents || []
+      if (!state.agentId.startsWith('market_')) resetMissing(state.agents)
+    } catch (error) {
+      if (current()) reportLoadError('智能体应用列表加载失败', error)
+    }
   }
 }
 
@@ -76,7 +115,7 @@ export function setAgent(agentId) {
  * @returns {Promise<object|null>} 含 content 的完整记录，失败回 null
  */
 export async function loadAgent(agentId = state.agentId, version) {
-  if (!agentId) return null
+  if (!agentId || agentId.startsWith('market_')) return null
   try {
     const { agent } = await api.getAgent(agentId, version)
     return agent || null

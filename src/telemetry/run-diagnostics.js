@@ -41,6 +41,17 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
       const occurredAt = new Date()
       return enqueue(runId, () => client.runEvent.create({ data: { runId, occurredAt, source, eventType, details } }))
     },
+    async hotMarketIds(visibleIds) {
+      // Only attributed runs of currently visible entries qualify. In particular,
+      // market_a_* is distinct from the author's private draft a_*.
+      const groups = await client.cloudTaskRun.groupBy({
+        by: ['chatAgentId'], where: { chatAgentId: { in: visibleIds } },
+        _count: { _all: true },
+      })
+      return new Set(groups.filter(row => row._count._all > 0).sort((a, b) =>
+        b._count._all - a._count._all || (a.chatAgentId < b.chatAgentId ? -1 : 1)
+      ).slice(0, 5).map(row => row.chatAgentId))
+    },
     async agentUsageCounts(username) {
       // Prisma omits undefined predicates; never turn a missing owner into a global count.
       if (typeof username !== 'string' || !username) throw Errors.badRequest('Missing run owner')

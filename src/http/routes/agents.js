@@ -9,7 +9,18 @@
 import { Errors } from '../../errors.js'
 import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
 
-export function createAgentRoutes({ agents, config, mcp, diagnostics, runService, logger }) {
+const preset = {
+  id: '', sourceAgentId: '', author: '平台', name: '通用智能体', domain: '日常办公',
+  tags: ['内容整理', '写作', '任务拆解'], description: '把零散信息整理成清晰的文稿、待办或行动建议。',
+  taskExample: '把这段会议纪要整理成行动清单，列出负责人和待确认事项。', createdAt: null, currentVersion: 0,
+}
+
+// Explicitly allowlist display fields even on the single-card chat endpoint.
+function marketSummary({ id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured }) {
+  return { id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured: featured === true }
+}
+
+export function createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger }) {
   async function optional(label, load, fallback) {
     try { return await load() } catch {
       logger?.warn?.(`Agent card ${label} unavailable`)
@@ -27,8 +38,35 @@ export function createAgentRoutes({ agents, config, mcp, diagnostics, runService
   }
 
   return async function handle({ req, res, url, subject, sendJson, readJsonBody }) {
-    if (url.pathname !== '/v1/agents' && !url.pathname.startsWith('/v1/agents/')) return false
+    const market = url.pathname === '/v1/agent-market'
+    const featuredRoute = url.pathname === '/v1/admin/agent-market/featured'
+    if (!market && !featuredRoute && url.pathname !== '/v1/agents' && !url.pathname.startsWith('/v1/agents/')) return false
     if (!agents?.enabled) throw Errors.notFound('本部署未启用 agent 功能（AGENTS_ENABLED=0）')
+
+    if (featuredRoute) {
+      if ((await users?.get(subject.username))?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
+      if (req.method !== 'PATCH') throw Errors.notFound('没有这个接口')
+      const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+      if (typeof body?.id !== 'string' || typeof body.featured !== 'boolean') throw Errors.badRequest('缺少有效的 id 或 featured')
+      await agents.setMarketFeatured({ id: body.id, featured: body.featured })
+      return sendJson(res, 200, { ok: true })
+    }
+    if (market) {
+      if (req.method !== 'GET') throw Errors.notFound('没有这个接口')
+      const [published, featured, usage] = await Promise.all([
+        agents.listMarket(), agents.presetFeatured(),
+        optional('counts', () => diagnostics?.agentUsageCounts(subject.username), null),
+      ])
+      const cards = [{ ...preset, featured }, ...published.map(marketSummary)]
+      const hot = await optional('ranking', () => diagnostics?.hotMarketIds(cards.map(card => card.id)), null)
+      const now = Date.now()
+      return sendJson(res, 200, {
+        agents: cards.map(card => ({ ...card, usageCount: usage ? usage.counts.get(card.id) ?? 0 : null,
+          hot: hot?.has(card.id) ?? false, isMine: card.id !== '' && card.author === subject.username,
+          isNew: card.id !== '' && Number.isFinite(card.createdAt) && card.createdAt <= now && now - card.createdAt <= 14 * 86400000,
+        })), usageHistoryPartial: usage?.usageHistoryPartial ?? false,
+      })
+    }
 
     if (req.method === 'GET' && url.pathname === '/v1/agents') {
       const { username } = subject
@@ -82,11 +120,26 @@ export function createAgentRoutes({ agents, config, mcp, diagnostics, runService
      * 两种形状混在一条路径里只会多一段解析。
      */
     const rest = decodeURIComponent(url.pathname.slice('/v1/agents/'.length) || '')
+    const publication = /^([^/]+)\/publication$/.exec(rest)
+    if (publication && ['POST', 'DELETE'].includes(req.method)) {
+      // Both mutations verify the source head in this authenticated owner's store.
+      const owner = { username: subject.username, agentId: publication[1] }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        await agents.publish({ ...owner, version: body?.version })
+      } else await agents.unpublish(owner)
+      return sendJson(res, 200, { ok: true })
+    }
     if (rest.includes('/')) throw Errors.notFound('没有这个接口')
     const agentId = rest
 
     if (req.method === 'GET') {
       const version = url.searchParams.get('version')
+      if (agentId.startsWith('market_')) {
+        const card = (await agents.listMarket()).find(row => row.id === agentId)
+        if (!card || (version && Number(version) !== card.currentVersion)) throw Errors.notFound('市场版本不存在')
+        return sendJson(res, 200, { agent: marketSummary(card) })
+      }
       const found = await agents.get({ username: subject.username, agentId, version })
       if (!found) throw Errors.notFound('agent 不存在')
       if (!found.content) throw Errors.notFound(`这个 agent 的第 ${found.version} 版已被清理`)

@@ -409,6 +409,10 @@ export const api = {
    * Agent（带专长技能的角色）。
    * 传入 version 的 PATCH 是乐观锁：对不上服务端回 409，details 里带当前版本号。
    */
+  agentMarket: () => request('/v1/agent-market'),
+  publishAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'POST', body: { version } }),
+  unpublishAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'DELETE' }),
+  setAgentFeatured: (id, featured) => request('/v1/admin/agent-market/featured', { method: 'PATCH', body: { id, featured } }),
   listAgents: (params = {}) => request(`/v1/agents${q(params)}`),
   getAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}${q({ version })}`),
   createAgent: (body) => request('/v1/agents', { method: 'POST', body }),

@@ -85,6 +85,7 @@ describe('地址 → 路由', () => {
   test('管理台：不认识的页名落回第一页', () => {
     assert.deepEqual(parsePath('/admin'), { name: 'admin', tab: 'users' })
     for (const tab of ADMIN_TABS) assert.equal(parsePath(`/admin/${tab}`).tab, tab)
+    assert.deepEqual(parsePath('/admin/market'), { name: 'admin', tab: 'market' })
     assert.equal(parsePath('/admin/nope').tab, 'users')
   })
 
@@ -140,6 +141,7 @@ describe('状态 → 地址', () => {
   test('市场与管理台', () => {
     assert.equal(pathFor({ ...base, view: 'market' }), MARKET_PATH)
     assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'usage' }), '/admin/usage')
+    assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'market' }), '/admin/market')
     assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'nope' }), '/admin/users')
   })
 
