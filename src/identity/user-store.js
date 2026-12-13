@@ -120,6 +120,14 @@ export function toPublicUser(record) {
      * 老记录没有这个键 → 空串；界面要回退到 username 就在展示层回退。
      */
     nickname: record.nickname || '',
+    /**
+     * 外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的。
+     * **独立字段**，不用 username / email / oidcBinding 顶替：
+     *   - username 是主键、受唯一约束且只允许 ASCII，还不一定等于 IdP 那边认的那个 id；
+     *   - oidcBinding.sub 是「这条账号绑给了谁」的绑定状态，语义不同，也不可配。
+     * 纯展示/排查用：不参与身份匹配、唯一性与鉴权。老记录没有这个键 → 空串。
+     */
+    oidcId: record.oidcId || '',
     role: record.role || 'user',
     disabled: Boolean(record.disabled),
     /**
@@ -310,12 +318,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
    *   全都登不进去，而管理台上看起来一切正常。
    * @param {boolean} [params.replacePending] 用户名已存在**且那个账号还没激活**时，
    *   允许覆盖它。见下面 putIfAbsent 那一段。
-   * @param {string} [params.nickname] 显示昵称。**只有 OIDC 登录会传**（见 resolveOidc）；
-   *   管理员创建、自助注册、CONSOLE_USERS 播种都是空串。
+   * @param {string} [params.nickname] 显示昵称。**只有 OIDC 登录会传**（见 resolveOidc）。
+   * @param {string} [params.oidcId] 外部用户 ID。同样只有 OIDC 登录会传。
+   *   其余入口（管理员创建、自助注册、CONSOLE_USERS 播种）这两个字段都是空串。
    */
   async function create({
     username, password, role = 'user', groupId, enforcePolicy = true,
-    email = '', activated = true, replacePending = false, nickname = '',
+    email = '', activated = true, replacePending = false, nickname = '', oidcId = '',
   }, { oidcBinding = null, trustEmail = false } = {}) {
     const name = assertUsername(username)
     const secret = enforcePolicy ? assertPassword(password) : String(password ?? '')
@@ -345,6 +354,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
       trustedEmail: trustEmail === true ? mail : '',
       email: mail,
       nickname: typeof nickname === 'string' ? nickname : '',
+      oidcId: typeof oidcId === 'string' ? oidcId : '',
       activated: Boolean(activated),
       /**
        * 令牌代数。签发时写进 JWT，每次请求比对（见 src/identity/index.js）。
@@ -444,36 +454,45 @@ export function createUserStore({ config, storage, groups = null, logger = conso
     create,
     findByEmail,
 
-    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, nickname, auto }) {
+    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, nickname, oidcId, auto }) {
         if (typeof issuer !== 'string' || !issuer || typeof sub !== 'string' || !sub) return null
         const key = crypto.createHash('sha256').update(JSON.stringify([issuer, sub])).digest('base64url')
         const active = r => r && !r.disabled && r.activated !== false
         const bound = r => r?.oidcBinding?.issuer === issuer && r.oidcBinding.sub === sub
         const email = typeof verifiedEmail === 'string' ? verifiedEmail.trim().toLowerCase() : ''
         const eligible = r => active(r) && !r.oidcBinding && email && r.email === email && r.trustedEmail === email
-        const nick = typeof nickname === 'string' ? nickname : ''
+        const claims = { nickname: typeof nickname === 'string' ? nickname : '',
+          oidcId: typeof oidcId === 'string' ? oidcId : '' }
         /**
-         * 把 IdP 的显示名落到账号记录的**独立** nickname 字段（见 toPublicUser 的注释）。
+         * 把 IdP 的显示名与外部 ID 落到账号记录上那两个**独立**字段
+         * （见 toPublicUser 的注释：不用 username / email / 绑定信息顶替）。
          *
-         * 两条刻意的克制：
+         * 三条刻意的克制：
          *   - 值没变就不写：OIDC 登录本就低频，但没理由每次登录都产生一次写；
-         *   - 本次没拿到昵称（claim 缺失/为空）就**不动**记录 —— IdP 一次 mapper
-         *     故障不该抹掉所有人的昵称。清空留给管理台。
+         *   - 本次没拿到的那个字段**不动**记录 —— IdP 一次 mapper 故障不该抹掉全平台的值。
+         *     清空留给管理台；
+         *   - 两个字段一起写：同一次登录只产生一次 update。
          *
-         * 它不参与任何判定（唯一性、邮箱匹配、鉴权），所以就在返回之前顺手做完。
+         * 它们不参与任何判定（身份仍是 (issuer, sub) 的哈希、唯一性看 username），
+         * 所以就在返回之前顺手做完。
          */
-        const withNickname = async record => {
-          if (!record || !nick || record.nickname === nick) return record
-          return map.update(record.username, r => ({ ...r, nickname: nick, updatedAt: now() }))
+        const withClaims = async record => {
+          if (!record) return record
+          const patch = {}
+          for (const [key, value] of Object.entries(claims)) {
+            if (value && record[key] !== value) patch[key] = value
+          }
+          if (!Object.keys(patch).length) return record
+          return map.update(record.username, r => ({ ...r, ...patch, updatedAt: now() }))
         }
         let target = await subjects.get(key)
         if (!target) {
           // Recognize accounts from before the subject index was introduced.
           const legacy = await map.get('oidc_' + key)
-          if (bound(legacy)) return active(legacy) ? toPublicUser(await withNickname(legacy)) : null
+          if (bound(legacy)) return active(legacy) ? toPublicUser(await withClaims(legacy)) : null
           const matches = await emailMatches(email)
           if (matches.length > 1) return null
-          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withNickname(matches[0])) : null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withClaims(matches[0])) : null
           let proposal
           if (matches.length && eligible(matches[0])) proposal = { username: matches[0].username, link: true, email }
           else {
@@ -485,12 +504,12 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           target = await subjects.putIfAbsent(key, proposal)
         }
         const existing = await map.get(target.username)
-        if (bound(existing)) return active(existing) ? toPublicUser(await withNickname(existing)) : null
+        if (bound(existing)) return active(existing) ? toPublicUser(await withClaims(existing)) : null
         if (target.link) {
           if (!eligible(existing) || target.email !== email || (await emailMatches(email)).length !== 1) return null
           const updated = await map.update(target.username, r => eligible(r)
             ? { ...r, oidcBinding: { issuer, sub }, updatedAt: now() } : r)
-          return active(updated) && bound(updated) ? toPublicUser(await withNickname(updated)) : null
+          return active(updated) && bound(updated) ? toPublicUser(await withClaims(updated)) : null
         }
         if (!auto) return null
         // A different concurrent registration can win the suggested name after
@@ -498,18 +517,19 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         for (let attempt = 0; attempt < 2; attempt++) {
           const matches = await emailMatches(email)
           if (matches.length > 1) return null
-          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withNickname(matches[0])) : null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withClaims(matches[0])) : null
           if (matches[0]?.oidcBinding || matches[0]?.trustedEmail) return null
           try {
             return await create({ username: target.username, password: crypto.randomUUID(),
-              email: matches.length ? '' : email, nickname: nick }, { oidcBinding: { issuer, sub } })
+              email: matches.length ? '' : email, nickname: claims.nickname, oidcId: claims.oidcId },
+            { oidcBinding: { issuer, sub } })
           } catch (error) {
             const winner = await map.get(target.username)
             if (!winner) {
               if ((await emailMatches(email)).length) return null
               throw error
             }
-            if (bound(winner)) return active(winner) ? toPublicUser(await withNickname(winner)) : null
+            if (bound(winner)) return active(winner) ? toPublicUser(await withClaims(winner)) : null
             if (target.username === 'oidc_' + key) return null
             target = await subjects.update(key, r => ({ ...r, username: 'oidc_' + key }))
           }

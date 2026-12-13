@@ -85,13 +85,18 @@ export async function buildAuthUrl({ issuer, clientId, clientSecret, redirectUri
   return { url: url.href, state, nonce, codeVerifier }
 }
 
+/** 外部 ID 上限：Keycloak 的 sub 是 36 字符 UUID，工号/邮箱也短于此 */
+const ID_MAX = 128
+/** 昵称上限，与 username 的 64 一致 */
+const NICKNAME_MAX = 64
+
 /**
- * 处理回调：校验并换取 id_token，返回 claims（含 sub / email / 用户名候选）。
+ * 处理回调：校验并换取 id_token，返回 claims（含 sub / email / 外部 ID / 用户名候选）。
  * 校验失败（state/nonce 不符、验签失败、iss/aud/exp 不符）一律抛错，绝不返回半成品。
  *
  * @param {string} currentUrl 浏览器回调到的完整 URL（带 code/state）
  */
-export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier, nicknameClaim }) {
+export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier, nicknameClaim, idClaim }) {
   const config = await getConfig({ issuer, clientId, clientSecret })
   // openid-client derives redirect_uri from the callback URL, not extra token parameters.
   const callbackUrl = new URL(redirectUri)
@@ -111,24 +116,30 @@ export async function handleCallback({ issuer, clientId, clientSecret, redirectU
     email: typeof claims.email === 'string' ? claims.email : '',
     // 显示昵称：按配置的 claim 取，取不到就是空串 —— **不倒退到别的 claim**。
     // 静默回退会让人以为名字配错了也能跑，真出问题时无法解释昵称到底来自哪里。
-    nickname: pickNickname(claims, nicknameClaim),
+    nickname: pickClaim(claims, nicknameClaim, NICKNAME_MAX),
+    // 外部用户 ID：按配置的 claim 取（默认 sub），取不到就是空串 —— **不倒退到 sub**。
+    // 静默回退会让人以为 id_claim 配成 email 生效了，实际一直是 sub。
+    oidcId: pickClaim(claims, idClaim, ID_MAX),
     claims,
   }
 }
 
-/** 昵称上限，与 username 的 64 一致 */
-const NICKNAME_MAX = 64
-
 /**
- * 从 claims 里取昵称。IdP 的返回值按**不可信输入**处理：只接受字符串，
+ * 从 claims 里取一个字符串字段。IdP 的返回值按**不可信输入**处理：只接受字符串，
  * 去掉控制字符（含换行、制表符）后 trim、截断。
  *
- * 刻意**不做** username 那套 ASCII 白名单清洗 —— 昵称就是要能写中文；
- * 也刻意不参与任何判定（唯一性、邮箱匹配、鉴权），见 identity/user-store.js。
+ * 刻意**不做** username 那套 ASCII 白名单清洗 —— 昵称要能写中文，`id_claim`
+ * 也可能指向邮箱或带 `@` 的工号。取值也不参与任何判定（唯一性、邮箱匹配、鉴权），
+ * 见 identity/user-store.js。
  */
-export function pickNickname(claims, claim) {
+export function pickClaim(claims, claim, max) {
   if (!claim) return ''
   const value = claims?.[claim]
   if (typeof value !== 'string') return ''
-  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NICKNAME_MAX)
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max)
+}
+
+/** 昵称：同一套取值规则，上限 64 */
+export function pickNickname(claims, claim) {
+  return pickClaim(claims, claim, NICKNAME_MAX)
 }

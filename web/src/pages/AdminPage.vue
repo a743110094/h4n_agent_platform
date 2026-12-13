@@ -852,6 +852,7 @@ function partialNote(row) {
             <tr>
               <th>用户名</th>
               <th>昵称</th>
+              <th>外部 ID</th>
               <th>角色</th>
               <th>分组</th>
               <th>邮箱</th>
@@ -873,6 +874,11 @@ function partialNote(row) {
                   而不是拿 username 顶上去 —— 旁边那列已经是 username 了。
                 -->
                 <td>{{ user.nickname || '—' }}</td>
+                  外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的（默认 sub），
+                  给运维按 IdP 那边的 id 反查账号用。**不是** username 的副本，
+                  也不是绑定状态 oidcBinding.sub；非 OIDC 账号没有这个值，留空显示 —。
+                -->
+                <td class="mono muted">{{ user.oidcId || '—' }}</td>
                 <td>
                   <span v-if="user.role === 'admin'" class="tag admin">管理员</span>
                   <span v-else class="muted">普通用户</span>
