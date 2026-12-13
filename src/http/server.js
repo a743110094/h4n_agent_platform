@@ -483,7 +483,7 @@ export function createServer({
           res.writeHead(302, { Location: built.url, 'Cache-Control': 'no-store' })
           return res.end()
         } catch (error) {
-          reqLogger.warn('OIDC 发起登录失败', { err: error?.message })
+          reqLogger.warn('OIDC 发起登录失败', oidcModule.errorLogFields(error))
           res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent('OIDC 登录发起失败，请联系管理员'), 'Cache-Control': 'no-store' })
           return res.end()
         }
@@ -520,7 +520,7 @@ export function createServer({
           res.writeHead(302, { Location: '/?oidc_code=' + encodeURIComponent(code), 'Cache-Control': 'no-store' })
           return res.end()
         } catch (error) {
-          reqLogger.warn('OIDC 回调校验失败', { err: error?.message })
+          reqLogger.warn('OIDC 回调校验失败', oidcModule.errorLogFields(error))
           return fail('OIDC 登录校验失败，请重试')
         }
       }

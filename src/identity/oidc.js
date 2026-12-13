@@ -7,6 +7,8 @@
  *   2. handleCallback() —— 校验 state/nonce、用 code 换 token、验 id_token 的签名与
  *                          iss/aud/exp，最后把 id_token 里的 claims 交给调用方。
  *
+ * 另外暴露一个 errorLogFields()：把库抛的错误摊平成日志字段，见下面的注释。
+ *
  * 验签（JWKS、iss、aud、exp、nonce）**不自己写**，交给 openid-client —— 这是
  * 安全边界，自造 JWT 校验极易在 alg=none / 不校验 aud / JWKS 轮换上翻车。
  *
@@ -16,6 +18,27 @@
  * 塞进一次性签名 Cookie，回调时读出来再传回来。这样多副本无需共享内存即可工作。
  */
 import * as oidc from 'openid-client'
+
+/**
+ * 把 openid-client / oauth4webapi 的错误摊平成可记日志的字段。
+ *
+ * ⚠️ 只记 `message` 等于什么都没记：token 端点返回错误体时，message 固定是那句
+ * 笼统的 "server responded with an error in the response body"，真正的
+ * `error` / `error_description`（如 unauthorized_client、invalid_grant）和
+ * HTTP 状态码在别的属性上。曾经因为只记 message，排查时只能手打 IdP 端点才看清原因。
+ *
+ * 字段名对不上时不会被 logger 报错，只会让日志少一列 —— 所以字段名由
+ * test/oidc-provider.test.js 里那条真实错误响应的用例兜着。
+ */
+export function errorLogFields(error) {
+  return {
+    err: error?.message,
+    errName: error?.name,
+    oauthError: error?.error,
+    oauthErrorDescription: error?.error_description,
+    status: error?.status,
+  }
+}
 
 /**
  * discovery 结果按 issuer+clientId 缓存。discovery 要打一次 IdP 的 well-known，
