@@ -5,7 +5,7 @@
  * 登录后签发 HS256 JWT，后续请求通过 Authorization: Bearer 带上。
  *
  * password 模式只提供**身份认定**（"你是谁"），credential 为空。
- * 适用于 LLM_MODE=direct 或 LLM_MODE=faux 的独立部署。
+ * 适用于 LLM_MODE=direct 或开着假模型开关的独立部署。
  */
 import crypto from 'node:crypto'
 

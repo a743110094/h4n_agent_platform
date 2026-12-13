@@ -50,7 +50,7 @@ test('competing disable and reset use committed values, not a stale store cache'
 
 test('OIDC-only startup validates persisted switches rather than password defaults', async () => {
   const config = loadConfig({ cwd: '/nonexistent', deferAuthSettings: true, env: {
-    AUTH_MODE: 'password', LLM_MODE: 'faux', SANDBOX_MODE: 'none',
+    AUTH_MODE: 'password', LLM_MODE: 'db', SANDBOX_MODE: 'none',
     AUTH_ALLOW_REGISTER: 'false', DATABASE_URL: 'postgresql://u:p@localhost/ap',
   } })
   assert.throws(() => validate(config), /CONSOLE_USERS/)

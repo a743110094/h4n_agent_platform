@@ -138,3 +138,63 @@ export function createFauxBroker({ fauxModel }) {
     invalidate() {},
   }
 }
+
+/**
+ * 假模型 broker，**第一次用到时才注册 provider**。
+ *
+ * 从前它是启动时的第四个模式，provider 在装配阶段就注册好了。改成运行期开关之后
+ * 不能再这么干：真模型部署从不打开这个开关，就没理由在它的启动路径上加载
+ * `@earendil-works/pi-ai/compat`。
+ *
+ * 并发首次调用共用同一次注册（provider 重复注册会互相顶掉），失败则清掉缓存重来。
+ */
+export function createLazyFauxBroker() {
+  let pending = null
+
+  async function build() {
+    const { registerFauxProvider, fauxAssistantMessage } = await import('@earendil-works/pi-ai/compat')
+    const faux = registerFauxProvider({
+      api: 'openai-completions',
+      provider: 'ap-gateway',
+      models: [{ id: 'ap-dev', name: '本地开发假模型', contextWindow: 128000, maxTokens: 4096 }],
+      tokensPerSecond: 45,
+    })
+    const responder = (context) => {
+      faux.appendResponses([responder])
+      const texts = []
+      for (const message of context.messages || []) {
+        if (message.role !== 'user') continue
+        if (typeof message.content === 'string') texts.push(message.content)
+        else for (const part of message.content || []) if (part?.type === 'text') texts.push(part.text)
+      }
+      return fauxAssistantMessage(
+        `我是跑在服务端的 pi agent（管理台打开了假模型开关，没有调用真实模型）。\n` +
+          `本次 run 我能看到的会话历史只有：${texts.join(' ｜ ') || '（空）'}`,
+      )
+    }
+    faux.setResponses([responder])
+    return createFauxBroker({ fauxModel: faux.getModel() })
+  }
+
+  return {
+    async getLlmAccess(subject) {
+      if (!pending) pending = build().catch((error) => { pending = null; throw error })
+      return (await pending).getLlmAccess(subject)
+    },
+    invalidate() {},
+  }
+}
+
+/**
+ * 运行期路由：每次取凭据时现读假模型开关。
+ *
+ * 「切开关」因此等价于「下一次 getLlmAccess 读到的值变了」—— 正在跑的 run 用它
+ * 启动时拿到的那份凭据跑完，中途换模型不是这个开关的语义。
+ */
+export function createSwitchableBroker({ config, real, faux }) {
+  return {
+    getLlmAccess: (subject) => (config.llm?.faux ? faux : real).getLlmAccess(subject),
+    // 假模型没有缓存；开关关回去之后要用的仍是真模型那份缓存，所以只失效它
+    invalidate: (subject) => real.invalidate?.(subject),
+  }
+}

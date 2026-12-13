@@ -94,10 +94,10 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
      * 区分开是有意义的：失败要看日志查原因，缺前提是一句用户（或运维）自己就能
      * 解决的话。混成一类，用户只会看到一条"执行失败"然后来问我们。
      *
-     * 只在**真的需要**用户凭据时才拦：LLM_MODE=faux/direct 用的是服务端自己的
-     * 模型访问权，定时任务不需要谁的登录态也能跑。
+     * 只在**真的需要**用户凭据时才拦：假模型开关开着、或 LLM_MODE=direct 时，
+     * 用的是服务端自己的模型访问权，定时任务不需要谁的登录态也能跑。
      */
-    const requiresCredential = config.llm?.mode === 'platform'
+    const requiresCredential = config.llm?.mode === 'platform' && !config.llm?.faux
     if (!credential && requiresCredential) {
       await crons.recordFire({
         username: cron.username,

@@ -378,7 +378,7 @@ export function createRunService({
          *
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
-        const titling = context.isNew && config.sessions?.autoTitle !== false && config.llm?.mode !== 'faux'
+        const titling = context.isNew && config.sessions?.autoTitle !== false && !config.llm?.faux
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 

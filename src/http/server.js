@@ -19,6 +19,7 @@ import * as oidcModule from '../identity/oidc.js'
 import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
+import { llmEffectiveMode } from '../config.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
@@ -383,7 +384,7 @@ export function createServer({
         ok: true,
         ...runService.snapshot(),
         authMode: config.auth.mode,
-        llmMode: config.llm.mode,
+        llmMode: llmEffectiveMode(config),
         sandbox: config.sandbox.mode,
         // 界面据此决定要不要显示"开发控制台"入口和 dev 身份输入框
         devConsole: config.devConsole,

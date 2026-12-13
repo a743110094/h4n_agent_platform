@@ -8,7 +8,7 @@
  *   LLM_MODE=platform  每个用户各自去上游 llminfo 换一份清单 —— 加模型要平台改；
  *   LLM_MODE=direct    一个 base URL + 一把 key 写在环境变量里，改一次要重启，
  *                      而且**全体共用一把 key**，所以生产直接拒绝启动；
- *   LLM_MODE=faux      假模型。
+ *   假模型开关开着      不碰任何模型来源（系统设置 llm.faux.enabled，见 src/credentials/broker.js）。
  *
  * 于是"我想接自己的模型网关，并且给不同的人开不同的模型"这件最普通的需求，
  * 只能靠改环境变量 + 重启，还做不到分人。这个 store 就是那份清单的正经落点：

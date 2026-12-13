@@ -20,7 +20,8 @@
 import { AppError, Errors } from '../../errors.js'
 import { signToken } from '../../identity/password-auth.js'
 import { clearDiscoveryCache } from '../../identity/oidc.js'
-import { applyAuthSettings } from '../../settings/store.js'
+import { applyAuthSettings, applyLlmSettings } from '../../settings/store.js'
+import { llmEffectiveMode } from '../../config.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
@@ -137,6 +138,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           if (body?.reset) await settings.resetToDefault(String(body.code || ''))
           else await settings.set(String(body.code || ''), body.value)
           applyAuthSettings(config, settings)
+          applyLlmSettings(config, settings)
           clearDiscoveryCache()
           return sendJson(res, 200, { ok: true, items: settings.listForAdmin('') })
         } catch (error) {
@@ -358,8 +360,8 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           stats: await modelStore.stats(),
           // 现在这份清单起不起作用。界面据此在顶部写一条提示，而不是让管理员
           // 配完之后才发现 LLM_MODE 还指着别处
-          effective: config.llm.mode === 'db',
-          llmMode: config.llm.mode,
+          effective: llmEffectiveMode(config) === 'db',
+          llmMode: llmEffectiveMode(config),
           // key 是不是加密入库的。没加密时界面上要说一句，别让人以为它天然安全
           encrypted: Boolean(config.llm.configSecret),
           /**

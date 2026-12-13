@@ -57,7 +57,7 @@ cp .env.example .env.dev
 #   DATABASE_URL=postgresql://user:pass@localhost:5432/agentpod?schema=public
 #   SANDBOX_MANAGER_URL=http://localhost:3000
 #   SANDBOX_MANAGER_CODE=dev-api-code
-#   LLM_MODE=faux
+#   LLM_MODE=db
 #   SKILL_DIRS=builtin-skills:managed-skills
 #   CONSOLE_USERS=admin:changeme
 npm run dev
@@ -71,8 +71,9 @@ npm run dev
 不能反过来把默认值写成 `localhost`：compose 会把 `.env` 读进 `${DATABASE_URL:-...}`
 做插值，agent 容器会去连它自己。
 
-`LLM_MODE=faux` 是假模型，不需要 API 密钥和网络，但它**不会调用任何工具** ——
-技能、沙盒、作品在它下面验证不了，要验证就换成 `db`（模型在管理台里维护）或 `direct`。
+本地没有真模型可连时，用管理台「系统设置」里的假模型开关（`llm.faux.enabled`）：一键打开即用，
+不发任何外部请求；关掉立刻回到 `db`/`direct` 的真模型，全程不用重启。
+但它**不会调用任何工具** —— 技能、沙盒、作品在它下面验证不了，要验证就换成 `db`（模型在管理台里维护）或 `direct`。
 表在首次启动时自动建好。想连自助注册一起试，把 `AUTH_ALLOW_REGISTER=1`、
 `REGISTER_VERIFY_EMAIL=1`、`MAIL_TRANSPORT=log` 打开——最后那个不真的发信，
 把整封信连验证码一起打进服务日志。
@@ -200,7 +201,7 @@ sudo scripts/install-auto-deploy.sh --uninstall
 
 - `AUTH_MODE=password`（禁止 dev 身份信任）
 - `SANDBOX_MODE` ≠ `local`（禁止进程内执行）
-- `LLM_MODE` ∉ `{faux, direct}`（禁止假模型和直连模式）
+- `LLM_MODE` ∉ `{direct}`（禁止直连模式），且假模型开关（`llm.faux.enabled`）必须关闭 —— 启动时校验一次，后台试图打开则直接拒绝
 - `DEV_CONSOLE=0`（禁止暴露调试端点）
 - `FALLBACK_COOKIE` 必须为空
 
@@ -217,7 +218,7 @@ sudo scripts/install-auto-deploy.sh --uninstall
 | 变量 | 取值 | 说明 |
 |------|------|------|
 | `AUTH_MODE` | `password` \| `dev` | `password`：内置账号密码 + JWT 会话。`dev`：信任 `X-Username` 头（仅本地开发） |
-| `LLM_MODE` | `platform` \| `db` \| `direct` \| `faux` | 模型提供方式。`platform`：从平台后端按用户取清单与 llmToken。`db`：管理员在控制台里配的那份清单（存数据库，按用户分组开放，见下面「模型配置与用户分组」）。`direct`：直连 OpenAI 兼容端点（仅本地联调）。`faux`：假模型 |
+| `LLM_MODE` | `platform` \| `db` \| `direct` | 模型提供方式。`platform`：从平台后端按用户取清单与 llmToken。`db`：管理员在控制台里配的那份清单（存数据库，按用户分组开放，见下面「模型配置与用户分组」）。`direct`：直连 OpenAI 兼容端点（仅本地联调）。假模型不在这一列，它是管理台「系统设置」里的运行期开关 `llm.faux.enabled` |
 | `LLM_CONFIG_SECRET` | 一段口令 | 只在 `LLM_MODE=db` 下有用：模型 Key 的加密密钥。留空 = 明文入库 |
 | `SANDBOX_MODE` | `manager` \| `http` \| `local` \| `none` | 执行后端。`manager`：集群模式 + 票据鉴权（推荐）。`http`：直连 Worker。`local`：进程内执行（仅开发） |
 | `DATABASE_URL` | — | **必填**。PostgreSQL 连接串；会话、项目、长期记忆、作品、分享/市场、定时任务、账号全存数据库，见下面「PostgreSQL」一节 |

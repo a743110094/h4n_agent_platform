@@ -60,6 +60,10 @@ export const SCHEMA = [
     module: 'auth', code: 'auth.oidc.provisioning', type: 'enum', values: ['auto', 'reject'], default: 'auto',
     required: false, secret: false, description: '无账号时：auto=自动建普通用户，reject=拒绝403',
   },
+  {
+    module: 'llm', code: 'llm.faux.enabled', type: 'bool', default: 'false',
+    required: true, secret: false, description: '假模型：不开真的模型，直接返回固定回复（仅用于开发联调，改完即时生效）',
+  },
 ]
 
 const BY_CODE = new Map(SCHEMA.map((item) => [item.code, item]))
@@ -97,8 +101,11 @@ function normalizeForWrite(def, value) {
  * @param {object} params
  * @param {object} params.client   PrismaClient（提供 client.systemSetting）
  * @param {string} [params.configSecret] 敏感项加密口令（复用 LLM_CONFIG_SECRET）
+ * @param {(code: string, normalizedValue: string) => void} [params.guard]
+ *        部署级写前校验（抛错即不落库）。用不上跨值判定、只看「这一项能不能写」的
+ *        规则放这里，比如生产环境不许打开假模型。
  */
-export function createSettingsStore({ client, configSecret = '' }) {
+export function createSettingsStore({ client, configSecret = '', guard = null }) {
   const box = createSecretBox({ passphrase: configSecret })
   const model = client?.systemSetting
   /** code -> 库里的原始字符串（敏感项为密文） */
@@ -173,6 +180,7 @@ export function createSettingsStore({ client, configSecret = '' }) {
     const d = def(code)
     if (!d) throw new Error(`未知配置项：${code}`)
     const normalized = normalizeForWrite(d, value)
+    guard?.(code, normalized)
     // 敏感项：空串表示"清空"；非空才加密
     if (!model || !client.$transaction) throw new Error('系统配置需要持久化存储')
     if (d.secret && normalized && !box.enabled) throw new Error('保存敏感配置必须配置 LLM_CONFIG_SECRET')
@@ -241,4 +249,13 @@ export function applyAuthSettings(config, settings) {
   config.auth.oidc.scopes = settings.get('auth.oidc.scopes') || 'openid profile email'
   config.auth.oidc.usernameClaim = settings.get('auth.oidc.username_claim') || 'preferred_username'
   config.auth.oidc.provisioning = settings.get('auth.oidc.provisioning') || 'auto'
+}
+
+/**
+ * 把假模型开关覆盖到 config.llm.faux 上。启动时一次；后台改了设置之后又一次 ——
+ * broker 每次取凭据都现读这个字段，于是改完即时生效，不用重启。
+ */
+export function applyLlmSettings(config, settings) {
+  if (!settings || !config?.llm) return
+  config.llm.faux = Boolean(settings.get('llm.faux.enabled'))
 }
