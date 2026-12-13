@@ -113,10 +113,22 @@ export function toClientFrames(event, emit, chunkers = null) {
        */
       if (event.type === 'message_end' && event.message?.role === 'assistant') {
         if (event.message?.usage) {
+          /**
+           * 三个 token 字段是**同一次请求**里互斥的切片，别读成"发了两份":
+           *
+           *   prompt 总量 = input（未命中）+ cacheRead（命中前缀缓存）+ cacheWrite（写入缓存）
+           *
+           * 见 pi-ai 的 parseChunkUsage：`input = prompt_tokens − cacheRead − cacheWrite`。
+           * 所以 `缓存读取 > 输入` 是缓存命中得很好的样子，不是历史被重复发送。
+           *
+           * cacheWrite 从前在这里被丢掉了 —— 漏了它，"输入"会偏低、三项加不出
+           * 真实的 prompt 量，排查"上下文是不是翻倍了"时连总量都对不上。
+           */
           emit('usage', {
             input: event.message.usage.input ?? null,
             output: event.message.usage.output ?? null,
             cacheRead: event.message.usage.cacheRead ?? null,
+            cacheWrite: event.message.usage.cacheWrite ?? null,
           })
         }
         /**
@@ -321,9 +333,19 @@ export function extractFinalText(events) {
   return chunks.join('\n').trim()
 }
 
-/** 汇总 token 用量，供任务台账与成本归因 */
+/**
+ * 汇总 token 用量，供任务台账与成本归因。
+ *
+ * ⚠️ 这里是**一轮里所有模型调用之和**：一次 run 有工具循环就会发好几次请求，
+ * 每次都要重发完整前缀（这也是 cacheRead 的主要来源）。所以"一轮的输入"
+ * 不等于"某一次请求发了多少"——要看单条 usage 事件。
+ *
+ * 要回答"这一轮到底发出去多少 prompt"，加的是 input + cacheRead + cacheWrite
+ * （三者互斥，见上面 usage 帧的注释）。cacheWrite 不参与成本折算（台账里没有
+ * 这一列），但它是 prompt 总量的一部分，丢了就凑不出真实规模。
+ */
 export function extractUsage(events) {
-  const usage = { input: 0, output: 0, cacheRead: 0 }
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   for (const event of events) {
     if (event.type !== 'message_end') continue
     const u = event.message?.usage
@@ -331,6 +353,7 @@ export function extractUsage(events) {
     usage.input += Number(u.input) || 0
     usage.output += Number(u.output) || 0
     usage.cacheRead += Number(u.cacheRead) || 0
+    usage.cacheWrite += Number(u.cacheWrite) || 0
   }
   return usage
 }

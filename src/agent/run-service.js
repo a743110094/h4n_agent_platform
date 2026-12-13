@@ -511,14 +511,31 @@ export function createRunService({
           input: result.usage?.input,
           output: result.usage?.output,
           cacheRead: result.usage?.cacheRead,
+          // cacheWrite 只进日志与事件，**没有入台账**：ap_usage 没有这一列，
+          // 加列是一次迁移，且缓存写入本来就在单价体系之外（见 session-metrics 的 cost 判定）。
           durationMs: result.durationMs,
         })
+        /**
+         * 一行把这一轮的用量写全。
+         *
+         * 三个 token 字段是**互斥**的：prompt 总量 = input + cacheRead + cacheWrite。
+         * 从前这里只打 input/output，看到的现象就是"输入很小、缓存读取很大"，
+         * 而没有任何一行能把它俩加起来 —— 于是合理的前缀缓存命中看起来像异常。
+         * 所以除了补上两项，也直接把加好的 `usagePromptTokens` 打出来：
+         * 拿它跟上一轮的那个数比，才能判断历史是不是真的在翻倍（正常是缓增长，
+         * 工具循环或长上下文才会跳）。
+         *
+         * 注意这是**整轮之和**（工具循环里每次模型调用都算），不是单次请求的量。
+         */
         runLogger.info('run 完成', {
           durationMs: result.durationMs,
           entryCount: result.entryCount,
           model: model.id,
           usageInput: result.usage.input,
           usageOutput: result.usage.output,
+          usageCacheRead: result.usage.cacheRead,
+          usageCacheWrite: result.usage.cacheWrite,
+          usagePromptTokens: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
         })
         emit('final', {
           runId,

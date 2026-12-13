@@ -24,7 +24,7 @@ function fixture() {
 
 test('ordered owner timeline, exact cursor, usage reconciliation and safe details', async () => {
   const { d, ledger } = fixture()
-  for (const input of [3, 4]) d.event('r', 'usage', { input, output: 0, cacheRead: 1, prompt: 'secret' })
+  for (const input of [3, 4]) d.event('r', 'usage', { input, output: 0, cacheRead: 1, cacheWrite: 2, prompt: 'secret' })
   d.event('r', 'tool_call', { toolName: 'bash', args: 'secret' })
   d.event('r', 'sse_gap', { token: 'secret' })
   await d.finish('r')
@@ -35,6 +35,8 @@ test('ordered owner timeline, exact cursor, usage reconciliation and safe detail
   ledger({ inputTokens: 7n, outputTokens: 0n, cacheReadTokens: 2n })
   const first = await page('limit=2'), last = await page(`afterSeq=${first.nextCursor}`)
   assert.equal(first.usage.input, first.events.reduce((sum, e) => sum + e.details.input, 0))
+  // 三个 token 字段互斥，cacheWrite 必须留下来：丢掉它，这次请求的真实 prompt 量就凑不出来
+  assert.equal(first.events[0].details.cacheWrite, 2)
   assert.equal(first.run.traceId, 't')
   assert.deepEqual(last.events.map(e => e.eventType), ['tool_call', 'sse_gap'])
   assert.equal(last.events[1].source, 'platform')

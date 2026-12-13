@@ -7,7 +7,9 @@ const safeCode = code => codes.has(code) ? code : 'INTERNAL'
 
 function sanitize(type, data) {
   switch (type) {
-    case 'usage': return Object.fromEntries(['input', 'output', 'cacheRead'].map(k => [k, Number.isSafeInteger(data[k]) && data[k] >= 0 ? data[k] : null]))
+    // usage 的三个 token 字段是互斥切片（prompt = input + cacheRead + cacheWrite）。
+    // cacheWrite 不能丢：丢了就凑不出这次请求到底发了多少，也会把缓存写入误读成"没发生"。
+    case 'usage': return Object.fromEntries(['input', 'output', 'cacheRead', 'cacheWrite'].map(k => [k, Number.isSafeInteger(data[k]) && data[k] >= 0 ? data[k] : null]))
     case 'tool_call': case 'tool_result': return { toolName: knownTools.has(data.toolName) ? data.toolName : 'other', ...(type === 'tool_result' ? { isError: data.isError === true } : {}) }
     case 'text_end': return ['error', 'aborted', 'length'].includes(data.stopReason) ? { stopReason: data.stopReason } : null
     case 'compaction': return ['start', 'end'].includes(data.state) ? { state: data.state } : null
