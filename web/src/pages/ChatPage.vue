@@ -10,7 +10,7 @@ import UserMessage from '@/modules/chat/components/UserMessage.vue'
 import { buildDebugBundle, copyToClipboard } from '@/lib/debug-bundle.js'
 import { getRecentEvents, getStreamTrace } from '@/lib/api.js'
 import {
-  clearActiveSession, currentAgent, currentSession, hideBanner, loadAgent, saveDraft, setModel, state, threadTitle, togglePanel,
+  clearActiveSession, compactCurrentSession, currentAgent, currentSession, hideBanner, loadAgent, saveDraft, setModel, state, threadTitle, togglePanel,
 } from '@/stores/app.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { formatTokens } from '@/lib/format.js'
@@ -166,6 +166,18 @@ function usePrompt(prompt) {
           </select>
           <AppIcon name="chevron-down" :size="13" class="select-caret" />
         </div>
+
+        <button
+          v-if="currentSession()"
+          type="button"
+          class="ghost-btn"
+          :disabled="state.live || state.compacting || state.loadingSession"
+          :title="state.compacting ? '正在压缩上下文…' : '将较早的对话折叠成摘要，释放上下文空间'"
+          @click="compactCurrentSession"
+        >
+          <AppIcon :name="state.compacting ? 'refresh' : 'shrink'" :size="14" />
+          {{ state.compacting ? '正在压缩' : '压缩上下文' }}
+        </button>
 
         <button
           type="button"
