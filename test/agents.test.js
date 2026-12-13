@@ -93,15 +93,37 @@ describe('版本历史', () => {
     assert.equal(now.content.name, 'x')
   })
 
+  test('head-only summaries retain omitted IDs and honor explicit replacements', async (t) => {
+    const agents = makeStore()
+    const username = 'u1'
+    const { id } = await agents.create({ username, name: 'x', mcpServerIds: ['db'], skills: ['read'], knowledgeBaseIds: [' kb ', 'kb'] })
+    await agents.update({ username, agentId: id, expectedVersion: 1, skills: [], description: 'new' })
+    await agents.update({ username, agentId: id, expectedVersion: 2, mcpServerIds: ['docs'] })
+    const maps = t.mock.method(testStorage, 'mapFor')
+    const [summary] = await agents.list({ username })
+    assert.deepEqual(maps.mock.calls.map(call => call.arguments), [['agents', username]])
+    assert.deepEqual(summary.connectorIds, ['docs'])
+    assert.deepEqual(summary.skillIds, [])
+    assert.deepEqual(summary.knowledgeBaseIds, ['kb'])
+  })
+
   test('legacy heads project real snapshot data before and after a profile edit', async () => {
     const agents = makeStore()
     const username = 'u1'
     const id = 'a_legacy'
-    await testStorage.mapFor('agents', username).put(id, { id, name: '旧', currentVersion: 2 })
+    // Previous-generation heads already cached the card, but not the filter IDs.
+    await testStorage.mapFor('agents', username).put(id, { id, name: '旧', currentVersion: 2, domain: '', tags: [], taskExample: '真实任务', connectorCount: 2 })
+    await testStorage.mapFor('agent_versions', username).put(`${id}@1`, { skills: ['outdated'] })
+    await testStorage.mapFor('agent_versions', 'u2').put(`${id}@2`, { skills: ['other-owner'] })
     await testStorage.mapFor('agent_versions', username).put(`${id}@2`, {
+      skills: ['read'], knowledgeBaseIds: ['docs'], connectorConfig: { token: 'secret' },
       version: 2, name: '旧', starterPrompts: ['真实任务', '下一项'], mcpServerIds: ['a', 'b'], systemPrompt: 'private',
     })
     const [before] = await agents.list({ username })
+    assert.deepEqual(before.connectorIds, ['a', 'b'])
+    assert.deepEqual(before.skillIds, ['read'])
+    assert.deepEqual(before.knowledgeBaseIds, ['docs'])
+    assert.ok(!('connectorConfig' in before))
     assert.equal(before.domain, '')
     assert.deepEqual(before.tags, [])
     assert.equal(before.taskExample, '真实任务')
@@ -112,6 +134,9 @@ describe('版本历史', () => {
     assert.equal(after.domain, '业务')
     assert.deepEqual(after.tags, ['规划'])
     assert.equal(after.taskExample, before.taskExample)
+    assert.deepEqual(after.connectorIds, before.connectorIds)
+    assert.deepEqual(after.skillIds, before.skillIds)
+    assert.deepEqual(after.knowledgeBaseIds, before.knowledgeBaseIds)
     assert.equal(after.connectorCount, before.connectorCount)
     const historical = await agents.get({ username, agentId: id, version: 2 })
     assert.equal(historical.content.domain, '')

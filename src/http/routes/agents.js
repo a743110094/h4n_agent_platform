@@ -9,7 +9,13 @@
 import { Errors } from '../../errors.js'
 import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
 
-export function createAgentRoutes({ agents, config, mcp }) {
+export function createAgentRoutes({ agents, config, mcp, diagnostics, runService, logger }) {
+  async function optional(label, load, fallback) {
+    try { return await load() } catch {
+      logger?.warn?.(`Agent card ${label} unavailable`)
+      return fallback
+    }
+  }
   async function bindings(username, ids) {
     if (ids === undefined) return undefined
     const selected = validateMcpServerIds(ids)
@@ -25,11 +31,25 @@ export function createAgentRoutes({ agents, config, mcp }) {
     if (!agents?.enabled) throw Errors.notFound('本部署未启用 agent 功能（AGENTS_ENABLED=0）')
 
     if (req.method === 'GET' && url.pathname === '/v1/agents') {
+      const { username } = subject
+      const cards = await agents.list({ username, includeArchived: url.searchParams.get('includeArchived') === '1' })
+      const [usage, connectors, skills] = await Promise.all([
+        optional('counts', () => diagnostics?.agentUsageCounts?.(username), null),
+        cards.some(card => card.connectorIds?.length)
+          ? optional('connectors', () => mcp?.listAvailable({ username }), null) : [],
+        cards.some(card => card.skillIds?.length)
+          ? optional('skills', () => runService?.listSkills({ username }), null) : [],
+      ])
+      const connectorNames = connectors && new Map(connectors.map(({ id, name }) => [id, name]))
+      const skillNames = skills && new Map(skills.map(({ name, displayName }) => [name, displayName || name]))
+      const names = (ids, catalog) => !catalog && ids.length ? null : ids.map(id => catalog.get(id)).filter(name => typeof name === 'string' && name.length)
+      const count = id => usage ? usage.counts.get(id) ?? 0 : null
       return sendJson(res, 200, {
-        agents: await agents.list({
-          username: subject.username,
-          includeArchived: url.searchParams.get('includeArchived') === '1',
-        }),
+        agents: cards.map(({ connectorIds = [], skillIds = [], knowledgeBaseIds = [], ...card }) => ({
+          ...card, author: username, usageCount: count(card.id),
+          resources: { connectors: names(connectorIds, connectorNames), skills: names(skillIds, skillNames), knowledgeBaseIds },
+        })),
+        presetUsageCount: count(''), usageHistoryPartial: usage?.usageHistoryPartial ?? false,
       })
     }
 

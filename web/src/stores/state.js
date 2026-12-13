@@ -118,6 +118,8 @@ export const state = reactive({
    * （见会话表的 agent_id / agent_version），前端传了也不生效。
    */
   agentId: '',
+  presetUsageCount: null,
+  usageHistoryPartial: false,
 
   // ── 记忆 ──
   /** 记忆管理页当前标签：personal | project | session */

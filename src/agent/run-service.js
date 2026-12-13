@@ -297,7 +297,10 @@ export function createRunService({
       let modelError = null
       const startedAt = Date.now()
       try {
-        diagnostics?.start({ runId, username, sessionKey, source, traceId, startedAt: new Date(startedAt) })
+        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
+        // The scheduler's subject is server-created; HTTP's source label is client input.
+        const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
+        diagnostics?.start({ runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt) })
         emit('run_start', { runId, sessionKey })
 
         const access = await broker.getLlmAccess(subject)
@@ -331,14 +334,6 @@ export function createRunService({
         // 两边必须是同一个租约，否则浏览器开在一个副本、bash 跑在另一个副本上。
         // 租约仍然是懒申请的，真正用到才占槽位；释放由 runTurn 的 finally 负责。
         const sandboxSession = sandbox?.createSession ? sandbox.createSession({ runId, username, sessionKey, onLeaseConflict: () => diagnostics?.event(runId, 'lease_conflict') }) : sandbox
-
-        /**
-         * 项目指令与长期记忆。
-         *
-         * 必须排在 buildApTools **之前**：memory 工具要知道本轮属于哪个项目
-         * （决定它读写哪一份 MEMORY.md），而那个 projectId 正是这里算出来的。
-         */
-        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
 
         // 移植过来的 AP 工具：闭包里绑本 run 的上下文，凭据取不出来（见 src/tools/context.js）
         const { tools: apTools, skipped, hooks: toolHooks } = buildApTools({

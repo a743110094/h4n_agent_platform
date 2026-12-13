@@ -1,19 +1,28 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
-import { state, switchAgent } from '@/stores/app.js'
+import { refreshAgents, state, switchAgent } from '@/stores/app.js'
 
 const mine = ref(false)
 const editing = ref('')
 const createDialog = ref(null)
 // 空 ID 对应运行时已有的通用智能体，不是个人列表里的记录。
-const presets = [{
+function resourceGroups(resources) {
+  return [
+    ['连接器', resources.connectors],
+    ['技能', resources.skills],
+    ['知识库', resources.knowledgeBaseIds.map(id => 'ID: ' + id)],
+  ]
+}
+onMounted(() => { if (state.booted) refreshAgents() })
+const presets = computed(() => [{
+  author: '平台', usageCount: state.presetUsageCount,
   id: '', name: '通用智能体', domain: '日常办公', tags: ['内容整理', '写作', '任务拆解'],
   description: '把零散信息整理成清晰的文稿、待办或行动建议。',
   taskExample: '把这段会议纪要整理成行动清单，列出负责人和待确认事项。',
-}]
+}])
 </script>
 
 <template>
@@ -38,14 +47,25 @@ const presets = [{
           <article v-for="agent in mine ? state.agents : presets" :key="agent.id" :class="{ personal: mine }">
             <div class="card-title">
               <span class="mark" aria-hidden="true"><span v-if="mine">{{ Array.from(agent.name)[0] }}</span><AppIcon v-else name="sparkle" :size="23" filled /></span>
-              <div><h2>{{ agent.name }}</h2><small>{{ mine ? '个人智能体' : '平台预置' }}<template v-if="agent.domain"> · {{ agent.domain }}</template></small></div>
+              <div><h2>{{ agent.name }}</h2><div class="badges"><span class="badge source">{{ mine ? '个人智能体' : '平台预置' }}</span><span v-if="agent.domain" class="badge domain">{{ agent.domain }}</span></div></div>
             </div>
+            <ul v-if="agent.tags?.length" class="tags" aria-label="专长标签"><li v-for="(tag, i) in agent.tags" :key="i" class="badge skill">{{ tag }}</li></ul>
             <p v-if="agent.description" class="summary">{{ agent.description }}</p>
-            <ul v-if="agent.tags?.length" class="tags" aria-label="专长标签"><li v-for="(tag, i) in agent.tags" :key="i">{{ tag }}</li></ul>
             <div v-if="agent.taskExample" class="example"><small>可以这样问</small><p>{{ agent.taskExample }}</p></div>
+            <dl v-if="mine && agent.resources" class="resources" aria-label="配置资源">
+              <div v-for="[label, items] in resourceGroups(agent.resources)" :key="label">
+                <dt>{{ label }}</dt><dd>
+                  <span v-if="items == null" class="none">目录暂不可用</span>
+                  <span v-else-if="!items.length" class="none">{{ label === '知识库' ? '未配置' : '无可见配置' }}</span>
+                  <span v-for="(item, i) in items?.slice(0, 3)" :key="i" class="resource-tag">{{ item }}</span>
+                  <details v-if="items?.length > 3"><summary>更多 {{ items.length - 3 }} 项</summary><span v-for="(item, i) in items.slice(3)" :key="i" class="resource-tag">{{ item }}</span></details>
+                </dd>
+              </div>
+            </dl>
+            <small v-else-if="!mine">配置资源：随平台默认配置，无固定清单</small>
+            <div class="byline"><span>作者 · {{ agent.author || '未知' }}</span><span>{{ agent.usageCount == null ? '使用统计暂不可用' : '你已使用 ' + agent.usageCount + ' 次' }}<template v-if="state.usageHistoryPartial && agent.usageCount != null">（不含未归属历史）</template></span></div>
             <footer>
               <div class="meta">
-                <span v-if="agent.connectorCount"><AppIcon name="plug" :size="13" />{{ agent.connectorCount }} 个连接器</span>
                 <span v-if="agent.currentVersion" :aria-label="`版本 ${agent.currentVersion}`">v{{ agent.currentVersion }}</span>
               </div>
               <button v-if="mine" class="ghost-btn" @click="editing = agent.id">编辑</button>
@@ -81,13 +101,24 @@ h2 { font-size: 18px; line-height: 1.35; font-weight: 650; }
 .mark { position: relative; isolation: isolate; overflow: hidden; display: grid; place-items: center; flex: 0 0 46px; height: 46px; border-radius: 14px; background: var(--tone); color: white; font-size: 19px; font-weight: 600; }
 .mark::before, .mark::after { content: ''; position: absolute; z-index: -1; border: 1px solid rgb(255 255 255 / 38%); border-radius: 50%; width: 55px; height: 55px; top: -36px; right: -20px; }
 .mark::after { inset: auto auto -40px -18px; width: 66px; height: 66px; background: rgb(255 255 255 / 10%); }
-small, .meta { color: var(--muted-foreground); font-size: 12px; } .card-title small { display: block; margin-top: 3px; }
+small, .meta { color: var(--muted-foreground); font-size: 12px; }
 .summary { margin: 0; color: var(--foreground); font-size: 14px; line-height: 1.6; }
-.tags { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: -5px 0 0; padding: 0; list-style: none; }
-.tags li { font-size: 12px; color: var(--muted-foreground); } .tags li::before { content: '#'; margin-right: 3px; opacity: .7; }
+.badges, .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.badges { margin-top: 6px; } .tags { margin: 0; padding: 0; list-style: none; }
+.badge { --tint: var(--brand-accent); display: inline-flex; align-items: baseline; gap: 5px; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--tint) 30%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--tint) 11%, var(--background)); color: color-mix(in srgb, var(--tint) 40%, var(--foreground)); font-size: 12px; line-height: 1.5; font-weight: 550; max-width: 100%; }
+.source::before { content: ''; align-self: center; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.personal .source { --tint: #16977f; } .domain { --tint: #bc8031; }
+.skill { --tint: #687cb2; border-radius: 6px; }
 .example { padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--tone) 8%, var(--background)); }
 .example small { display: block; font-weight: 600; }
 .example p { margin: 4px 0 0; color: var(--foreground); font-size: 13px; line-height: 1.65; }
+.resources { display: grid; gap: 7px; margin: 0; }
+.resources > div { display: grid; grid-template-columns: 3.5em minmax(0,1fr); gap: 7px; align-items: baseline; }
+.resources dt, .none, .byline { color: var(--muted-foreground); font-size: 12px; }
+.resources dd, .byline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; margin: 0; }
+.resource-tag { display: inline-block; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--muted); font-size: 12px; max-width: 100%; }
+.resources details { min-width: 0; font-size: 12px; } .resources summary { cursor: pointer; color: var(--brand-accent); } .resources details .resource-tag { margin: 4px 4px 0 0; }
+.byline { justify-content: space-between; }
 footer { padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .meta { flex-wrap: wrap; margin-inline-end: auto; } .meta span { gap: 4px; }
 .chat-action { border: 0; border-radius: 8px; padding: 7px 10px; background: var(--secondary); color: var(--foreground); font-size: 13px; font-weight: 600; }

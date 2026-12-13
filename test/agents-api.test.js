@@ -53,7 +53,7 @@ async function startServer(dataDir, { config = buildConfig(dataDir) } = {}) {
       listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
     },
     store, agents,
-    mcp: { listAvailable: async ({ username }) => username === 'u1' ? [{ id: 'docs' }] : [] },
+    mcp: { listAvailable: async ({ username }) => username === 'u1' ? [{ id: 'docs', name: 'Docs' }] : [] },
     metrics: { snapshot: () => ({}) },
   })
   await app.listen(0)
@@ -104,6 +104,9 @@ describe('增删改查', () => {
     const list = await api.get('/v1/agents')
     assert.equal(list.body.agents.length, 1)
     assert.equal(list.body.agents[0].id, id)
+    assert.equal(list.body.agents[0].usageCount, null)
+    assert.equal(list.body.presetUsageCount, null)
+    assert.equal(list.body.usageHistoryPartial, false)
 
     const read = await api.get(`/v1/agents/${id}`)
     assert.equal(read.body.agent.systemPrompt, '只读查询')
@@ -178,7 +181,8 @@ describe('版本与乐观锁', () => {
     assert.deepEqual(card, {
       id: created.body.agent.id, name: '助手', description: 'edited', archived: false,
       createdAt: created.body.agent.createdAt, updatedAt: update.body.agent.updatedAt, currentVersion: 2,
-      domain, tags, taskExample: 'first', connectorCount: 1,
+      domain, tags, taskExample: 'first', connectorCount: 1, author: 'u1', usageCount: null,
+      resources: { connectors: ['Docs'], skills: [], knowledgeBaseIds: ['private kb'] },
     })
     assert.deepEqual((await api.get('/v1/agents', 'u2')).body.agents, [])
     assert.equal((await api.patch(url, { version: 1, tags: [] })).status, 409)

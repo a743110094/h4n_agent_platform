@@ -86,12 +86,23 @@ function newAgentId() {
 
 const versionKey = (agentId, version) => `${agentId}@${version}`
 
+// Keep filter metadata ID-only, including when projecting older snapshots.
+function canonicalIds(ids) {
+  if (!Array.isArray(ids)) return []
+  return [...new Set(ids.filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))]
+}
+
 function cardFields(content) {
   const fields = {}
   if (content.domain !== undefined) fields.domain = content.domain
   if (content.tags !== undefined) fields.tags = content.tags
   if (content.starterPrompts !== undefined) fields.taskExample = content.starterPrompts[0] ?? ''
-  if (content.mcpServerIds !== undefined) fields.connectorCount = content.mcpServerIds.length
+  if (content.mcpServerIds !== undefined) {
+    fields.connectorIds = canonicalIds(content.mcpServerIds)
+    fields.connectorCount = fields.connectorIds.length
+  }
+  if (content.skills !== undefined) fields.skillIds = canonicalIds(content.skills)
+  if (content.knowledgeBaseIds !== undefined) fields.knowledgeBaseIds = canonicalIds(content.knowledgeBaseIds)
   return fields
 }
 
@@ -243,13 +254,12 @@ export function createAgentStore({ config, storage, logger = console }) {
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       return Promise.all(visible.map(async head => {
         const summary = toPublic(head)
-        const { domain, tags, taskExample, connectorCount } = head
-        if ([domain, tags, taskExample, connectorCount].every(value => value !== undefined)) {
-          return { ...summary, domain, tags, taskExample, connectorCount }
-        }
+        const { domain, tags, taskExample, connectorCount, connectorIds, skillIds, knowledgeBaseIds } = head
+        const card = { domain, tags, taskExample, connectorCount, connectorIds, skillIds, knowledgeBaseIds }
+        if (Object.values(card).every(value => value !== undefined)) return { ...summary, ...card }
         // Older heads lack card fields; project only the owner's current snapshot.
         const snapshot = await readSnapshot(username, head.id, summary.currentVersion)
-        return { ...summary, domain: '', tags: [], taskExample: '', connectorCount: 0, ...cardFields(snapshot ?? {}) }
+        return { ...summary, ...cardFields(snapshot ?? toContent(head.id, {})) }
       }))
     },
 

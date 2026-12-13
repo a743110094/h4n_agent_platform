@@ -32,7 +32,9 @@ export function currentAgent() {
 export async function refreshAgents() {
   if (!state.features.agents) return
   try {
-    const { agents } = await api.listAgents()
+    const { agents, presetUsageCount, usageHistoryPartial } = await api.listAgents()
+    state.usageHistoryPartial = Boolean(usageHistoryPartial)
+    state.presetUsageCount = presetUsageCount ?? null
     state.agents = agents || []
     // 选中的那个被删了：退回通用，而不是卡在一个查不到的 id 上
     if (state.agentId && !state.agents.some((agent) => agent.id === state.agentId)) {

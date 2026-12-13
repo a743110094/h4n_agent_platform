@@ -164,6 +164,9 @@ model CloudTaskRun {
   startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
   endedAt        DateTime? @map("ended_at") @db.Timestamptz(3)
 
+  // Effective chat agent at run start: '' = platform preset, NULL = non-chat or legacy/unknown.
+  chatAgentId    String?   @map("chat_agent_id") @db.VarChar(128)
+  @@index([username, chatAgentId], map: "idx_owner_chat_agent")
   @@index([username, startedAt(sort: Desc)], map: "idx_username_started")
   @@index([scheduleId, startedAt(sort: Desc)], map: "idx_schedule")
   traceId        String?   @map("trace_id") @db.VarChar(128)

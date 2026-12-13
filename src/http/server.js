@@ -263,7 +263,7 @@ export function createServer({
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
-  const agentRoutes = createAgentRoutes({ agents, config, mcp })
+  const agentRoutes = createAgentRoutes({ agents, config, mcp, diagnostics, runService, logger })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
 
   /**

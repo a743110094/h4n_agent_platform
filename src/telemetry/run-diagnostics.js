@@ -41,6 +41,23 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
       const occurredAt = new Date()
       return enqueue(runId, () => client.runEvent.create({ data: { runId, occurredAt, source, eventType, details } }))
     },
+    async agentUsageCounts(username) {
+      // Prisma omits undefined predicates; never turn a missing owner into a global count.
+      if (typeof username !== 'string' || !username) throw Errors.badRequest('Missing run owner')
+      // runId is the primary key: events, retries within a run and SSE replay add no rows.
+      const groups = await client.cloudTaskRun.groupBy({
+        by: ['chatAgentId'], where: { username, OR: [{ chatAgentId: { not: null } }, { source: { not: 'cron' } }] },
+        _count: { _all: true },
+      })
+      // An old chat cannot safely be attributed using today's session binding.
+      const counts = new Map()
+      let usageHistoryPartial = false
+      for (const { chatAgentId, _count } of groups) {
+        if (chatAgentId === null) usageHistoryPartial = true
+        else counts.set(chatAgentId, _count._all)
+      }
+      return { counts, usageHistoryPartial }
+    },
     async cleanup() { return client.runEvent.deleteMany({ where: { occurredAt: { lt: new Date(Date.now() - 30 * 86400000) } } }) },
     async session(username, sessionKey, params) {
       const limit = Number(params.get('limit') ?? 50)

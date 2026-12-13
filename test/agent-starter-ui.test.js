@@ -33,7 +33,7 @@ try {
   const late = []; const writes=[]; let conflict=false, created=null, deleted=null
   let head = {id:'b', name:'B', currentVersion:2, version:2, welcomeWords:'Hello', starterPrompts:['One','Two'], knowledgeBaseIds:['kb']}
   const a={id:'a',name:'A',currentVersion:1}
-  const list=()=>[head,a,...(created ? [created] : [])]
+  const list=()=>[{...head,author:'owner',usageCount:2,resources:{connectors:['工单系统'],skills:['内容整理'],knowledgeBaseIds:['kb1','kb2','kb3','kb4']}},a,...(created ? [created] : [])]
   state.features.agents=true; state.agents=list(); state.agentId='a'; state.view='agents'
   api.getAgent = async (id,v) => id==='a' ? new Promise(r=>late.push(()=>r({agent:{id,name:'Wrong',welcomeWords:'Wrong'}}))) : {agent:id==='new' ? created : v===1 ? {id,name:'Legacy',domain:'Archive',tags:['Original'],currentVersion:head.currentVersion,version:1} : head}
   api.updateAgent = async (id,patch) => {
@@ -52,7 +52,10 @@ try {
   staleApp.unmount()
   createApp({render:()=>h('div',[h(Chat),h(Agents)])}).mount('#app'); await tick()
   check(cardFor('通用智能体') && button('智能体市场').getAttribute('aria-pressed')==='true' && !button('编辑'),'default market')
-  await click('我的智能体'); await click('编辑',cardFor('B'))
+  await click('我的智能体'); const card=cardFor('B');
+  check(['作者 · owner','你已使用 2 次','工单系统','内容整理','ID: kb1'].every(text=>card.innerText.includes(text)),'owner, usage and visible resource names');
+  const more=card.querySelector('summary'); more.click(); check(card.innerText.includes('ID: kb4'),'expanded resource group');
+  await click('编辑',card)
   check(domainField().value==='' && tagFields().length===0,'legacy profile defaults')
   const domain='😀'.repeat(24), tag='🧰'.repeat(12)
   input(domainField(),domain+'x'); await nextTick(); check(save().disabled,'25 domain code points')
