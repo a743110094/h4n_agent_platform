@@ -272,8 +272,12 @@ function toggleAdded(item) {
               <p v-else-if="catalogError" role="alert">目录加载失败：{{ catalogError }}</p>
               <div v-else-if="catalogResults.length" class="card-grid live-content">
                 <article v-for="server in catalogResults" :key="server.id" class="connector-card">
-                  <div class="card-top"><span class="system-mark"><AppIcon name="plug" :size="18" /></span><div class="card-heading"><h2>{{ server.name }}</h2><span class="system-name">{{ server.code }}</span></div><span class="status">{{ server.visibility === 'private' ? '私有' : '公开' }}</span></div>
-                  <p>{{ server.description || '暂无描述' }}</p><div class="card-foot"><AppIcon name="link" :size="13" />MCP · 可在智能体应用配置中绑定</div>
+                  <div class="card-top">
+                    <span class="system-mark"><AppIcon name="plug" :size="21" /></span>
+                    <div class="card-heading"><h2>{{ server.name }}</h2><div class="badges"><span class="badge source">MCP</span><span class="badge code">{{ server.code }}</span><span class="status">{{ server.visibility === 'private' ? '私有' : '公开' }}</span></div></div>
+                  </div>
+                  <p>{{ server.description || '暂无描述' }}</p>
+                  <div class="card-foot"><AppIcon name="link" :size="13" />MCP · 可在智能体应用配置中绑定</div>
                 </article>
               </div>
               <p v-else class="empty">{{ query ? '没有匹配的连接器。' : '暂无可用连接器。' }}</p>
@@ -293,11 +297,10 @@ function toggleAdded(item) {
             <button v-for="name in categories" :key="name" type="button" :aria-pressed="category === name" @click="category = name">{{ name }}</button>
           </div>
           <div v-if="results.length" class="card-grid">
-            <button v-for="item in results" :key="item.id" class="connector-card" type="button" @click="showDetail(item, $event.currentTarget)">
+            <button v-for="item in results" :key="item.id" class="connector-card" type="button" :style="{ '--system-color': connectorSystems[item.system].color }" @click="showDetail(item, $event.currentTarget)">
               <div class="card-top">
-                <span class="system-mark" :style="{ '--system-color': connectorSystems[item.system].color }"><AppIcon :name="connectorSystems[item.system].icon" :size="18" /></span>
-                <div class="card-heading"><h2>{{ item.name }}</h2><span class="system-name">{{ connectorSystems[item.system].name }}</span></div>
-                <span v-if="item.owned || item.added" class="status" :class="{ positive: item.published }"><span />{{ item.owned ? (item.published ? '已发布' : '草稿') : '已添加' }}</span>
+                <span class="system-mark"><AppIcon :name="connectorSystems[item.system].icon" :size="21" /></span>
+                <div class="card-heading"><h2>{{ item.name }}</h2><div class="badges"><span class="badge source">{{ connectorSystems[item.system].name }}</span><span class="badge">{{ connectorSystems[item.system].category }}</span><span v-if="item.owned || item.added" class="status" :class="{ positive: item.published }"><span />{{ item.owned ? (item.published ? '已发布' : '草稿') : '已添加' }}</span></div></div>
               </div>
               <p>{{ item.summary }}</p>
               <div class="card-foot">
@@ -466,53 +469,53 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-w
 .filters button { padding: 5px 10px; }
 .filters button[aria-pressed="true"] { background: color-mix(in srgb, var(--brand-accent) 10%, var(--background)); color: var(--brand-accent); font-weight: 600; }
 .filters button:hover, .collection-switch button:hover { color: var(--foreground); }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr)); gap: 13px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr)); gap: 14px; align-items: start; }
 .connector-card {
+  --tone: var(--system-color, var(--brand-accent));
+  position: relative;
   display: flex;
   flex-direction: column;
+  gap: 11px;
   min-width: 0;
-  padding: 16px;
+  padding: 18px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: 16px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
+  overflow-wrap: anywhere;
   text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms, background 140ms;
+  box-shadow: 0 3px 12px -7px rgb(24 31 50 / 20%);
+  transition: border-color 140ms, box-shadow 140ms, background 140ms;
 }
-.connector-card:hover { border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border)); background: color-mix(in srgb, var(--brand-accent) 2%, var(--background)); }
-.card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 7px; margin-bottom: 11px; }
-.system-mark {
-  --system-color: var(--brand-accent);
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--system-color) 11%, var(--background));
-  color: var(--system-color);
-}
-.connector-card h2 { margin: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
-.system-name { margin-top: 2px; color: var(--muted-foreground); font-size: 11.5px; }
+.connector-card:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--border)); background: color-mix(in srgb, var(--tone) 3%, var(--background)); box-shadow: 0 7px 20px -10px rgb(24 31 50 / 34%); }
+.card-top { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px 11px; }
+.card-heading { flex: 1 1 150px; min-width: 0; }
+.system-mark { --tone: var(--system-color, var(--brand-accent)); position: relative; isolation: isolate; overflow: hidden; flex: 0 0 auto; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--tone) 13%, var(--background)); color: var(--tone); }
+.system-mark::before, .system-mark::after { content: ''; position: absolute; z-index: -1; border-radius: 50%; }
+.system-mark::before { top: -34px; right: -18px; width: 52px; height: 52px; border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent); }
+.system-mark::after { inset: auto auto -38px -16px; width: 62px; height: 62px; background: color-mix(in srgb, var(--tone) 11%, transparent); }
+.connector-card h2 { margin: 0; font-size: 17px; font-weight: 650; line-height: 1.35; }
+.badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; }
+.badge { display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--tone) 11%, var(--background)); color: color-mix(in srgb, var(--tone) 40%, var(--foreground)); font-size: 12px; font-weight: 550; line-height: 1.5; }
+.source::before { content: ''; align-self: center; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .connector-card p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  min-height: 3.2em;
   overflow: hidden;
   overflow-wrap: anywhere;
-  margin: 8px 0 11px;
+  margin: 0;
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 1.6;
 }
-.card-foot { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 11.5px; }
+.card-foot { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; }
 .card-foot > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
 .tool-count { margin-left: auto; white-space: nowrap; }
-.connector-card:hover .card-arrow { color: var(--brand-accent); }
+.connector-card:hover .card-arrow { color: var(--tone); }
 .status { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; background: var(--secondary); color: var(--muted-foreground); font-size: 11px; white-space: nowrap; }
+.badges .status { margin-left: auto; }
 .status > span { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .status.positive { background: color-mix(in srgb, var(--success) 10%, var(--background)); color: var(--success); }
 .status.writes { background: color-mix(in srgb, var(--warning) 10%, var(--background)); color: var(--warning); }
@@ -563,6 +566,10 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-w
 .fields textarea { resize: vertical; }
 .form-error { margin: 10px 0 0; color: var(--destructive); font-size: 13px; }
 .create-dialog footer { display: flex; justify-content: flex-end; gap: 6px; margin-top: 15px; }
+@container (min-width: 560px) {
+  /* 多列时统一简介高度，页脚才对得齐；单列就让它自然高。 */
+  .connector-card p { min-height: 3.2em; }
+}
 @container (max-width: 1120px) {
   .overview-illustration { right: 180px; width: 28%; }
 }
