@@ -6,11 +6,12 @@
 ```bash
 npm ci
 npm run build     # → web/dist，agent 直接当静态目录服务
-npm run dev       # Vite 起在 5273，把 /v1 与 /healthz 代理到 127.0.0.1:8080 的 agent
+npm run dev       # Vite 起在 5273，把 /v1 与 /healthz 代理到本机 agent（端口取 $PORT，默认 8787）
 ```
 
-改完前端**必须重新 build**，否则页面还是上一次的产物。日常开发用 `npm run dev`
-更省事：热更新，接口打到真的 agent 上。
+改完前端**必须重新 build**，否则页面还是上一次的产物。日常开发不要这样：在仓库根目录
+`npm run dev:all`（= `bin/dev.sh`）会同时起后端 `node --watch` 和 Vite，改 `.vue` 热更新、
+改后端代码自动重启，然后访问 <http://127.0.0.1:5273> 即可，全程不用 build。
 
 镜像里这一步由 `Dockerfile` 的构建阶段做（`npm ci && npm run build`，然后把
 `node_modules` 删掉）。`dist/` 不进 git —— 构建产物进版本库只会带来"改了前端忘了

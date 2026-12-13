@@ -10,6 +10,9 @@ import { defineConfig } from 'vite'
  * （其余路径一律 404，见 serveStatic 的 confineTo）。改这个名字会让所有 JS/CSS 404，
  * 而首页 HTML 还能正常返回，表现为"白屏但没报 404 页面"。
  */
+// 代理目标跟着后端的 PORT 走：两个进程读同一个变量，就不用手动改这里的端口。
+const backend = `http://127.0.0.1:${process.env.PORT || 8787}`
+
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -30,9 +33,9 @@ export default defineConfig({
     // 本地 `npm run dev` 时把接口打到本机跑着的 agent 上，
     // 这样前端热更新与真实后端可以同时用。
     proxy: {
-      '/v1': 'http://127.0.0.1:8787',
-      '/healthz': 'http://127.0.0.1:8787',
-      '/metrics.json': 'http://127.0.0.1:8787',
+      '/v1': backend,
+      '/healthz': backend,
+      '/metrics.json': backend,
     },
   },
 })

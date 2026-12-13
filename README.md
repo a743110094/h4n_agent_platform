@@ -62,6 +62,9 @@ cp .env.example .env.dev
 #   CONSOLE_USERS=admin:changeme
 npm run dev
 
+# 改前端要看热更新：换成 npm run dev:all（后端 --watch + Vite HMR），开 http://127.0.0.1:5273
+# 只跑后端时，页面仍是 web/dist 的上一次产物，改完源码得 npm run web:build
+
 # Open http://127.0.0.1:8787 (default login: admin / changeme)
 ```
 
