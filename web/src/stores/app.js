@@ -279,7 +279,8 @@ export async function loadSkills() {
 }
 
 export function identityName() {
-  return state.user?.fullname || state.user?.username || ''
+  // 只呈现一个名字的地方优先显示昵称，空则回退登录名（回退只在展示层，不写库）
+  return state.account?.nickname || state.user?.fullname || state.user?.username || ''
 }
 
 /* ═══════════════ 账号 ═══════════════ */
