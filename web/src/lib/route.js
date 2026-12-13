@@ -20,6 +20,7 @@
  *   /c/<sessionKey>      某一条对话
  *   /artifacts           作品库
  *   /artifacts/<id>      作品库，并摊开某一份
+ *   /connectors          生态连接器
  *   /market              作品市场（**也是访客能直接打开的那条**）
  *   /admin/<tab>         管理台的某一页
  *   /s/<token>           分享页（公开）
@@ -39,7 +40,7 @@ export function shareUrl(token) {
 export const MARKET_PATH = '/market'
 
 /** 管理台认得的几页。地址里写了别的（手改、旧链接）一律落到第一页，而不是空白 */
-export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'mcp']
+export const ADMIN_TABS = ['users', 'models', 'groups', 'usage']
 
 /** 坏编码不该让整个界面白屏：解不开就按原样用，交给下游当"查无此物" */
 function decode(value) {
@@ -55,6 +56,7 @@ function decode(value) {
  *
  * @returns {{name: 'share', token: string}
  *   | {name: 'market'}
+ *   | {name: 'connectors'}
  *   | {name: 'artifacts', artifactId: string}
  *   | {name: 'admin', tab: string}
  *   | {name: 'chat', sessionKey: string}}
@@ -63,11 +65,13 @@ function decode(value) {
 export function parsePath(pathname = location.pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
 
+  if (path === '/connectors') return { name: 'connectors' }
   if (path === MARKET_PATH) return { name: 'market' }
   if (path.startsWith('/s/')) return { name: 'share', token: decode(path.slice('/s/'.length)) }
   if (path === '/artifacts' || path.startsWith('/artifacts/')) {
     return { name: 'artifacts', artifactId: decode(path.slice('/artifacts/'.length)) }
   }
+  if (path === '/admin/mcp') return { name: 'connectors' }
   if (path === '/admin' || path.startsWith('/admin/')) {
     const tab = path.slice('/admin/'.length)
     return { name: 'admin', tab: ADMIN_TABS.includes(tab) ? tab : ADMIN_TABS[0] }
@@ -86,6 +90,7 @@ export function parsePath(pathname = location.pathname) {
  */
 export function pathFor(state) {
   if (state.view === 'admin') return `/admin/${ADMIN_TABS.includes(state.adminTab) ? state.adminTab : ADMIN_TABS[0]}`
+  if (state.view === 'connectors') return '/connectors'
   if (state.view === 'market') return MARKET_PATH
   if (state.view === 'artifacts') {
     const id = state.artifactDetail?.meta?.id

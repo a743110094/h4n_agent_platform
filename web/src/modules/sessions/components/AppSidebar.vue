@@ -9,7 +9,7 @@ import {
   createProject, currentAgent, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
   startNewSession, state, switchAgent, switchProject,
-  toggleTheme, togglePanel, openLibrary, openMarket, openAdmin, isAdmin,
+  toggleTheme, togglePanel, openLibrary, openMarket, openConnectors, openAdmin, isAdmin,
 } from '@/stores/app.js'
 import { askConfirm, askText } from '@/lib/dialog.js'
 
@@ -297,6 +297,15 @@ function onDevUsernameChange(event) {
         @click="openMarket"
       >
         <AppIcon name="store" :size="16" /><span>作品市场</span>
+      </button>
+      <button
+        type="button"
+        class="navrow"
+        :class="{ on: state.view === 'connectors' }"
+        :aria-current="state.view === 'connectors' ? 'page' : undefined"
+        @click="openConnectors"
+      >
+        <AppIcon name="plug" :size="16" /><span>生态连接器</span>
       </button>
       <!--
         管理员控制台。**只有管理员看得见** —— 但这只是别给人一个点了必然失败的入口，

@@ -154,7 +154,7 @@ export function cleanServerEntry(name, entry, { allowedUrls = [] } = {}) {
   }
 
   const out = { url: assertPublicHttpsUrl(entry.url) }
-  if (!Array.isArray(allowedUrls) || !allowedUrls.includes(out.url)) fail('url 不在 MCP_ALLOWED_URLS 内')
+  if (!Array.isArray(allowedUrls) || !allowedUrls.includes(out.url)) fail('url 不在连接器端点白名单内')
 
   const headers = cleanHeaders(entry.headers)
   if (headers) out.headers = headers

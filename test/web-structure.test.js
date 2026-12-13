@@ -77,6 +77,7 @@ describe('前端目录约定', () => {
       'pages/AdminPage.vue',
       'pages/ArtifactsPage.vue',
       'pages/ChatPage.vue',
+      'pages/ConnectorsPage.vue',
       'pages/MarketPage.vue',
       'pages/SharePage.vue',
     ])

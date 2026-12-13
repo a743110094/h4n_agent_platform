@@ -6,20 +6,36 @@ import { createMcpTestStorage } from './helpers/mcp-storage.js'
 
 const endpoint = 'https://docs.example.com/mcp'
 async function setup(t, enabled = true, allowedUrls = [endpoint]) {
-  const config = { auth: { mode: 'dev' }, mcp: { enabled, allowedUrls }, limits: { bodyLimitBytes: 65536 }, bridge: {} }
-  const storage = createMcpTestStorage()
+  const config = { auth: { mode: 'dev' }, mcp: { enabled }, limits: { bodyLimitBytes: 65536 }, bridge: {} }
+  const storage = createMcpTestStorage(allowedUrls)
   const mcp = createMcpStore({ config, storage })
   const logger = { child() { return this }, info() {}, error() {}, warn() {}, debug() {} }
   const app = createServer({ config, mcp, users: { get: async name => ({ role: name === 'alice' ? 'admin' : 'user' }) }, logger, runService: { snapshot: () => ({ activeRuns: 0 }) }, identity: { resolve: async req => ({ username: req.headers['x-username'] }) } })
   await app.listen(0)
   t.after(() => app.close({ timeoutMs: 500 }))
-  return { storage, mcp, async call(body, username = 'alice', path = '/v1/admin/mcp') {
+  return { storage, mcp, async call(body, username = 'alice', path = '/v1/admin/mcp', method = body ? 'PUT' : 'GET') {
     const res = await fetch(`http://127.0.0.1:${app.server.address().port}${path}`, {
-      method: body ? 'PUT' : 'GET', headers: { 'x-username': username, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method, headers: { 'x-username': username, 'content-type': 'application/json' }, body: JSON.stringify(body),
     })
     return { status: res.status, doc: await res.json() }
   } }
 }
+test('only admins can grant exact endpoints and revoke them without deleting the server', async t => {
+  const { call, mcp } = await setup(t, true, [])
+  const grants = (method, url, who = 'alice') => call(url === undefined ? undefined : { url }, who, '/v1/admin/connector-allowed-urls', method)
+  for (const method of ['GET', 'POST', 'DELETE']) assert.equal((await grants(method, method === 'GET' ? undefined : endpoint, 'bob')).status, 403)
+  assert.equal((await grants('POST', 'http://localhost')).status, 400)
+  for (let i = 0; i < 2; i++) assert.equal((await grants('POST', endpoint)).status, 200)
+  assert.deepEqual((await grants('GET')).doc.urls, [endpoint])
+  const { doc } = await call({ version: 0, mcpServers: { docs: { name: 'Docs', url: endpoint } } })
+  const selection = { username: 'alice', ids: [doc.mcpServers.docs.id] }
+  assert.ok((await mcp.loadForRun(selection)).docs)
+  assert.equal((await grants('DELETE', endpoint)).status, 200)
+  assert.deepEqual((await grants('GET')).doc.urls, [])
+  assert.deepEqual(await mcp.loadForRun(selection), {})
+  assert.equal((await call()).doc.mcpServers.docs.id, selection.ids[0])
+})
+
 test('admin-only writes, public metadata, masked round trip and stale writes', async t => {
   const { call, mcp } = await setup(t)
   const first = await call()
@@ -65,6 +81,16 @@ test('making a migrated unowned server private requires an explicit claim', asyn
   assert.equal(claimed.status, 200)
   assert.equal(claimed.doc.mcpServers.docs.owner_id, 'alice')
 })
+test('administrators can maintain connectors offline without enabling discovery or runs', async t => {
+  const { call, mcp } = await setup(t, false)
+  const path = '/v1/admin/connectors'
+  assert.equal((await call(undefined, 'bob', path)).status, 403)
+  const { doc } = await call({ version: 0, mcpServers: { docs: { name: 'Docs', url: endpoint } } }, 'alice', path)
+  assert.equal((await call(undefined, 'alice', path)).doc.mcpServers.docs.id, doc.mcpServers.docs.id)
+  assert.deepEqual(await mcp.loadForRun({ username: 'alice', ids: [doc.mcpServers.docs.id] }), {})
+  assert.equal((await call(undefined, 'alice', '/v1/mcp/catalog')).status, 404)
+})
+
 test('disabled routes return 404', async t => {
   const { call } = await setup(t, false)
   assert.equal((await call()).status, 404)

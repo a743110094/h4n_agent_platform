@@ -1,3 +1,4 @@
+import { assertPublicHttpsUrl } from '../../mcp/validate.js'
 import { Errors } from '../../errors.js'
 import { McpVersionConflictError } from '../../mcp/store.js'
 
@@ -10,9 +11,23 @@ export function createMcpRoutes({ mcp }) {
   }
 }
 
+export async function handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody }) {
+  if (!mcp) throw Errors.notFound('连接器目录不可用')
+  if (req.method === 'GET') sendJson(res, 200, { urls: await mcp.listGrants() })
+  else if (req.method === 'POST' || req.method === 'DELETE') {
+    const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+    let endpoint
+    try { endpoint = assertPublicHttpsUrl(body?.url) } catch (error) { throw Errors.badRequest(error.message) }
+    if (req.method === 'POST') await mcp.addGrant(endpoint)
+    else await mcp.removeGrant(endpoint)
+    sendJson(res, 200, { ok: true })
+  } else throw Errors.notFound('没有这个接口')
+  return true
+}
+
 // Dispatched by accountRoutes only after the database-backed admin role check.
-export async function handleAdminMcp({ req, res, username, mcp, config, sendJson, readJsonBody }) {
-  if (!mcp?.enabled) throw Errors.notFound('本部署未启用 MCP')
+export async function handleAdminMcp({ req, res, username, mcp, config, sendJson, readJsonBody, allowOffline = false }) {
+  if (!mcp || (!allowOffline && !mcp.enabled)) throw Errors.notFound('本部署未启用 MCP')
   if (req.method === 'GET') sendJson(res, 200, await mcp.get())
   else if (req.method === 'PUT') {
     const body = await readJsonBody(req, config.limits.bodyLimitBytes)

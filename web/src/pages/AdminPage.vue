@@ -1,6 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { api } from '@/lib/api.js'
+import { computed, ref } from 'vue'
 import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
@@ -76,64 +75,6 @@ function onSearch(value) {
 /* ═══════════════ 新建账号 ═══════════════ */
 
 const creating = ref(false)
-const mcpDoc = ref(null), mcpDraft = ref(null), mcpBusy = ref(false), mcpMessage = ref(''), mcpError = ref(false)
-async function loadMcp() {
-  mcpBusy.value = true
-  try { mcpDoc.value = await api.getMcp(); mcpMessage.value = ''; mcpError.value = false }
-  catch (e) { mcpDoc.value = null; mcpMessage.value = e.message; mcpError.value = true }
-  finally { mcpBusy.value = false }
-}
-watch(() => state.adminTab === 'mcp' && state.features.mcp, visible => {
-  mcpDraft.value = null
-  if (visible) loadMcp()
-}, { immediate: true })
-function editMcp(code = '') {
-  const entry = mcpDoc.value.mcpServers[code] || {}
-  mcpDraft.value = { ...entry, original: code, code, name: entry.name ?? code, visibility: entry.visibility ?? (code ? 'public' : 'private'), enabled: entry.enabled !== false, headersText: JSON.stringify(entry.headers || {}, null, 2) }
-  mcpMessage.value = ''
-}
-async function persistMcp(servers) {
-  mcpBusy.value = true
-  try {
-    const payload = Object.fromEntries(Object.entries(servers).map(([code, config]) => {
-      const entry = { ...config }
-      delete entry.owner_id
-      delete entry.ownerId
-      return [code, entry]
-    }))
-    mcpDoc.value = await api.putMcp({ version: mcpDoc.value.version, mcpServers: payload })
-    mcpDraft.value = null; mcpMessage.value = '已保存，下一轮对话生效。'; mcpError.value = false
-  } catch (e) {
-    if (e.status === 409) {
-      mcpDraft.value = null; await loadMcp()
-      if (mcpDoc.value) mcpMessage.value = '配置已被修改，已刷新。请重新编辑。'
-    } else mcpMessage.value = e.message
-    mcpError.value = true
-  } finally { mcpBusy.value = false }
-}
-async function saveMcp() {
-  const { original, code, headersText, ...entry } = mcpDraft.value
-  const servers = { ...mcpDoc.value.mcpServers }
-  if (original) delete servers[original]
-  try {
-    if (Object.hasOwn(servers, code)) throw new Error('服务器代码重复')
-    entry.headers = JSON.parse(headersText || '{}')
-    if (!entry.headers || typeof entry.headers !== 'object' || Array.isArray(entry.headers)) throw new Error('认证头必须是 JSON 对象')
-  } catch (e) { mcpMessage.value = e.message; mcpError.value = true; return }
-  if (!entry.timeout) delete entry.timeout
-  if (!entry.exposure) delete entry.exposure
-  const previous = mcpDoc.value.mcpServers[original]
-  if (previous && !previous.owner_id && !previous.ownerId && (previous.visibility ?? 'public') === 'public' && entry.visibility === 'private') {
-    if (!await askConfirm({ title: '认领服务器并设为私有？', message: `「${entry.name}」目前无所有者。继续后将归你所有，其他用户将无法选择它。`, confirmText: '认领并保存' })) return
-    entry.claimOwnership = true
-  }
-  await persistMcp({ ...servers, [code]: entry })
-}
-async function removeMcp(name) {
-  if (!await askConfirm({ title: `删除 ${name}？`, message: '绑定此服务器的 Agent 将无法再调用它。', confirmText: '删除', danger: true })) return
-  const servers = { ...mcpDoc.value.mcpServers }; delete servers[name]
-  await persistMcp(servers)
-}
 /**
  * `groupId: undefined` 而不是 `''`：两者在接口上是**不同的意思** ——
  * 不传表示"用默认分组"（服务端去查哪个组标了默认），传空串表示"明确不进任何分组"。
@@ -626,7 +567,6 @@ function partialNote(row) {
       <h1><AppIcon name="shield" :size="15" />管理员控制台</h1>
 
       <nav class="tabs">
-        <button v-if="state.features.mcp" type="button" :class="{ on: state.adminTab === 'mcp' }" @click="setAdminTab('mcp')">MCP 服务器</button>
         <button type="button" :class="{ on: state.adminTab === 'users' }" @click="setAdminTab('users')">账号</button>
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
@@ -647,7 +587,6 @@ function partialNote(row) {
       <span v-else-if="state.adminTab === 'groups'" class="head-count">
         {{ state.adminGroupTotal }} 个分组 · {{ state.adminUngrouped }} 人无分组
       </span>
-      <span v-else-if="state.adminTab === 'mcp' && mcpDoc" class="head-count">共 {{ Object.keys(mcpDoc.mcpServers).length }} 台服务器</span>
       <span v-else-if="state.adminTab === 'usage' && state.adminUsage?.enabled" class="head-count">
         合计 {{ formatTokens(state.adminUsage.total.tokens) }} tokens · {{ listedNote }}
       </span>
@@ -664,7 +603,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="!['groups', 'mcp'].includes(state.adminTab)" class="search">
+        <div v-if="state.adminTab !== 'groups'" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -700,15 +639,14 @@ function partialNote(row) {
         <button
           type="button"
           class="icon-btn"
-          :disabled="state.adminTab === 'mcp' && (mcpBusy || !!mcpDraft)" title="刷新"
-          @click="state.adminTab === 'mcp' ? loadMcp() : state.adminTab === 'usage' ? refreshUsage()
+          title="刷新"
+          @click="state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
         </button>
-        <button v-if="state.adminTab === 'mcp'" type="button" class="primary-btn" :disabled="!mcpDoc || mcpBusy || !!mcpDraft" @click="editMcp()"><AppIcon name="plus" :size="14" />添加服务器</button>
-        <button v-else-if="state.adminTab === 'users'" type="button" class="primary-btn" @click="creating = !creating">
+        <button v-if="state.adminTab === 'users'" type="button" class="primary-btn" @click="creating = !creating">
           <AppIcon name="plus" :size="14" />新建账号
         </button>
         <button v-else-if="state.adminTab === 'models'" type="button" class="primary-btn" @click="startCreateModel">
@@ -1406,24 +1344,7 @@ function partialNote(row) {
         </button>
       </template>
 
-      <template v-else-if="state.adminTab === 'mcp' && state.features.mcp">
-        <p v-if="mcpMessage" class="note" :class="{warn: mcpError}" role="status">{{ mcpMessage }}</p>
-        <form v-if="mcpDraft" class="create" @submit.prevent="saveMcp">
-          <div class="create-row"><label>代码<input v-model.trim="mcpDraft.code" required pattern="(?!__proto__$|constructor$|prototype$)[a-z0-9_]{1,40}" title="1–40 个小写字母、数字或下划线，不可使用保留字" spellcheck="false" /></label><label class="wide">显示名称<input v-model.trim="mcpDraft.name" required /></label></div>
-          <div class="create-row"><label>可见性<select v-model="mcpDraft.visibility"><option value="private">私有</option><option value="public">公开</option></select></label><label class="wide">所有者 ID<input :value="mcpDraft.owner_id || (mcpDraft.original ? '无所有者' : '保存时分配')" readonly /></label></div>
-          <div class="create-row"><label class="wide">HTTPS 端点<input v-model="mcpDraft.url" type="url" required placeholder="https://example.com/mcp" /></label></div>
-          <div class="create-row"><label class="wide">描述<input v-model="mcpDraft.description" /></label><label>暴露方式<select v-model="mcpDraft.exposure"><option :value="undefined">默认（direct）</option><option v-for="mode in ['direct','deferred','codemode','codemode-deferred','hidden']" :key="mode">{{ mode }}</option></select></label><label class="narrow">超时（秒）<input v-model.number="mcpDraft.timeout" type="number" min="1" max="600" /></label></div>
-          <div class="create-row"><label class="wide">认证头（JSON）<textarea v-model="mcpDraft.headersText" rows="3" spellcheck="false" /><small>支持 Authorization 和 X-API-Key；*** 表示保留原值。</small></label></div>
-          <div class="create-foot"><label class="switch"><input v-model="mcpDraft.enabled" type="checkbox" />启用服务器</label><button type="button" class="ghost-btn" :disabled="mcpBusy" @click="mcpDraft = null">取消</button><button class="primary-btn" type="submit" :disabled="mcpBusy">保存</button></div>
-        </form>
-        <div v-if="mcpDoc && Object.keys(mcpDoc.mcpServers).length" class="mcp-list">
-          <table class="users"><thead><tr><th>名称 / 代码</th><th>可见性 / 所有者</th><th>状态</th><th class="acts-col">操作</th></tr></thead>
-            <tbody><tr v-for="(server,name) in mcpDoc.mcpServers" :key="server.id" :class="{off: server.enabled === false}"><td class="name">{{ server.name || name }}<small class="mono muted">{{ name }}</small></td><td>{{ server.visibility === 'private' ? '私有' : '公开' }}<small class="mono muted">{{ server.owner_id || '无所有者' }}</small></td><td><span :class="server.enabled === false ? 'tag off-tag' : 'muted'">{{ server.enabled === false ? '已停用' : '已启用' }}</span></td><td v-if="server.visibility === 'private' && server.owner_id !== state.account?.username" class="acts muted">仅所有者可编辑</td><td v-else class="acts"><button class="ghost-btn" type="button" :disabled="mcpBusy || !!mcpDraft" @click="editMcp(name)">编辑</button><button class="ghost-btn danger" type="button" :disabled="mcpBusy || !!mcpDraft" @click="removeMcp(name)">删除</button></td></tr></tbody>
-          </table>
-        </div>
-        <p v-else-if="mcpBusy" class="empty" role="status">正在加载…</p>
-        <p v-else-if="mcpDoc && !mcpDraft" class="empty">还没有 MCP 服务器。点击「添加服务器」配置第一个端点。</p>
-      </template>
+
       <!-- ══════════ Token 用量 ══════════ -->
       <template v-else>
         <div v-if="(state.adminUsageLoading || !state.booted) && !state.adminUsage" class="empty">
@@ -1891,12 +1812,6 @@ function partialNote(row) {
 }
 .scope .hint {
   flex: none;
-}
-.mcp-list { overflow-x: auto; }
-.mcp-list td small { display: block; overflow-wrap: anywhere; }
-@media (max-width: 640px) {
-  .mcp-list .users td, .mcp-list .users th { padding-inline: 6px; }
-  .mcp-list .acts button { display: block; margin: 2px auto; }
 }
 .create textarea { resize: vertical; }
 .create textarea,

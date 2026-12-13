@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { isDeepStrictEqual } from 'node:util'
-import { MASK, cleanServers } from './validate.js'
+import { MASK, cleanServerEntry, cleanServers } from './validate.js'
 
 export class McpVersionConflictError extends Error {
   constructor(currentVersion) {
@@ -50,7 +50,10 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
   const client = storage?.client
   if (!client) throw new Error('createMcpStore requires storage.client')
   const enabled = config.mcp?.enabled === true
-  const policy = { maxServers: config.mcp?.maxServers || 10, allowedUrls: config.mcp?.allowedUrls }
+  async function loadPolicy() {
+    const rows = await db(() => client.connectorAllowedUrl.findMany({ select: { url: true } }))
+    return { maxServers: config.mcp?.maxServers || 10, allowedUrls: rows.map(row => row.url) }
+  }
 
   async function available(username, selected) {
     identity(username)
@@ -61,6 +64,7 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
         { OR: [{ visibility: 'public' }, { visibility: 'private', ownerId: username }] },
         { OR: [{ enabled: true }, { enabled: null }] },
       ] }, orderBy: byCode }))
+    const policy = await loadPolicy()
     for (const row of rows) {
       const { code, id, visibility, name } = row
       try {
@@ -71,6 +75,9 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
   }
   return {
     enabled,
+    async listGrants() { return (await loadPolicy()).allowedUrls.sort() },
+    async addGrant(url) { await db(() => client.connectorAllowedUrl.createMany({ data: [{ url }], skipDuplicates: true })) },
+    async removeGrant(url) { await db(() => client.connectorAllowedUrl.deleteMany({ where: { url } })) },
     async get() {
       return db(() => client.$transaction(async tx => {
         const { version } = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
@@ -91,14 +98,16 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
       if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid version')
       if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers)) throw new Error('Invalid mcpServers')
       const metadata = new Map()
-      const incoming = cleanServers(Object.fromEntries(Object.entries(mcpServers).map(([code, { id, name, visibility, claimOwnership, ...entry }]) => {
+      const policy = await loadPolicy()
+      if (Object.keys(mcpServers).length > policy.maxServers) throw new Error(`最多 ${policy.maxServers} 台 MCP 服务器`)
+      const incoming = Object.fromEntries(Object.entries(mcpServers).map(([code, { id, name, visibility, claimOwnership, ...entry }]) => {
         if (!/^[a-z0-9_]{1,40}$/.test(code)) throw new Error('Code 只能是 1–40 位小写字母、数字或下划线')
         if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Invalid display name')
         if (visibility !== undefined && !['public', 'private'].includes(visibility)) throw new Error('Invalid visibility')
         if (claimOwnership !== undefined && claimOwnership !== true) throw new Error('Invalid ownership claim')
         metadata.set(code, { id, name: name.trim(), visibility, claimOwnership })
         return [code, entry]
-      })), policy)
+      }))
       return client.$transaction(async tx => {
         const changed = await tx.mcpCatalogRevision.updateMany({ where: { ...revision, version }, data: { version: { increment: 1 } } })
         if (!changed.count) throw new McpVersionConflictError((await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version)
@@ -114,6 +123,13 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
           } else if (!previous.has(id) || used.has(id)) throw new Error('Invalid or duplicate server id')
           used.add(id)
           const old = previous.get(id)
+          if (old && names.get(name) === id && !claimOwnership && displayName === old.name && visibility === old.visibility) {
+            const persisted = rows.find(row => row.id === id)
+            const visible = masked({ mcpServers: { [name]: configFromRow(persisted) } }).mcpServers[name]
+            if (isDeepStrictEqual(entry, visible)) return [name, old]
+          }
+          try { entry = cleanServerEntry(name, entry, policy) }
+          catch (error) { throw new Error(`连接器 ${name}：${error.message}`) }
           const headers = Object.entries(entry.headers ?? {}).flatMap(([key, value]) => value !== MASK ? [[key, value]] : old?.url === entry.url && Object.hasOwn(old.headers ?? {}, key) ? [[key, old.headers[key]]] : [])
           visibility ??= old?.visibility ?? 'private'
           let owner = old ? old.owner_id : username

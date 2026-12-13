@@ -7,7 +7,6 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { assertPublicHttpsUrl } from './mcp/validate.js'
 
 /**
  * 从文件里补齐环境变量。
@@ -474,7 +473,6 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
      */
     mcp: {
       enabled: bool(env.MCP_ENABLED, false),
-      allowedUrls: csvExact(env.MCP_ALLOWED_URLS).map(assertPublicHttpsUrl),
       maxServers: num(env.MCP_MAX_SERVERS, 10),
       /**
        * 首轮 prompt 等服务器连上的上限（毫秒）。0 = 不等，工具连上之后才出现。

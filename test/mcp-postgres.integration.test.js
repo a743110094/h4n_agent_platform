@@ -18,7 +18,7 @@ test('migrate legacy MCP catalog and exercise transactional store on postgres:16
     try { docker(['exec', name, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']); break } catch (err) { if (i >= 60) throw err; await delay(500) }
   }
   const migration = dir => readFileSync(new URL(`../prisma/migrations/${dir}/migration.sql`, import.meta.url), 'utf8')
-  const migrate = migration('20261212140000_store_mcp_servers') + '\n' + migration('20261212150000_mcp_visibility')
+  const migrate = migration('20261212140000_store_mcp_servers') + '\n' + migration('20261212150000_mcp_visibility') + '\n' + migration('20261213130000_connector_allowed_urls')
   const url = 'https://example.org/mcp'
   const docs = { id: randomUUID(), url, description: 'fixture', headers: { Authorization: 'fixture-token' }, timeout: 25, enabled: true, exposure: 'direct', toolExposure: { search: 'hidden' } }
   const other = { id: randomUUID(), url }
@@ -57,10 +57,12 @@ test('migrate legacy MCP catalog and exercise transactional store on postgres:16
   const port = docker(['port', name, '5432/tcp']).match(/^127\.0\.0\.1:(\d+)$/)[1]
   const { createPrismaClient } = await import('../src/persistence/prisma.js')
   const { createMcpStore, McpVersionConflictError } = await import('../src/mcp/store.js')
-  const config = { database: { url: `postgresql://postgres:${password}@127.0.0.1:${port}/catalog` }, mcp: { enabled: true, allowedUrls: [url] } }
+  const config = { database: { url: `postgresql://postgres:${password}@127.0.0.1:${port}/catalog` }, mcp: { enabled: true } }
   const client = createPrismaClient({ config, logger: {} })
   try {
     const store = createMcpStore({ config, storage: { client } })
+    assert.deepEqual(await store.loadForRun({ username: 'alice', ids: [docs.id] }), {})
+    await client.connectorAllowedUrl.create({ data: { url } })
     const username = 'alice'
     const masked = { ...docs, headers: { Authorization: '***' }, name: 'docs', visibility: 'public' }
     const shared = { ...other, name: 'other', visibility: 'public' }

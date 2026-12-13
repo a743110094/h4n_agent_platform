@@ -583,6 +583,12 @@ watch(
   },
 )
 
+export function openConnectors() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'connectors'
+}
+
 /**
  * 地址 → 状态。冷启动、登录之后、浏览器前进/后退都走这一条。
  *
@@ -592,6 +598,10 @@ watch(
 async function applyRoute(route) {
   applyingUrl = true
   try {
+    if (route.name === 'connectors') {
+      openConnectors()
+      return
+    }
     if (route.name === 'artifacts' && state.features.artifacts) {
       await openLibrary()
       // 直接摊开某一份。取不到（删了、换了账号）时 openArtifact 自己会在库里留一句话
@@ -673,6 +683,8 @@ export function initRoute() {
     state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
   } else if (route.name === 'artifacts') {
     state.view = 'artifacts'
+  } else if (route.name === 'connectors') {
+    openConnectors()
   } else if (route.name === 'market') {
     state.view = 'market'
   } else {

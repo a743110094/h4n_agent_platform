@@ -22,7 +22,7 @@ import { signToken } from '../../identity/password-auth.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
-import { handleAdminMcp } from './mcp.js'
+import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
 
 /**
  * @param {object} deps createServer 注入进来的那些
@@ -115,7 +115,8 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
     const diagnosticRun = /^\/v1\/admin\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], null, url.searchParams))
-    if (url.pathname === '/v1/admin/mcp') return handleAdminMcp({ req, res, username: subject.username, mcp, config, sendJson, readJsonBody })
+    if (url.pathname === '/v1/admin/connector-allowed-urls') return handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody })
+    if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({ req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username, mcp, config, sendJson, readJsonBody })
 
     /**
      * 账号清单，**分页**。

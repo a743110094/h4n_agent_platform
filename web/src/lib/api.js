@@ -288,9 +288,12 @@ const q = (params) => {
 export const api = {
   sessionObservability: (sessionKey, cursor) => request(`/v1/session-observability${q({ sessionKey, cursor: cursor ?? undefined })}`),
   runDiagnostics: (runId, admin, afterSeq) => request(`/v1/${admin ? 'admin/' : ''}runs/${encodeURIComponent(runId)}/diagnostics${q({ afterSeq: afterSeq ?? undefined, limit: 50 })}`),
+  getConnectorGrants: () => request('/v1/admin/connector-allowed-urls'),
+  addConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'POST', body: { url } }),
+  removeConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'DELETE', body: { url } }),
   getMcpCatalog: () => request('/v1/mcp/catalog'),
-  getMcp: () => request('/v1/admin/mcp'),
-  putMcp: (body) => request('/v1/admin/mcp', { method: 'PUT', body }),
+  getMcp: () => request('/v1/admin/connectors'),
+  putMcp: (body) => request('/v1/admin/connectors', { method: 'PUT', body }),
   health: () => request('/healthz'),
   login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
   /**

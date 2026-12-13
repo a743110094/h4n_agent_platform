@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 
 // Serial transactions with copy-on-write rollback. PG lock/constraint semantics
 // belong in the integration suite; here we exercise projections and store logic.
-export function createMcpTestStorage() {
+export function createMcpTestStorage(allowedUrls = []) {
   let state = { version: 0, rows: new Map() }, queue = Promise.resolve()
   const reads = [], writes = []
   const normalize = data => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v === Prisma.DbNull ? null : v]))
@@ -35,6 +35,11 @@ export function createMcpTestStorage() {
     }
   }
   return { reads, writes, client: {
+    connectorAllowedUrl: {
+      findMany: () => allowedUrls.map(url => ({ url })),
+      createMany({ data }) { for (const { url } of data) if (!allowedUrls.includes(url)) allowedUrls.push(url) },
+      deleteMany({ where }) { const i = allowedUrls.indexOf(where.url); if (i !== -1) allowedUrls.splice(i, 1) },
+    },
     get mcpServer() { return tables(state).mcpServer },
     $transaction(fn) {
       const result = queue.then(async () => {

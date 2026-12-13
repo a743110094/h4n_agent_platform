@@ -15,6 +15,7 @@ import { computed, onMounted, onBeforeUnmount } from 'vue'
 import AdminPage from '@/pages/AdminPage.vue'
 import ArtifactsPage from '@/pages/ArtifactsPage.vue'
 import ChatPage from '@/pages/ChatPage.vue'
+import ConnectorsPage from '@/pages/ConnectorsPage.vue'
 import MarketPage from '@/pages/MarketPage.vue'
 import SharePage from '@/pages/SharePage.vue'
 // 外壳上常驻的那几件：侧栏、抽屉、盖在最上面的登录框与灯箱
@@ -46,6 +47,12 @@ import { parsePath } from '@/lib/route.js'
  * 按同一条地址填好了（见 stores/app.js:initRoute），所以第一帧就是对的那一页。
  */
 const route = parsePath()
+const connectorPreview = import.meta.env.DEV && route.name === 'connectors' &&
+  new URLSearchParams(location.search).get('preview') === '1'
+if (connectorPreview) {
+  state.view = 'connectors'
+  state.needLogin = false
+}
 
 /**
  * 还答不上"要不要先登录"的那一小段（只有第一次访问会遇到，见 authUnknown）。
@@ -70,7 +77,7 @@ const booting = computed(() => authUnknown())
 const visitor = route.name === 'share' || (route.name === 'market' && !hasStoredIdentity())
 
 onMounted(() => {
-  if (!visitor) boot()
+  if (!visitor && !connectorPreview) boot()
 })
 
 /**
@@ -92,7 +99,7 @@ function onKeydown(event) {
   }
   if (state.view === 'market') { closeMarket(); return }
   if (state.view === 'admin') { closeAdmin(); return }
-  if (state.live) stop()
+  if (state.view !== 'connectors' && state.live) stop()
 }
 
 // 关标签页之前把草稿收好。刷新一下就丢半屏字是最没道理的一种丢失。
@@ -102,7 +109,7 @@ function onBeforeUnload() {
 
 onMounted(() => {
   // 访客页上这两个都没有意义：没有面板可关、没有草稿可存
-  if (visitor) return
+  if (visitor || connectorPreview) return
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
@@ -121,7 +128,7 @@ onBeforeUnmount(() => {
   <MarketPage v-else-if="visitor" standalone />
 
   <!-- 还不知道该画应用还是画登录框。空一帧，别猜（见上面的 booting） -->
-  <div v-else-if="booting" class="booting" />
+  <div v-else-if="!connectorPreview && booting" class="booting" />
 
   <LoginOverlay v-else-if="state.needLogin" />
 
@@ -141,13 +148,14 @@ onBeforeUnmount(() => {
   </div>
 
   <div v-else class="layout" :class="{ 'sidebar-collapsed': state.sidebarCollapsed }">
-    <AppSidebar />
+    <AppSidebar :inert="connectorPreview" />
     <!--
       作品库**替换**主区域而不是盖在上面：它是与对话并列的一个去处，
       不是对话的一个弹层。会话列表留着，方便从库里跳回某条对话。
     -->
     <ArtifactsPage v-if="state.view === 'artifacts'" />
     <MarketPage v-else-if="state.view === 'market'" />
+    <ConnectorsPage v-else-if="state.view === 'connectors'" :key="`${state.account?.username}:${state.account?.role}`" :standalone-preview="connectorPreview" />
     <ChatPage v-else />
 
     <SkillsPanel v-if="state.panel === 'skills'" />

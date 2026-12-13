@@ -4,11 +4,11 @@ import { createMcpStore, McpVersionConflictError } from '../src/mcp/store.js'
 import { createMcpTestStorage } from './helpers/mcp-storage.js'
 
 const url = 'https://example.org/mcp', name = '文档工具'
-const config = { mcp: { enabled: true, allowedUrls: [url, url + '2'] } }
+const config = { mcp: { enabled: true } }
 const alice = { username: 'alice' }, bob = { username: 'bob' }
 const editable = ({ owner_id, ...rest }) => rest
 const setup = () => {
-  const storage = createMcpTestStorage()
+  const storage = createMcpTestStorage([url, url + '2'])
   return { storage, store: createMcpStore({ config, storage }) }
 }
 
@@ -37,6 +37,35 @@ test('catalog CAS, private access, safe projections and endpoint-bound masks', a
   assert.equal((await store.loadForRun({ ...alice, ids })).renamed.headers.Authorization, 'secret')
   await store.put({ ...alice, version: 3, mcpServers: { renamed: { ...entries.docs, url: url + '2', visibility: 'public' } } })
   assert.deepEqual(await store.loadForRun({ ...bob, ids }), { renamed: { url: url + '2' } })
+})
+
+test('SQL grants are re-read for each selection and write', async () => {
+  const grants = [url]
+  const store = createMcpStore({ config, storage: createMcpTestStorage(grants), logger: {} })
+  const request = { ...alice, version: 0, mcpServers: { docs: { name, url } } }
+  const { mcpServers: { docs } } = await store.put(request)
+  const selection = { ...alice, ids: [docs.id] }
+  assert.equal((await store.loadForRun(selection)).docs.url, url)
+  grants.pop()
+  assert.deepEqual(await store.loadForRun(selection), {})
+  assert.deepEqual(await store.listAvailable(alice), [])
+  await assert.rejects(store.put({ ...request, version: 1, mcpServers: { docs: { ...editable(docs), description: 'changed' } } }), /白名单/)
+  assert.equal((await store.get()).version, 1)
+})
+
+test('an unchanged legacy localhost server does not block an unrelated authorized edit', async () => {
+  const { storage, store } = setup()
+  const { mcpServers: { weather, credit } } = await store.put({ ...alice, version: 0, mcpServers: {
+    weather: { name: 'Weather', url }, credit: { name: 'Credit', url, headers: { Authorization: 'secret' } },
+  } })
+  await storage.client.mcpServer.update({ where: { id: credit.id }, data: { url: 'https://localhost/mcp' } })
+  const unchanged = editable((await store.get()).mcpServers.credit)
+  const update = { weather: { ...editable(weather), description: 'updated' }, credit: unchanged }
+  storage.writes.length = 0
+  await store.put({ ...alice, version: 1, mcpServers: update })
+  assert.deepEqual(storage.writes, [weather.id])
+  assert.deepEqual(await store.loadForRun({ ...alice, ids: [credit.id] }), {})
+  await assert.rejects(store.put({ ...alice, version: 2, mcpServers: { ...update, credit: { ...unchanged, name: 'Changed' } } }), /credit.*localhost/)
 })
 
 test('identity, ownership claims and code validation fail closed', async () => {
