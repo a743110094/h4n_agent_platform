@@ -8,7 +8,7 @@ import {
   canManageAgentMarket, useAdminAgentMarket,
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
-  refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
+  refreshAudit, refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
 } from '@/stores/app.js'
@@ -574,6 +574,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
         <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
+        <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
       </nav>
 
       <!--
@@ -646,7 +647,7 @@ function partialNote(row) {
           :disabled="state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
           @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
-              : state.adminTab === 'groups' ? refreshGroups() : refreshUsers()"
+              : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
         </button>
@@ -692,6 +693,22 @@ function partialNote(row) {
           </table>
           <p v-else-if="!market.busy && !market.error" class="note">暂无市场智能体</p>
         </template>
+      </template>
+      <template v-else-if="state.adminTab === 'audit'">
+        <div class="audit-filters">
+          <input v-model="state.adminAuditFilters.actor" aria-label="操作者" placeholder="操作者" @change="refreshAudit" />
+          <input v-model="state.adminAuditFilters.action" aria-label="动作" placeholder="动作类型" @change="refreshAudit" />
+          <input v-model="state.adminAuditFilters.from" aria-label="开始时间" type="datetime-local" @change="refreshAudit" />
+          <input v-model="state.adminAuditFilters.to" aria-label="结束时间" type="datetime-local" @change="refreshAudit" />
+        </div>
+        <p v-if="state.adminAuditLoading" role="status">加载中…</p>
+        <table v-else-if="state.adminAuditEvents.length" class="users">
+          <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th></tr></thead>
+          <tbody><tr v-for="event in state.adminAuditEvents" :key="event.id">
+            <td>{{ formatDateTime(event.createdAt) }}</td><td>{{ event.actor }}</td><td>{{ event.action }}</td><td>{{ event.target || '—' }}</td><td>{{ event.result }}</td>
+          </tr></tbody>
+        </table>
+        <p v-else class="note">暂无审计事件</p>
       </template>
       <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->

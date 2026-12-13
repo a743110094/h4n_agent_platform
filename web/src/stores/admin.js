@@ -379,9 +379,23 @@ export function setUserGroup(username, groupId) {
 }
 
 /** 切页。每一页第一次进来才取数，来回切不重复请求 */
+export async function refreshAudit() {
+  state.adminAuditLoading = true
+  try {
+    const data = await api.adminListAudit(state.adminAuditFilters)
+    state.adminAuditEvents = data.events || []
+  } catch (error) {
+    state.adminNote = `审计记录加载失败：${error.message}`
+    state.adminNoteWarn = true
+  } finally {
+    state.adminAuditLoading = false
+  }
+}
+
 export async function setAdminTab(tab) {
   state.adminTab = tab
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
+  if (tab === 'audit') await refreshAudit()
   /**
    * 模型页和分组页**互相需要对方的清单**：模型要按分组勾可用范围，
    * 分组要显示"这个组能用几个模型"。所以进任一页都把两份都备齐，

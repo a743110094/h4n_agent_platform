@@ -29,6 +29,7 @@ import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
 import { createSettingsStore, applyAuthSettings } from './settings/store.js'
+import { createAuditStore } from './audit/store.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
@@ -50,6 +51,7 @@ async function main() {
    * 而运维在部署日志里什么都看不到。
    */
   const storage = await createStorage({ config, logger })
+  const audit = createAuditStore({ client: storage.client })
 
   /**
    * 系统配置：登录方式开关与 OIDC 参数存在这里（不是环境变量）。
@@ -194,7 +196,7 @@ async function main() {
 
   const runService = createRunService({
     config, logger, store, sandbox, broker, metrics, workspace, skillManager,
-    memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp,
+    memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp, audit,
   })
   // 调度器要用 runService，所以只能排在它后面建
   const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
@@ -204,7 +206,7 @@ async function main() {
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer, settings,
+    mailer, settings, audit,
   })
 
   await app.listen(config.port)

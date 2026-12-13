@@ -160,7 +160,7 @@ export function hasToolHooks(hooks) {
  * `JSON.stringify(event.params).slice(0, 200)` 直接进日志的写法，那是用户数据
  * （邮件内容、文档正文、搜索词都从这儿过）。移植时把它删掉，只留工具名和耗时。
  */
-export function applyToolHooks(tools, hooks, { logger } = {}) {
+export function applyToolHooks(tools, hooks, { logger, audit = null, auditContext = {} } = {}) {
   if (!hasToolHooks(hooks)) return tools
   const before = hooks.before_tool_call || []
   const after = hooks.after_tool_call || []
@@ -174,6 +174,7 @@ export function applyToolHooks(tools, hooks, { logger } = {}) {
       async execute(toolCallId, params, signal, onUpdate, toolCtx) {
         let effective = params
 
+        const recordTool = (result, metadata = {}) => audit?.append({ ...auditContext, action: 'agent.tool_call', target: tool.name, result, metadata }).catch((error) => logger?.error?.('工具审计写入失败', { tool: tool.name, err: error?.message }))
         for (const { plugin, handler } of before) {
           let outcome
           try {
@@ -187,6 +188,7 @@ export function applyToolHooks(tools, hooks, { logger } = {}) {
           if (!outcome) continue
           if (outcome.block) {
             logger?.info?.('工具调用被插件拦截', { plugin, tool: tool.name })
+            await recordTool('denied', { plugin })
             throw new Error(outcome.blockReason || `工具 ${tool.name} 被 ${plugin} 拦截，未执行`)
           }
           // 只认对象。返回 `{params: null}` 时保持原样，而不是把 null 传给工具
@@ -208,9 +210,11 @@ export function applyToolHooks(tools, hooks, { logger } = {}) {
 
         try {
           const result = await original.call(tool, toolCallId, effective, signal, onUpdate, toolCtx)
+          await recordTool('success', { durationMs: Date.now() - startedAt })
           notifyAfter(null)
           return result
         } catch (error) {
+          await recordTool('failure', { durationMs: Date.now() - startedAt })
           // 工具自己失败时 after 钩子也要收到 —— 桌面端就是靠它统计失败率的
           notifyAfter(error?.message || String(error))
           throw error

@@ -199,6 +199,8 @@ export async function runTurn({
   extraTools = [],
   /** 插件注册的 before/after_tool_call 钩子。对**全部**工具生效，见 src/tools/plugin-api.js */
   toolHooks = null,
+  audit = null,
+  auditContext = {},
   onFrame = () => {},
   onStart = () => {},
   // 默认值与 config.js 的 llm.retry 保持一致，这样测试里不传也是同一套行为
@@ -292,6 +294,7 @@ export async function runTurn({
     // ---- 3. 工具：内置本地执行工具全关，只给沙盒版 + 移植过来的 AP 工具（隔离契约 #2）----
     const runContext = {
       runId, username, skillLibsDir,
+      ...auditContext,
       credentialEnv: sandboxCredentialEnv || {},
     }
 
@@ -336,7 +339,7 @@ export async function runTurn({
       stageFiles,
       logger,
     })
-    const tools = buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger })
+    const tools = buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger, audit })
 
     /**
      * 技能清单进系统提示。
