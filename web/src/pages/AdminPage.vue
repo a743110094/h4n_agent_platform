@@ -74,6 +74,31 @@ const lookup = ref('')
 const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
 
+const AUDIT_ACTION_LABELS = {
+  'auth.login': '登录',
+  'auth.password_change': '修改密码',
+  'admin.user.create': '创建用户',
+  'admin.model.create': '创建模型',
+  'admin.model.update': '修改模型',
+  'admin.model.delete': '删除模型',
+  'admin.group.create': '创建分组',
+  'admin.group.update': '修改分组',
+  'admin.group.delete': '删除分组',
+  'artifact.share': '分享作品',
+  'artifact.share_update': '修改作品分享设置',
+  'artifact.unshare': '撤销作品分享',
+  'artifact.delete': '删除作品',
+  'cron.create': '创建定时任务',
+  'cron.update': '修改定时任务',
+  'cron.delete': '删除定时任务',
+  'cron.run': '手动运行定时任务',
+  'agent.tool_call': '调用工具',
+}
+
+function auditActionLabel(action) {
+  return AUDIT_ACTION_LABELS[action] || action || '—'
+}
+
 /**
  * 表里显示的那些行。
  *
@@ -732,9 +757,9 @@ function partialNote(row) {
         </div>
         <p v-if="state.adminAuditLoading" role="status">加载中…</p>
         <table v-else-if="state.adminAuditEvents.length" class="users">
-          <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th></tr></thead>
+          <thead><tr><th>时间</th><th>操作者</th><th>动作说明</th><th>目标</th><th>结果</th><th>IP 地址</th></tr></thead>
           <tbody><tr v-for="event in state.adminAuditEvents" :key="event.id">
-            <td>{{ formatDateTime(event.createdAt) }}</td><td>{{ event.actor }}</td><td>{{ event.action }}</td><td>{{ event.target || '—' }}</td><td>{{ event.result }}</td>
+            <td>{{ formatDateTime(event.createdAt) }}</td><td>{{ event.actor || '—' }}</td><td :title="event.action">{{ auditActionLabel(event.action) }}</td><td>{{ event.target || '—' }}</td><td>{{ event.result }}</td><td>{{ event.ipAddress || '—' }}</td>
           </tr></tbody>
         </table>
         <p v-else class="note">暂无审计事件</p>
