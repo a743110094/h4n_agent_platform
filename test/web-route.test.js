@@ -35,6 +35,23 @@ test('智能体应用有独立地址', () => {
   assert.equal(pathFor({ view: 'agents' }), '/agents')
 })
 
+test('记忆管理有独立地址', () => {
+  assert.deepEqual(parsePath('/memory'), { name: 'memory' })
+  assert.equal(pathFor({ view: 'memory' }), '/memory')
+})
+
+test('技能目录有独立地址', () => {
+  assert.deepEqual(parsePath('/skills'), { name: 'skills' })
+  assert.deepEqual(parsePath('/skills/'), { name: 'skills' })
+  assert.equal(pathFor({ view: 'skills' }), '/skills')
+})
+
+test('定时任务有独立地址', () => {
+  assert.deepEqual(parsePath('/cron'), { name: 'cron' })
+  assert.deepEqual(parsePath('/cron/'), { name: 'cron' })
+  assert.equal(pathFor({ view: 'cron' }), '/cron')
+})
+
 describe('地址 → 路由', () => {
   test('/s/<token> 认出来，并把 token 取干净', () => {
     assert.deepEqual(parsePath('/s/s_112233445566778899aabbcc'), {
@@ -137,6 +154,9 @@ describe('状态 → 地址', () => {
       [{ ...base, view: 'artifacts' }, 'artifacts'],
       [{ ...base, view: 'artifacts', artifactDetail: { meta: { id: 'a_1' } } }, 'artifacts'],
       [{ ...base, view: 'market' }, 'market'],
+      [{ ...base, view: 'memory' }, 'memory'],
+      [{ ...base, view: 'cron' }, 'cron'],
+      [{ ...base, view: 'skills' }, 'skills'],
       [{ ...base, view: 'admin', adminTab: 'groups' }, 'admin'],
     ]
     for (const [state, name] of cases) {

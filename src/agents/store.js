@@ -86,6 +86,15 @@ function newAgentId() {
 
 const versionKey = (agentId, version) => `${agentId}@${version}`
 
+function cardFields(content) {
+  const fields = {}
+  if (content.domain !== undefined) fields.domain = content.domain
+  if (content.tags !== undefined) fields.tags = content.tags
+  if (content.starterPrompts !== undefined) fields.taskExample = content.starterPrompts[0] ?? ''
+  if (content.mcpServerIds !== undefined) fields.connectorCount = content.mcpServerIds.length
+  return fields
+}
+
 function toPublic(head) {
   if (!head) return null
   return {
@@ -105,6 +114,8 @@ function toContent(agentId, snapshot) {
     id: agentId,
     name: snapshot.name || '',
     description: snapshot.description || '',
+    domain: snapshot.domain ?? '',
+    tags: snapshot.tags ?? [],
     systemPrompt: snapshot.systemPrompt || '',
     starterPrompts: snapshot.starterPrompts ?? [],
     welcomeWords: snapshot.welcomeWords ?? '',
@@ -124,6 +135,16 @@ function cleanContent(patch) {
     const clean = cleanName(patch.name)
     if (!clean) throw new Error('agent 名不能为空')
     out.name = clean
+  }
+  if (patch.domain !== undefined) {
+    if (typeof patch.domain !== 'string' || [...patch.domain.trim()].length > 24) throw new Error('领域必须是最多 24 字的文本')
+    out.domain = patch.domain.trim()
+  }
+  if (patch.tags !== undefined) {
+    if (!Array.isArray(patch.tags) || patch.tags.length > 5 || !patch.tags.every(tag => typeof tag === 'string' && tag.trim() && [...tag.trim()].length <= 12)) {
+      throw new Error('标签最多 5 个，每个必须是最多 12 字的非空文本')
+    }
+    out.tags = patch.tags.map(tag => tag.trim())
   }
   if (patch.description !== undefined) out.description = cleanText(patch.description, DESCRIPTION_MAX)
   if (patch.systemPrompt !== undefined) out.systemPrompt = cleanText(patch.systemPrompt, SYSTEM_PROMPT_MAX)
@@ -193,14 +214,15 @@ export function createAgentStore({ config, storage, logger = console }) {
   return {
     enabled,
 
-    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', knowledgeBaseIds = [] }) {
-      const content = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
+    async create({ username, name, domain = '', tags = [], description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', knowledgeBaseIds = [] }) {
+      const content = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
       if (!content.name) throw new Error('agent 名不能为空')
       const now = Date.now()
       const head = {
         id: newAgentId(),
         name: content.name,
         description: content.description || '',
+        ...cardFields(content),
         currentVersion: 1,
         archived: false,
         createdAt: now,
@@ -216,10 +238,19 @@ export function createAgentStore({ config, storage, logger = console }) {
     /** 头记录列表，不含内容 */
     async list({ username, includeArchived = false } = {}) {
       const all = await map(username).all()
-      return all
+      const visible = all
         .filter((head) => includeArchived || !head.archived)
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .map(toPublic)
+      return Promise.all(visible.map(async head => {
+        const summary = toPublic(head)
+        const { domain, tags, taskExample, connectorCount } = head
+        if ([domain, tags, taskExample, connectorCount].every(value => value !== undefined)) {
+          return { ...summary, domain, tags, taskExample, connectorCount }
+        }
+        // Older heads lack card fields; project only the owner's current snapshot.
+        const snapshot = await readSnapshot(username, head.id, summary.currentVersion)
+        return { ...summary, domain: '', tags: [], taskExample: '', connectorCount: 0, ...cardFields(snapshot ?? {}) }
+      }))
     },
 
     /** 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null */
@@ -229,14 +260,14 @@ export function createAgentStore({ config, storage, logger = console }) {
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
      * 而"不传就当覆盖"正是要消灭的行为。
      */
-    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds, archived }) {
+    async update({ username, agentId, expectedVersion, name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds, archived }) {
       const id = assertSegment(agentId, 'agentId')
       const want = Number(expectedVersion)
       if (!Number.isInteger(want) || want <= 0) {
         throw new Error('更新 agent 必须带上 version（客户端读到的版本号）')
       }
 
-      const patch = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
+      const patch = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
       /** 只改归档时不开新版本：归档不是内容变更，否则 currentVersion 会变成"点过几次归档" */
       const contentChange = Object.keys(patch).length > 0
 
@@ -246,6 +277,7 @@ export function createAgentStore({ config, storage, logger = console }) {
        * 头记录在这里就地递增 —— 它同时是 CAS 的结果和"最新版本号"的唯一来源。
        * `conflictAt` 通过闭包带出来，因为 `update()` 的回调是同步的。
        */
+      let priorHead
       let conflictAt = 0
       const head = await map(username).update(id, (current) => {
         const currentVersion = current.currentVersion || 1
@@ -253,9 +285,11 @@ export function createAgentStore({ config, storage, logger = console }) {
           conflictAt = currentVersion
           return current
         }
+        priorHead = current
         const next = { ...current, updatedAt: Date.now() }
         if (archived !== undefined) next.archived = Boolean(archived)
         if (contentChange) {
+          Object.assign(next, cardFields(patch))
           next.currentVersion = want + 1
           if (patch.name !== undefined) next.name = patch.name
           if (patch.description !== undefined) next.description = patch.description
@@ -277,7 +311,7 @@ export function createAgentStore({ config, storage, logger = console }) {
       if (snapshot.description === undefined) snapshot.description = head.description || ''
       // systemPrompt/skills/tools 没改时是**继承上一版**，不是清空
       const previous = await readSnapshot(username, id, want)
-      for (const key of ['systemPrompt', 'skills', 'tools', 'mcpServerIds', 'starterPrompts', 'welcomeWords', 'knowledgeBaseIds']) {
+      for (const key of ['domain', 'tags', 'systemPrompt', 'skills', 'tools', 'mcpServerIds', 'starterPrompts', 'welcomeWords', 'knowledgeBaseIds']) {
         if (snapshot[key] === undefined && previous) snapshot[key] = previous[key]
       }
       if (snapshot.systemPrompt === undefined) snapshot.systemPrompt = ''
@@ -288,7 +322,7 @@ export function createAgentStore({ config, storage, logger = console }) {
         await map(username, VERSIONS).put(versionKey(id, want + 1), snapshot)
       } catch (error) {
         await map(username).update(id, (current) => (
-          current.currentVersion === want + 1 ? { ...current, currentVersion: want } : current
+          current.currentVersion === want + 1 ? { ...priorHead, archived: current.archived } : current
         )).catch(() => {})
         throw error
       }

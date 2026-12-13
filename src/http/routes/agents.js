@@ -39,6 +39,8 @@ export function createAgentRoutes({ agents, config, mcp }) {
         const agent = await agents.create({
           username: subject.username,
           name: body.name,
+          domain: body.domain,
+          tags: body.tags,
           description: body.description,
           systemPrompt: body.systemPrompt,
           skills: body.skills,
@@ -80,6 +82,8 @@ export function createAgentRoutes({ agents, config, mcp }) {
           agentId,
           expectedVersion: body.version,
           name: body.name,
+          domain: body.domain,
+          tags: body.tags,
           description: body.description,
           systemPrompt: body.systemPrompt,
           skills: body.skills,

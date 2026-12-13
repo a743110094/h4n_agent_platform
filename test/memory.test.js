@@ -95,6 +95,24 @@ describe('读写与作用域', () => {
     assert.equal(await memory.recall({ username: 'zhangsan', projectId: 'p2' }), '', '另一个项目应是空的')
   })
 
+  test('会话记忆是第三份，不跟个人/项目串', async () => {
+    await memory.capture({ username: 'zhangsan' }, ['我是张三'], AT)
+    await memory.capture({ username: 'zhangsan', projectId: 'p1' }, ['本项目下周上线'], AT)
+    await memory.capture({ username: 'zhangsan', sessionKey: 's_1' }, ['本次先试方案 B'], AT)
+
+    assert.match(await memory.recall({ username: 'zhangsan', sessionKey: 's_1' }), /方案 B/)
+    assert.doesNotMatch(await memory.recall({ username: 'zhangsan' }), /方案 B/)
+    assert.doesNotMatch(await memory.recall({ username: 'zhangsan', projectId: 'p1' }), /方案 B/)
+    assert.equal(await memory.recall({ username: 'zhangsan', sessionKey: 's_2' }), '', '另一条会话应是空的')
+  })
+
+  test('projectId 与 sessionKey 同时给会被拒绝', async () => {
+    await assert.rejects(
+      () => memory.read({ username: 'zhangsan', projectId: 'p1', sessionKey: 's_1' }),
+      /二选一/,
+    )
+  })
+
   test('别的用户读不到', async () => {
     await memory.capture({ username: 'zhangsan' }, ['张三的秘密'], AT)
     assert.equal(await memory.recall({ username: 'lisi' }), '')
@@ -293,6 +311,43 @@ describe('抓取', () => {
   })
 })
 
+describe('提升作用域', () => {
+  test('会话记忆加入个人：去重、源保留', async () => {
+    await memory.capture({ username: 'zhangsan', sessionKey: 's_1' }, ['本次先试方案 B', '接口用 v2'], AT)
+    await memory.capture({ username: 'zhangsan' }, ['接口用 v2'], AT)
+
+    const { added } = await memory.promote({
+      from: { username: 'zhangsan', sessionKey: 's_1' },
+      to: { username: 'zhangsan' },
+      items: ['本次先试方案 B', '接口用 v2'],
+    })
+    assert.equal(added, 1, '已存在的那条不重复写')
+    const personal = await memory.read({ username: 'zhangsan' })
+    assert.equal(personal.count, 2)
+    assert.match(await memory.recall({ username: 'zhangsan', sessionKey: 's_1' }), /方案 B/, '默认是复制，源不变')
+  })
+
+  test('move=true 时才从源里删掉', async () => {
+    await memory.capture({ username: 'zhangsan', projectId: 'p1' }, ['项目约定：周五发版'], AT)
+    const { added, moved } = await memory.promote({
+      from: { username: 'zhangsan', projectId: 'p1' },
+      to: { username: 'zhangsan' },
+      items: ['项目约定：周五发版'],
+      move: true,
+    })
+    assert.equal(added, 1)
+    assert.equal(moved, 1)
+    assert.doesNotMatch(await memory.recall({ username: 'zhangsan', projectId: 'p1' }), /周五发版/)
+    assert.match(await memory.recall({ username: 'zhangsan' }), /周五发版/)
+  })
+
+  test('会话删了，它的记忆跟着没', async () => {
+    await memory.capture({ username: 'zhangsan', sessionKey: 's_1' }, ['临时结论'], AT)
+    await memory.dropSession({ username: 'zhangsan', sessionKey: 's_1' })
+    assert.equal(await memory.recall({ username: 'zhangsan', sessionKey: 's_1' }), '')
+  })
+})
+
 describe('进系统提示的那一段', () => {
   test('没有记忆时不生成任何段落', () => {
     assert.equal(memoryPrompt({}), '')
@@ -311,5 +366,12 @@ describe('进系统提示的那一段', () => {
     const text = memoryPrompt({ personal: '- 甲', project: '- 乙', projectName: '结算中台' })
     assert.match(text, /### 个人/)
     assert.match(text, /### 当前项目：结算中台/)
+  })
+
+  test('会话记忆单独成节，并说明会话删了就没了', () => {
+    const text = memoryPrompt({ session: '- 本次先试方案 B' })
+    assert.match(text, /### 本次会话/)
+    assert.match(text, /会话删了就没了/)
+    assert.match(text, /方案 B/)
   })
 })

@@ -46,8 +46,6 @@ export function toggleTheme() {
 
 export function togglePanel(name) {
   state.panel = state.panel === name ? '' : name
-  if (state.panel === 'memory') loadMemory()
-  if (state.panel === 'cron') refreshCrons()
   if (state.panel === 'artifact') refreshArtifacts()
 }
 export function closePanel() {
@@ -135,84 +133,24 @@ export async function deleteProject() {
   }
 }
 
-/* ═══════════════ 长期记忆 ═══════════════ */
+/* ═══════════════ 记忆管理 ═══════════════ */
 
 /**
- * @param {boolean} [force] 用户点「重新加载」时为 true —— 那是明确要求丢掉本地改动
+ * 个人 / 项目 / 会话三层记忆搬到了 ./memory.js。
+ * 与项目、会话互相 import 的理由同其它领域模块（见 memory.js 开头）。
  */
-export async function loadMemory(force = false) {
-  if (!state.features.memory) return
-  const projectId = state.memoryScope === 'project' ? state.projectId : ''
-  /**
-   * 用户正在编辑就别覆盖他的输入框。
-   *
-   * 这个函数有两个调用方：用户主动打开/刷新面板，以及**每轮对话结束后刷新条数**。
-   * 后者不设防的话，"打开记忆面板改了几行 → 顺手发了条消息 → 改动被静默还原"
-   * 就会发生，而且看起来像是保存失败。条数照常更新，只是不动正文。
-   */
-  const editing = state.panel === 'memory' && state.memoryDraft !== state.memory.content
-  try {
-    const data = await api.getMemory(projectId)
-    const count = data.count || 0
-    // 侧栏那个数字始终显示**个人**记忆条数：项目记忆随项目切换，放同一个位置会跳
-    if (!projectId) state.memory.count = count
-
-    if (!force && editing) {
-      /**
-       * ⚠️ 这条分支里**不更新 revision**。
-       *
-       * 更新了的话，用户接着点保存就会拿着新 revision 过去 —— 服务端认为没冲突，
-       * 于是把别处刚写的那条静默盖掉。而乐观锁的全部意义就是不让这件事发生。
-       * 保持旧 revision，保存时会正常撞出 409，用户再决定要不要放弃自己的改动。
-       */
-      state.memoryNote = `记忆已在别处更新（现共 ${count} 条）。你的改动还在，保存时会提示冲突；点「重新加载」放弃改动取用新的。`
-      state.memoryNoteWarn = true
-      return
-    }
-
-    state.memory = { content: data.content || '', revision: data.revision || '', count }
-    state.memoryDraft = state.memory.content
-    state.memoryNote = state.memoryScope === 'project'
-      ? `当前项目的记忆，共 ${count} 条。只有这个项目下的对话会带上它。`
-      : `个人记忆，共 ${count} 条。每一轮对话都会带上，助手也可以自己增删。`
-    state.memoryNoteWarn = false
-  } catch (error) {
-    state.memoryNote = `记忆加载失败：${error.message}`
-    state.memoryNoteWarn = true
-  }
-}
-
-export async function saveMemory() {
-  const projectId = state.memoryScope === 'project' ? state.projectId : ''
-  try {
-    const data = await api.saveMemory(projectId, state.memoryDraft, state.memory.revision)
-    state.memory = { content: data.content || '', revision: data.revision || '', count: data.count || 0 }
-    state.memoryDraft = state.memory.content
-    state.memoryNote = `已保存，共 ${state.memory.count} 条`
-    state.memoryNoteWarn = false
-  } catch (error) {
-    /**
-     * 409 是"你读到之后有人改过了"（多半是助手自己在对话里记了一条）。
-     * 直接覆盖会把那条抹掉，所以只能提示重新加载 —— 这正是 revision 存在的意义。
-     */
-    state.memoryNote = error.status === 409
-      ? '记忆在你编辑期间被改过了（助手可能刚记了一条）。请点「重新加载」后再改。'
-      : `保存失败：${error.message}`
-    state.memoryNoteWarn = true
-  }
-}
-
-export function setMemoryScope(scope) {
-  state.memoryScope = scope
-  // 换作用域必须强制加载：这时候文本框里是**另一份**记忆的内容，
-  // 保护它反而会让人看着个人记忆以为是项目记忆
-  loadMemory(true)
-}
+export {
+  MEMORY_SCOPES, SCOPE_LABEL, memoryTarget, scopeAvailable, memoryDoc, memoryCount, memoryFacts,
+  loadMemory, loadAllMemory, setMemoryScope, addMemoryFact, updateMemoryFact, removeMemoryFact,
+  promoteMemoryFacts,
+} from './memory.js'
+import { loadMemory } from './memory.js'
 
 /* ═══════════════ 定时任务 ═══════════════ */
 
 export async function refreshCrons() {
   if (!state.features.cron) return
+  state.cronsLoading = true
   try {
     const data = await api.listCrons()
     state.crons = data.crons || []
@@ -235,6 +173,8 @@ export async function refreshCrons() {
   } catch (error) {
     state.cronNote = `定时任务加载失败：${error.message}`
     state.cronNoteWarn = true
+  } finally {
+    state.cronsLoading = false
   }
 }
 
@@ -325,7 +265,7 @@ export async function loadSkills() {
       state.skillsNote = `当前 SANDBOX_MODE=${data.sandboxMode}，没有执行端，技能不会宣告给模型`
       state.skillsNoteWarn = true
     } else if (data.canCreate) {
-      state.skillsNote = '模型会按描述自行判断是否使用；点一条可填进输入框。想要新技能，直接说「帮我做一个……技能」。'
+      state.skillsNote = '模型会按描述自行判断是否使用；点开一条可以带回对话。想要新技能，直接说「帮我做一个……技能」。'
       state.skillsNoteWarn = false
     } else {
       // 没有用户工作空间时，模型在沙盒里做出来的技能会随 slot 一起销毁
@@ -595,6 +535,29 @@ export function openConnectors() {
   state.view = 'connectors'
 }
 
+export function openMemory() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'memory'
+}
+
+/**
+ * 定时任务。**和记忆、连接器一样是一页**，不再是抽屉。
+ * 进页时顺手刷新清单 —— 那是这一页的全部内容，空着等刷新比让用户自己去点好。
+ */
+export function openCron() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'cron'
+  refreshCrons()
+}
+
+export function openSkills() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'skills'
+}
+
 /**
  * 地址 → 状态。冷启动、登录之后、浏览器前进/后退都走这一条。
  *
@@ -610,6 +573,18 @@ async function applyRoute(route) {
     }
     if (route.name === 'connectors') {
       openConnectors()
+      return
+    }
+    if (route.name === 'memory' && state.features.memory) {
+      openMemory()
+      return
+    }
+    if (route.name === 'cron' && state.features.cron) {
+      openCron()
+      return
+    }
+    if (route.name === 'skills') {
+      openSkills()
       return
     }
     if (route.name === 'artifacts' && state.features.artifacts) {
@@ -697,6 +672,12 @@ export function initRoute() {
     openAgents()
   } else if (route.name === 'connectors') {
     openConnectors()
+  } else if (route.name === 'memory') {
+    openMemory()
+  } else if (route.name === 'cron') {
+    openCron()
+  } else if (route.name === 'skills') {
+    openSkills()
   } else if (route.name === 'market') {
     state.view = 'market'
   } else {

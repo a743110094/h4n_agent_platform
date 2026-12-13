@@ -26,8 +26,13 @@ const lists = [
   { key: 'starterPrompts', label: '起始提示词（按显示顺序，最多 5 条）' },
   { key: 'knowledgeBaseIds', label: '知识库 ID（不授予访问权限）' },
 ]
-const welcomeLength = computed(() => [...(form.value?.welcomeWords || '')].length)
-const valid = computed(() => welcomeLength.value <= 200 && lists.every(({ key }) => form.value[key].every(item => item.trim())))
+const codePoints = text => [...text].length
+const welcomeLength = computed(() => codePoints(form.value?.welcomeWords || ''))
+const domain = computed(() => form.value?.domain.trim() ?? '')
+const tags = computed(() => form.value?.tags.map(tag => tag.trim()) ?? [])
+const valid = computed(() => form.value && welcomeLength.value <= 200 && codePoints(domain.value) <= 24
+  && tags.value.length <= 5 && tags.value.every(tag => tag && codePoints(tag) <= 12)
+  && lists.every(({ key }) => form.value[key].every(item => item.trim())))
 let readId = 0
 onBeforeUnmount(() => { readId++ })
 
@@ -78,6 +83,8 @@ async function reload(version) {
   loaded.value = record
   viewVersion.value = record.version || version || 0
   form.value = {
+    domain: record.domain ?? '',
+    tags: [...(record.tags ?? [])],
     welcomeWords: record.welcomeWords ?? '',
     starterPrompts: [...(record.starterPrompts ?? [])],
     knowledgeBaseIds: [...(record.knowledgeBaseIds ?? [])],
@@ -115,6 +122,8 @@ async function onSave() {
   note.value = ''
   try {
     const result = await saveAgent(head.id, {
+      domain: domain.value,
+      tags: tags.value,
       welcomeWords: form.value.welcomeWords,
       starterPrompts: [...form.value.starterPrompts],
       knowledgeBaseIds: [...form.value.knowledgeBaseIds],
@@ -206,6 +215,19 @@ async function onDelete() {
           <button v-if="!isHistorical" type="button" class="ghost-btn" @click="form[list.key].splice(i, 1)">移除</button>
         </div>
         <button v-if="!isHistorical" type="button" class="ghost-btn" :disabled="list.key === 'starterPrompts' && form.starterPrompts.length >= 5" @click="form[list.key].push('')">添加</button>
+      </div>
+
+      <label class="field">
+        <span>业务领域（{{ codePoints(domain) }} / 24 字）</span>
+        <input v-model="form.domain" type="text" placeholder="可选" :disabled="isHistorical" />
+      </label>
+      <div class="field">
+        <span>专长标签（最多 5 个，每个 1–12 字）</span>
+        <div v-for="(_, i) in form.tags" :key="i" class="starter-row">
+          <input v-model="form.tags[i]" type="text" :aria-label="`专长标签 ${i + 1}`" :disabled="isHistorical" />
+          <button v-if="!isHistorical" type="button" class="ghost-btn" :aria-label="`移除标签 ${i + 1}`" @click="form.tags.splice(i, 1)">移除</button>
+        </div>
+        <button v-if="!isHistorical" type="button" class="ghost-btn" :disabled="form.tags.length >= 5" @click="form.tags.push('')">添加标签</button>
       </div>
 
       <McpBindings v-model="form.mcpServerIds" :disabled="isHistorical" />

@@ -16,7 +16,10 @@ import AdminPage from '@/pages/AdminPage.vue'
 import ArtifactsPage from '@/pages/ArtifactsPage.vue'
 import ChatPage from '@/pages/ChatPage.vue'
 import ConnectorsPage from '@/pages/ConnectorsPage.vue'
+import CronPage from '@/pages/CronPage.vue'
 import MarketPage from '@/pages/MarketPage.vue'
+import MemoryPage from '@/pages/MemoryPage.vue'
+import SkillsPage from '@/pages/SkillsPage.vue'
 import SharePage from '@/pages/SharePage.vue'
 // 外壳上常驻的那几件：侧栏、抽屉、盖在最上面的登录框与灯箱
 import AppSidebar from '@/modules/sessions/components/AppSidebar.vue'
@@ -24,10 +27,7 @@ import ProjectPanel from '@/modules/sessions/components/ProjectPanel.vue'
 import LoginOverlay from '@/modules/account/components/LoginOverlay.vue'
 import AccountPanel from '@/modules/account/components/AccountPanel.vue'
 import ArtifactPanel from '@/modules/artifacts/components/ArtifactPanel.vue'
-import CronPanel from '@/modules/panels/components/CronPanel.vue'
 import DebugPanel from '@/modules/panels/components/DebugPanel.vue'
-import MemoryPanel from '@/modules/panels/components/MemoryPanel.vue'
-import SkillsPanel from '@/modules/panels/components/SkillsPanel.vue'
 import AgentsPage from '@/pages/AgentsPage.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
@@ -156,13 +156,13 @@ onBeforeUnmount(() => {
     <ArtifactsPage v-if="state.view === 'artifacts'" />
     <MarketPage v-else-if="state.view === 'market'" />
     <ConnectorsPage v-else-if="state.view === 'connectors'" :key="`${state.account?.username}:${state.account?.role}`" :standalone-preview="connectorPreview" />
+    <MemoryPage v-else-if="state.view === 'memory'" />
+    <CronPage v-else-if="state.view === 'cron'" />
+    <SkillsPage v-else-if="state.view === 'skills'" />
     <AgentsPage v-else-if="state.view === 'agents'" />
     <ChatPage v-else />
 
-    <SkillsPanel v-if="state.panel === 'skills'" />
-    <MemoryPanel v-else-if="state.panel === 'memory'" />
-    <CronPanel v-else-if="state.panel === 'cron'" />
-    <ProjectPanel v-else-if="state.panel === 'project'" />
+    <ProjectPanel v-if="state.panel === 'project'" />
     <AccountPanel v-else-if="state.panel === 'account'" />
     <ArtifactPanel v-else-if="state.panel === 'artifact'" />
     <DebugPanel v-else-if="state.panel === 'debug'" />

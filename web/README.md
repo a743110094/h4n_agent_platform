@@ -32,6 +32,9 @@ src/
     MarketPage.vue            /market（也是访客直接打开的那页）
     AdminPage.vue             /admin/<tab>
     SharePage.vue             /s/<token>
+    ConnectorsPage.vue        /connectors
+    MemoryPage.vue            /memory
+    SkillsPage.vue            /skills（技能目录，按来源分类）
 
   modules/                    ⇦ 一个领域 = 它的组件 + 它自己的纯逻辑
     chat/
@@ -46,7 +49,7 @@ src/
       highlight.js            代码高亮
     sessions/components/      侧栏 · 会话行 · 项目抽屉
     account/components/       登录框 · 我的账号
-    panels/components/        技能 · 记忆 · 定时任务 · 调试
+    panels/components/        调试
 
   components/                 ⇦ 跨领域的通用件（新增之前先问一句"真的谁都会用吗"）
     AppIcon · AppDialog · SidePanel · ImageLightbox
@@ -89,11 +92,16 @@ src/
 | `/artifacts`、`/artifacts/<id>` | 作品库；带 id 的直接摊开那一份 |
 | `/market` | 作品市场。**访客也能直接打开**（那时候是不带侧栏的独立页） |
 | `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` |
+| `/connectors` | 生态连接器 |
+| `/memory` | 记忆管理 |
+| `/skills` | 技能目录（企业内部 / 外部市场来源） |
+| `/cron` | 定时任务（清单与维护） |
 | `/s/<token>` | 分享页（公开） |
 
 没有引 vue-router：需要的只有"状态变了改地址"和"地址变了改状态"两条，
 都在 `lib/route.js`（翻译）和 `stores/app.js` 的「地址栏」一节（同步）里。
-抽屉（技能、记忆、定时任务、账号…）**故意不进地址** —— 它们是顺手翻一眼，不是一个去处。
+抽屉（账号…）**故意不进地址** —— 它们是顺手翻一眼，不是一个去处。
+技能、定时任务曾经也是抽屉，现在都搬成了独立的一页（要浏览、维护，不是翻一眼）。
 
 ⚠️ **加一条新地址要改两边**：`lib/route.js` 认它，`src/http/server.js` 的 `APP_PATHS`
 也要放行它回 `index.html`。只改前端的表现是"应用里点得进去，按 F5 就 404"，

@@ -158,6 +158,42 @@ describe('版本与乐观锁', () => {
     for (const key of Object.keys(fields)) assert.deepEqual(legacy[key], empty[key])
   })
 
+  test('card profile limits, version inheritance and list privacy', async () => {
+    const domain = '🌱'.repeat(24)
+    const tags = ['🌱'.repeat(12), '二', '三', '四', '五']
+    const created = await api.post('/v1/agents', {
+      name: '助手', domain, tags, starterPrompts: ['first', 'private second'],
+      mcpServerIds: ['docs'], systemPrompt: 'private role', knowledgeBaseIds: ['private kb'],
+    })
+    assert.equal(created.status, 201)
+    const url = `/v1/agents/${created.body.agent.id}`
+    for (const invalid of [{ domain: domain + '字' }, { domain: null }, { tags: '一' }, { tags: [...tags, '六'] }, { tags: [tags[0] + '字'] }, { tags: [' '] }, { tags: [1] }]) {
+      assert.equal((await api.post('/v1/agents', { name: '无效', ...invalid })).status, 400)
+      assert.equal((await api.patch(url, { version: 1, ...invalid })).status, 400)
+    }
+    const update = await api.patch(url, { version: 1, description: 'edited' })
+    assert.equal(update.body.agent.domain, domain)
+    assert.deepEqual(update.body.agent.tags, tags)
+    const [card] = (await api.get('/v1/agents')).body.agents
+    assert.deepEqual(card, {
+      id: created.body.agent.id, name: '助手', description: 'edited', archived: false,
+      createdAt: created.body.agent.createdAt, updatedAt: update.body.agent.updatedAt, currentVersion: 2,
+      domain, tags, taskExample: 'first', connectorCount: 1,
+    })
+    assert.deepEqual((await api.get('/v1/agents', 'u2')).body.agents, [])
+    assert.equal((await api.patch(url, { version: 1, tags: [] })).status, 409)
+    const cleared = { domain: '', tags: [], starterPrompts: [], mcpServerIds: [] }
+    assert.equal((await api.patch(url, { version: 2, ...cleared })).status, 200)
+    const [latest] = (await api.get('/v1/agents')).body.agents
+    assert.equal(latest.domain, '')
+    assert.deepEqual(latest.tags, [])
+    assert.equal(latest.taskExample, '')
+    assert.equal(latest.connectorCount, 0)
+    const old = (await api.get(`${url}?version=1`)).body.agent
+    assert.equal(old.domain, domain)
+    assert.deepEqual(old.tags, tags)
+  })
+
   test('MCP bindings validate catalog membership and remain versioned', async () => {
     const forged = { name: 'x', username: 'u1', mcpServerIds: ['docs'] }
     assert.equal((await api.post('/v1/agents', forged, 'u2')).status, 400)

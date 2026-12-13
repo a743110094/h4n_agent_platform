@@ -6,7 +6,7 @@ import {
   createProject, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
   startNewSession, state, switchProject,
-  toggleTheme, togglePanel, openLibrary, openMarket, openAgents, openConnectors, openAdmin, isAdmin,
+  toggleTheme, togglePanel, openLibrary, openMarket, openAgents, openConnectors, openMemory, openCron, openSkills, openAdmin, isAdmin,
 } from '@/stores/app.js'
 import { askConfirm, askText } from '@/lib/dialog.js'
 
@@ -207,15 +207,35 @@ function onDevUsernameChange(event) {
     </nav>
 
     <div class="sidebar-foot">
-      <button type="button" class="navrow" @click="togglePanel('skills')">
+      <button
+        type="button"
+        class="navrow"
+        :class="{ on: state.view === 'skills' }"
+        :aria-current="state.view === 'skills' ? 'page' : undefined"
+        @click="openSkills"
+      >
         <AppIcon name="puzzle" :size="16" /><span>技能</span>
         <span class="pill">{{ state.skills.length || '–' }}</span>
       </button>
-      <button v-if="state.features.memory" type="button" class="navrow" @click="togglePanel('memory')">
-        <AppIcon name="brain" :size="16" /><span>长期记忆</span>
+      <button
+        v-if="state.features.memory"
+        type="button"
+        class="navrow"
+        :class="{ on: state.view === 'memory' }"
+        :aria-current="state.view === 'memory' ? 'page' : undefined"
+        @click="openMemory"
+      >
+        <AppIcon name="brain" :size="16" /><span>记忆管理</span>
         <span class="pill">{{ state.memory.count || 0 }}</span>
       </button>
-      <button v-if="state.features.cron" type="button" class="navrow" @click="togglePanel('cron')">
+      <button
+        v-if="state.features.cron"
+        type="button"
+        class="navrow"
+        :class="{ on: state.view === 'cron' }"
+        :aria-current="state.view === 'cron' ? 'page' : undefined"
+        @click="openCron"
+      >
         <AppIcon name="clock" :size="16" /><span>定时任务</span>
         <span class="pill">{{ state.crons.filter((c) => c.enabled).length || 0 }}</span>
       </button>

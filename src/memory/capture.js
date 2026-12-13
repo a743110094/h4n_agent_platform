@@ -262,6 +262,7 @@ const CURATOR_LINES = [
   '- 用户明确要求记住/忘掉某事：**立刻调用**，不要只是口头答应"好的我记住了"（那是假的）',
   '- 对话里出现明显长期成立的事实（职责、长期项目、稳定偏好）：顺手 remember 一条',
   '- 只对本轮有意义的东西不要记；已经在上面列出来的不要重复记',
+  '- 只对**这条对话**有用、但值得提醒自己记住的事（临时约定、当前阶段结论），用 `scope="session"` 记进会话记忆，别塞进个人/项目记忆',
   '- 发现某条记错了或已过时：先 forget 掉旧的，再记新的，不要留两条互相打架的',
 ]
 
@@ -273,10 +274,10 @@ const CURATOR_LINES = [
  *   2. **可能过时** —— 记忆是历史快照，用户当场说的永远优先，否则它会拿三个月前
  *      的一条偏好去反驳用户此刻的要求。
  */
-export function memoryPrompt({ personal = '', project = '', projectName = '', curator = false } = {}) {
+export function memoryPrompt({ personal = '', project = '', session = '', projectName = '', curator = false } = {}) {
   // curator 模式下即使一条记忆都还没有也要出这一段 —— 新用户的第一轮恰恰是
   // 最该记点什么的时候，而那时 personal/project 都是空的
-  if (!personal && !project && !curator) return ''
+  if (!personal && !project && !session && !curator) return ''
   const parts = [
     '## 关于这位用户（长期记忆）',
     '',
@@ -285,7 +286,8 @@ export function memoryPrompt({ personal = '', project = '', projectName = '', cu
   ]
   if (personal) parts.push('', '### 个人', '', personal)
   if (project) parts.push('', `### 当前项目${projectName ? `：${projectName}` : ''}`, '', project)
-  if (!personal && !project) parts.push('', '（还没有记录任何事实。）')
+  if (session) parts.push('', '### 本次会话（仅本次对话，会话删了就没了）', '', session)
+  if (!personal && !project && !session) parts.push('', '（还没有记录任何事实。）')
   if (curator) parts.push('', ...CURATOR_LINES)
   return parts.join('\n')
 }

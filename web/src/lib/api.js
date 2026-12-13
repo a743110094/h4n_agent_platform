@@ -415,9 +415,17 @@ export const api = {
   updateAgent: (id, body) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
   deleteAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getMemory: (projectId = '') => request(`/v1/memory${q({ projectId })}`),
-  saveMemory: (projectId, content, revision) =>
-    request(`/v1/memory${q({ projectId })}`, { method: 'PUT', body: { content, revision } }),
+  /**
+   * 记忆。
+   *
+   * 三层作用域用参数区分：projectId（项目）/ sessionKey（会话）/ 都不传（个人）。
+   * 三者只能传一个，服务端会拒绝两个都传。
+   */
+  getMemory: ({ projectId = '', sessionKey = '' } = {}) => request(`/v1/memory${q({ projectId, sessionKey })}`),
+  saveMemory: ({ projectId = '', sessionKey = '' } = {}, content, revision) =>
+    request(`/v1/memory${q({ projectId, sessionKey })}`, { method: 'PUT', body: { content, revision } }),
+  /** 把若干条事实从一个作用域提升到另一个。服务端负责去重合并 */
+  promoteMemory: (body) => request('/v1/memory/promote', { method: 'POST', body }),
 
   /**
    * 作品。

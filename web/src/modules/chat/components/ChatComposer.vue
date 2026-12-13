@@ -5,7 +5,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import ElementChip from './ElementChip.vue'
 import FileChips from './FileChips.vue'
 import { LARGE_PASTE_CHARS, MAX_FILES, readAll, textToAttachment } from '../attachments.js'
-import { compactCurrentSession, currentProject, saveDraft, send, state, stop } from '@/stores/app.js'
+import { compactCurrentSession, currentProject, openSkills, saveDraft, send, state, stop } from '@/stores/app.js'
 
 const emit = defineEmits(['preview', 'open-file'])
 
@@ -66,7 +66,7 @@ const SLASH_COMMANDS = [
   { key: '/忘记', hint: '让助手忘掉一条记忆', text: '忘掉你记住的这条：' },
   { key: '/定时', hint: '建一个定时任务', text: '以后每天 9:00 帮我：' },
   { key: '/任务', hint: '看看我有哪些定时任务', text: '看看我现在有哪些定时任务，下次什么时候跑？' },
-  { key: '/技能', hint: '打开技能面板', panel: 'skills' },
+  { key: '/技能', hint: '打开技能目录', action: openSkills },
   /**
    * 唯一一条**立即执行**的命令（其余的要么插一句话、要么开个面板）。
    *

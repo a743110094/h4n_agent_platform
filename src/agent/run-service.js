@@ -162,9 +162,12 @@ export function createRunService({
       if (memory?.enabled) {
         const personal = await memory.recall({ username })
         const projectMemory = projectId ? await memory.recall({ username, projectId }) : ''
+        // 会话记忆只属于这一条对话；没有 sessionKey 的调用（定时任务等）就没有这一份
+        const sessionMemory = sessionKey ? await memory.recall({ username, sessionKey }) : ''
         const block = memoryPrompt({
           personal,
           project: projectMemory,
+          session: sessionMemory,
           projectName: project?.name || '',
           /**
            * 没开自动抓取（默认）时，把"这份记忆归你管"讲给模型听。

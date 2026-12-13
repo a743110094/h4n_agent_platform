@@ -499,7 +499,7 @@ describe('静态资源', () => {
    * 只有装到真服务端上才露出来。
    */
   test('界面自己的地址刷新之后还在（回同一份 index.html）', async () => {
-    for (const path of ['/c/s_abc', '/artifacts', '/artifacts/a_1', '/admin', '/admin/usage']) {
+    for (const path of ['/c/s_abc', '/artifacts', '/artifacts/a_1', '/admin', '/admin/usage', '/skills']) {
       const response = await fetch(`${server.base}${path}`)
       assert.equal(response.status, 200, `${path} 刷新之后该回界面`)
       assert.match(response.headers.get('content-type'), /text\/html/, path)

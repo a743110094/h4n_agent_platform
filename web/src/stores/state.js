@@ -120,14 +120,19 @@ export const state = reactive({
   agentId: '',
 
   // ── 记忆 ──
+  /** 记忆管理页当前标签：personal | project | session */
   memoryScope: 'personal',
+  /** 个人记忆（侧栏徽标与旧调用点用这一份） */
   memory: { content: '', revision: '', count: 0 },
-  memoryDraft: '',
+  /** 三类记忆各自的正文。null = 还没加载过 */
+  memoryDocs: { personal: null, project: null, session: null },
+  memoryLoading: false,
   memoryNote: '',
   memoryNoteWarn: false,
 
   // ── 定时任务 ──
   crons: [],
+  cronsLoading: false,
   cronNote: '',
   cronNoteWarn: false,
 
@@ -311,7 +316,7 @@ export const state = reactive({
 
   // ── 界面开关 ──
   sidebarCollapsed: false,
-  panel: '', // '' | 'skills' | 'memory' | 'cron' | 'project' | 'debug' | 'artifact'
+  panel: '', // '' | 'project' | 'debug' | 'artifact' | 'account'
   debugText: '',
   debugNote: '',
   lightbox: '',

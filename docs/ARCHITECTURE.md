@@ -37,7 +37,7 @@
          src/credentials/         Credential Broker（现为透传，将来代持）
          src/sessions/            会话存储（MySQL，按 username 强隔离；列表 keyset 翻页）
          src/persistence/         结构化存储（MySQL：通用 KV + 文档 + 作品正文 + 用量台账）
-         src/memory/              长期记忆 MEMORY.md（个人 / 项目两个作用域）
+         src/memory/              记忆管理 MEMORY.md（个人 / 项目 / 会话三个作用域）
          src/projects/            项目：会话分组 + 项目级指令与记忆
          src/artifacts/           作品：助手产出的成品，带版本，独立于对话正文
          src/cron/                定时任务：排期解析 · 存储 · 调度（多副本安全）

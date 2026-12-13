@@ -25,6 +25,8 @@ const button = (text, root=document) => [...root.querySelectorAll('button')].fin
 const click = async (text, root=document) => { const b=button(text,root); check(b && !b.disabled,'missing or disabled: '+text); b.click(); await tick() }
 const cardFor = name => [...document.querySelectorAll('.agents-page article')].find(card=>card.querySelector('h2')?.textContent===name)
 const editor = () => q('.agent-editor')
+const domainField = () => [...editor().querySelectorAll('label')].find(label=>label.textContent.includes('业务领域')).querySelector('input')
+const tagFields = () => [...editor().querySelectorAll('input[aria-label^="专长标签"]')]
 const save = () => button('保存为新版本', editor())
 const input = (el, value) => { el.value = value; el.dispatchEvent(new Event('input')) }
 try {
@@ -33,10 +35,10 @@ try {
   const a={id:'a',name:'A',currentVersion:1}
   const list=()=>[head,a,...(created ? [created] : [])]
   state.features.agents=true; state.agents=list(); state.agentId='a'; state.view='agents'
-  api.getAgent = async (id,v) => id==='a' ? new Promise(r=>late.push(()=>r({agent:{id,name:'Wrong',welcomeWords:'Wrong'}}))) : {agent:id==='new' ? created : v===1 ? {id,name:'Legacy',currentVersion:head.currentVersion,version:1} : head}
+  api.getAgent = async (id,v) => id==='a' ? new Promise(r=>late.push(()=>r({agent:{id,name:'Wrong',welcomeWords:'Wrong'}}))) : {agent:id==='new' ? created : v===1 ? {id,name:'Legacy',domain:'Archive',tags:['Original'],currentVersion:head.currentVersion,version:1} : head}
   api.updateAgent = async (id,patch) => {
     check(id==='b','save target'); writes.push(patch)
-    if (conflict) { head={...head,welcomeWords:'Remote',version:4,currentVersion:4}; throw Object.assign(Error('conflict'),{status:409,details:{currentVersion:4}}) }
+    if (conflict) { head={...head,welcomeWords:'Remote',domain:'Remote domain',tags:['Remote tag'],version:4,currentVersion:4}; throw Object.assign(Error('conflict'),{status:409,details:{currentVersion:4}}) }
     head={...head,...patch,currentVersion:3,version:3}
   }
   api.listAgents = async () => ({agents:list()})
@@ -51,6 +53,17 @@ try {
   createApp({render:()=>h('div',[h(Chat),h(Agents)])}).mount('#app'); await tick()
   check(cardFor('通用智能体') && button('智能体市场').getAttribute('aria-pressed')==='true' && !button('编辑'),'default market')
   await click('我的智能体'); await click('编辑',cardFor('B'))
+  check(domainField().value==='' && tagFields().length===0,'legacy profile defaults')
+  const domain='😀'.repeat(24), tag='🧰'.repeat(12)
+  input(domainField(),domain+'x'); await nextTick(); check(save().disabled,'25 domain code points')
+  input(domainField(),domain); await nextTick(); check(!save().disabled,'24 domain code points')
+  await click('添加标签',editor()); input(tagFields()[0],'  '); await nextTick(); check(save().disabled,'blank tag')
+  input(tagFields()[0],tag+'x'); await nextTick(); check(save().disabled,'13 tag code points')
+  input(tagFields()[0],tag); await nextTick(); check(!save().disabled,'12 tag code points')
+  for (let i=1;i<5;i++) { await click('添加标签',editor()); input(tagFields()[i],'Tag '+i); await nextTick() }
+  check(button('添加标签',editor()).disabled && !save().disabled,'five tag limit')
+  tagFields()[4].parentNode.querySelector('button').click(); await nextTick()
+  check(tagFields().length===4 && !button('添加标签',editor()).disabled,'remove tag')
   const add=button('添加',editor())
   for (let i=0;i<3;i++) { add.click(); await nextTick() }
   check(add.disabled && rows().length===6 && !rows()[4].value,'five prompt limit plus one KB ID')
@@ -59,14 +72,19 @@ try {
   const welcome = q('.agent-editor label.field textarea'); input(welcome,'😀'.repeat(201)); await nextTick(); check(save().disabled,'201 code points')
   input(welcome,'😀'.repeat(200)); input(rows()[0],'First'); input(rows()[2],'kb-2'); await nextTick(); check(!save().disabled,'200 code points')
   save().click(); await tick(); const written=writes[0]; check(written.version===2 && written.starterPrompts.join()==='First,One' && written.knowledgeBaseIds[0]==='kb-2','versioned patch')
+  check(written.domain===domain && written.tags.join() === [tag,'Tag 1','Tag 2','Tag 3'].join(),'versioned profile patch')
+  check(cardFor('B').textContent.includes(domain) && cardFor('B').textContent.includes(tag),'saved card profile')
   check(!editor(),'save returns to list'); await click('编辑',cardFor('B'))
+  check(domainField().value===domain && tagFields()[0].value===tag,'saved editor profile')
   check(q('.agent-editor label.field textarea').value==='😀'.repeat(200) && rows().map(el=>el.value).join()==='First,One,kb-2' && q('.hero-card').textContent==='First','saved head')
   const select=q('.version select'); select.value='1'; select.dispatchEvent(new Event('change')); await tick()
   check(!rows().length && !save() && q('.agent-editor label.field textarea').disabled && q('.hero-card').textContent==='First','legacy preview isolated')
+  check(domainField().value==='Archive' && domainField().disabled && tagFields()[0].value==='Original' && tagFields()[0].disabled && !button('添加标签',editor()) && !tagFields()[0].parentNode.querySelector('button'),'historical profile read-only')
   state.pendingNew=false; await tick(); check(q('.hero h2').textContent!=='Hello' && q('.hero-card').textContent!=='First','existing session')
   await click('回到当前版本'); conflict=true
   input(q('.agent-editor label.field textarea'),'Local'); await nextTick(); await click('保存为新版本')
   check(writes.length===2 && writes[1].version===3 && q('.agent-editor label.field textarea').value==='Remote' && editor().textContent.includes('已被别处改'),'conflict reload without retry')
+  check(domainField().value==='Remote domain' && tagFields()[0].value==='Remote tag','reload remote profile on conflict')
   input(q('.agent-editor label.field textarea'),'Discard'); await click('取消'); check(!editor() && writes.length===2,'cancel without save')
   await click('新建智能体应用'); const modal=q('dialog[open]'); input(modal.querySelector('input'),'Created'); await nextTick(); await click('创建',modal)
   check(created?.name==='Created' && state.agentId==='b' && !q('dialog[open]'),'create without switching chat')

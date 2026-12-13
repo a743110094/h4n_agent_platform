@@ -93,6 +93,31 @@ describe('版本历史', () => {
     assert.equal(now.content.name, 'x')
   })
 
+  test('legacy heads project real snapshot data before and after a profile edit', async () => {
+    const agents = makeStore()
+    const username = 'u1'
+    const id = 'a_legacy'
+    await testStorage.mapFor('agents', username).put(id, { id, name: '旧', currentVersion: 2 })
+    await testStorage.mapFor('agent_versions', username).put(`${id}@2`, {
+      version: 2, name: '旧', starterPrompts: ['真实任务', '下一项'], mcpServerIds: ['a', 'b'], systemPrompt: 'private',
+    })
+    const [before] = await agents.list({ username })
+    assert.equal(before.domain, '')
+    assert.deepEqual(before.tags, [])
+    assert.equal(before.taskExample, '真实任务')
+    assert.equal(before.connectorCount, 2)
+    assert.ok(!('systemPrompt' in before))
+    await agents.update({ username, agentId: id, expectedVersion: 2, domain: '业务', tags: ['规划'] })
+    const [after] = await agents.list({ username })
+    assert.equal(after.domain, '业务')
+    assert.deepEqual(after.tags, ['规划'])
+    assert.equal(after.taskExample, before.taskExample)
+    assert.equal(after.connectorCount, before.connectorCount)
+    const historical = await agents.get({ username, agentId: id, version: 2 })
+    assert.equal(historical.content.domain, '')
+    assert.deepEqual(historical.content.tags, [])
+  })
+
   test('只改归档不开新版本', async () => {
     const agents = makeStore()
     const made = await agents.create({ username: 'u1', name: 'x' })

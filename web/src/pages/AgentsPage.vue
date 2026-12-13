@@ -9,7 +9,11 @@ const mine = ref(false)
 const editing = ref('')
 const createDialog = ref(null)
 // 空 ID 对应运行时已有的通用智能体，不是个人列表里的记录。
-const presets = [{ id: '', name: '通用智能体', description: '使用平台默认配置开启对话。' }]
+const presets = [{
+  id: '', name: '通用智能体', domain: '日常办公', tags: ['内容整理', '写作', '任务拆解'],
+  description: '把零散信息整理成清晰的文稿、待办或行动建议。',
+  taskExample: '把这段会议纪要整理成行动清单，列出负责人和待确认事项。',
+}]
 </script>
 
 <template>
@@ -31,10 +35,22 @@ const presets = [{ id: '', name: '通用智能体', description: '使用平台�
         </div>
         <p v-if="mine && !state.agents.length">还没有自己的智能体。</p>
         <div class="cards">
-          <article v-for="agent in mine ? state.agents : presets" :key="agent.id">
-            <h2>{{ agent.name }}</h2><p>{{ agent.description || '暂无描述' }}</p>
-            <button class="ghost-btn" :disabled="Boolean(state.live)" @click="switchAgent(agent.id)">开始对话</button>
-            <button v-if="mine" class="ghost-btn" @click="editing = agent.id">编辑</button>
+          <article v-for="agent in mine ? state.agents : presets" :key="agent.id" :class="{ personal: mine }">
+            <div class="card-title">
+              <span class="mark" aria-hidden="true"><span v-if="mine">{{ Array.from(agent.name)[0] }}</span><AppIcon v-else name="sparkle" :size="23" filled /></span>
+              <div><h2>{{ agent.name }}</h2><small>{{ mine ? '个人智能体' : '平台预置' }}<template v-if="agent.domain"> · {{ agent.domain }}</template></small></div>
+            </div>
+            <p v-if="agent.description" class="summary">{{ agent.description }}</p>
+            <ul v-if="agent.tags?.length" class="tags" aria-label="专长标签"><li v-for="(tag, i) in agent.tags" :key="i">{{ tag }}</li></ul>
+            <div v-if="agent.taskExample" class="example"><small>可以这样问</small><p>{{ agent.taskExample }}</p></div>
+            <footer>
+              <div class="meta">
+                <span v-if="agent.connectorCount"><AppIcon name="plug" :size="13" />{{ agent.connectorCount }} 个连接器</span>
+                <span v-if="agent.currentVersion" :aria-label="`版本 ${agent.currentVersion}`">v{{ agent.currentVersion }}</span>
+              </div>
+              <button v-if="mine" class="ghost-btn" @click="editing = agent.id">编辑</button>
+              <button class="chat-action" :disabled="Boolean(state.live)" @click="switchAgent(agent.id)">开始对话<AppIcon name="chevron-right" :size="14" /></button>
+            </footer>
           </article>
         </div>
         <CreateAgentDialog ref="createDialog" />
@@ -49,12 +65,32 @@ header, .toolbar, .switch, .switch button { display: flex; align-items: center; 
 header { flex: 0 0 var(--head-h); padding: 0 18px; border-bottom: 1px solid var(--border); font-weight: 650; }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; }
 .content { max-width: 1240px; margin: auto; padding: 30px clamp(16px, 4vw, 48px); }
-.overview, article { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; overflow-wrap: anywhere; }
-.overview { background: linear-gradient(105deg, var(--muted), color-mix(in srgb, var(--brand-accent) 8%, var(--background))); }
-h1, h2 { margin: 0; } h2 { font-size: 17px; } p { color: var(--muted-foreground); }
+.overview { padding: 4px 0 0; }
+h1, h2 { margin: 0; } h1 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.04em; }
+.overview p { margin: 5px 0 0; color: var(--muted-foreground); }
 .toolbar { justify-content: space-between; flex-wrap: wrap; margin: 24px 0 16px; }
 .switch { gap: 3px; padding: 3px; border-radius: var(--radius-md); background: var(--secondary); }
 .switch button { padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted-foreground); }
 .switch button[aria-pressed=true] { color: var(--foreground); background: var(--background); border-color: var(--border); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
+article { --tone: #6272ad; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px; overflow-wrap: anywhere; border-radius: 16px; border: 1px solid var(--border); background: var(--background); box-shadow: 0 3px 12px -7px rgb(24 31 50 / 20%); }
+article.personal { --tone: #487b77; }
+.card-title, footer, .meta, .meta span, .chat-action { display: flex; align-items: center; gap: 8px; }
+.card-title { gap: 12px; } .card-title > div { min-width: 0; }
+h2 { font-size: 18px; line-height: 1.35; font-weight: 650; }
+.mark { position: relative; isolation: isolate; overflow: hidden; display: grid; place-items: center; flex: 0 0 46px; height: 46px; border-radius: 14px; background: var(--tone); color: white; font-size: 19px; font-weight: 600; }
+.mark::before, .mark::after { content: ''; position: absolute; z-index: -1; border: 1px solid rgb(255 255 255 / 38%); border-radius: 50%; width: 55px; height: 55px; top: -36px; right: -20px; }
+.mark::after { inset: auto auto -40px -18px; width: 66px; height: 66px; background: rgb(255 255 255 / 10%); }
+small, .meta { color: var(--muted-foreground); font-size: 12px; } .card-title small { display: block; margin-top: 3px; }
+.summary { margin: 0; color: var(--foreground); font-size: 14px; line-height: 1.6; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: -5px 0 0; padding: 0; list-style: none; }
+.tags li { font-size: 12px; color: var(--muted-foreground); } .tags li::before { content: '#'; margin-right: 3px; opacity: .7; }
+.example { padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--tone) 8%, var(--background)); }
+.example small { display: block; font-weight: 600; }
+.example p { margin: 4px 0 0; color: var(--foreground); font-size: 13px; line-height: 1.65; }
+footer { padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.meta { flex-wrap: wrap; margin-inline-end: auto; } .meta span { gap: 4px; }
+.chat-action { border: 0; border-radius: 8px; padding: 7px 10px; background: var(--secondary); color: var(--foreground); font-size: 13px; font-weight: 600; }
+.chat-action:hover:not(:disabled) { background: color-mix(in srgb, var(--tone) 18%, var(--background)); }
+@media (max-width: 520px) { .content { padding: 16px 12px; } article { padding: 16px; } }
 </style>

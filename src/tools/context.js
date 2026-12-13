@@ -140,6 +140,10 @@ export function createToolContext({
         /** 个人那一份始终可读：项目会话里问"我是谁"也该答得上来 */
         readPersonal: () => memory.read({ username }),
         rememberPersonal: (facts) => memory.capture({ username }, facts),
+        /** 会话记忆：只属于本条对话，用户可在「记忆管理」里一键提升到项目/个人 */
+        hasSession: Boolean(sessionKey),
+        readSession: () => memory.read({ username, sessionKey }),
+        rememberSession: (facts) => memory.capture({ username, sessionKey }, facts),
       }
     : { available: false }
 

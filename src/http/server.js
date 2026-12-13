@@ -54,7 +54,7 @@ const DEFAULT_WEB_DIR = path.resolve(__dirname, '../../web/dist')
  * 白名单是多一行维护换一次说得清的失败 —— 前端加一条新地址时这里要跟着加，
  * 忘了的话表现很明确：应用里点得进去，刷新就 404。
  */
-const APP_PATHS = [/^\/agents\/?$/, /^\/connectors$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
+const APP_PATHS = [/^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
 
 function isAppPath(pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
@@ -1100,9 +1100,13 @@ export function createServer({
         await shares?.revokeForSession?.({ username: subject.username, sessionKey }).catch((error) => {
           reqLogger.warn('会话作品分享清理失败', { sessionKey, err: error?.message })
         })
-        // 作品同理：它们只在这条会话的面板里露面，会话没了就再也点不到了
+        // 会话作品同理：它们只在这条会话的面板里露面，会话没了就再也点不到了
         await artifacts?.removeSession?.({ username: subject.username, sessionKey }).catch((error) => {
           reqLogger.warn('会话作品清理失败', { sessionKey, err: error?.message })
+        })
+        // 会话记忆也一样：会话都没了，留着就是一份谁也访问不到的孤立文档
+        await memory?.dropSession?.({ username: subject.username, sessionKey }).catch((error) => {
+          reqLogger.warn('会话记忆清理失败', { sessionKey, err: error?.message })
         })
         return sendJson(res, 200, { ok: true })
       }
@@ -1120,12 +1124,45 @@ export function createServer({
 
     /* ─────────────── 长期记忆 ─────────────── */
 
-    if (url.pathname === '/v1/memory') {
+    if (url.pathname === '/v1/memory' || url.pathname === '/v1/memory/promote') {
       if (!memory?.enabled) throw Errors.notFound('本部署未启用长期记忆（MEMORY_ENABLED=0）')
       const projectId = url.searchParams.get('projectId') || ''
+      const rawSessionKey = url.searchParams.get('sessionKey') || ''
+      const sessionKey = rawSessionKey ? assertSessionKey(rawSessionKey) : ''
+      if (projectId && sessionKey) throw Errors.badRequest('projectId 与 sessionKey 只能二选一')
+      const scope = sessionKey ? 'session' : projectId ? 'project' : 'personal'
+      const target = { username: subject.username, projectId, sessionKey }
+
+      /**
+       * 把记忆从一个作用域提升到另一个。
+       * 界面上「会话记忆 → 项目/个人」「项目记忆 → 个人」的那几个按钮都调它。
+       *
+       * 放到服务端而不是让前端读两份再写两份：中间任何一步失败都会让两边不一致，
+       * 而且合并去重的规则应该与抓取、工具写入完全一致（都是 foldCapture）。
+       */
+      if (url.pathname === '/v1/memory/promote') {
+        if (req.method !== 'POST') throw Errors.badRequest('只支持 POST')
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const fromProject = String(body?.from?.projectId || '')
+        const rawFromSession = String(body?.from?.sessionKey || '')
+        const fromSession = rawFromSession ? assertSessionKey(rawFromSession) : ''
+        const toProject = String(body?.to?.projectId || '')
+        if (fromProject && fromSession) throw Errors.badRequest('from 里 projectId 与 sessionKey 只能二选一')
+        if (!fromProject && !fromSession) throw Errors.badRequest('from 需要 projectId 或 sessionKey')
+        if (toProject && fromProject && toProject === fromProject) throw Errors.badRequest('不能提升到同一个作用域')
+        const items = (Array.isArray(body?.items) ? body.items : []).map((item) => String(item || '')).filter(Boolean)
+        if (!items.length) throw Errors.badRequest('items 不能为空')
+        const result = await memory.promote({
+          from: { username: subject.username, projectId: fromProject, sessionKey: fromSession },
+          to: { username: subject.username, projectId: toProject },
+          items,
+          move: Boolean(body?.move),
+        })
+        return sendJson(res, 200, { ok: true, ...result })
+      }
 
       if (req.method === 'GET') {
-        return sendJson(res, 200, { scope: projectId ? 'project' : 'personal', projectId, ...(await memory.read({ username: subject.username, projectId })) })
+        return sendJson(res, 200, { scope, projectId, sessionKey, ...(await memory.read(target)) })
       }
 
       /**
@@ -1137,15 +1174,16 @@ export function createServer({
       if (req.method === 'PUT') {
         const body = await readJsonBody(req, config.limits.bodyLimitBytes)
         if (typeof body.content !== 'string') throw Errors.badRequest('content 必须是字符串')
-        const ok = await memory.replace({ username: subject.username, projectId }, body.content, body.revision)
+        const ok = await memory.replace(target, body.content, body.revision)
         if (!ok) throw Errors.conflict('记忆已被另一处修改，请重新加载后再保存')
-        // 形状与 GET 保持一致（含 scope/projectId）：前端保存完直接拿它刷新本地状态，
+        // 形状与 GET 保持一致（含 scope/projectId/sessionKey）：前端保存完直接拿它刷新本地状态，
         // 不用为"保存的返回"和"读取的返回"各写一套解析
         return sendJson(res, 200, {
           ok: true,
-          scope: projectId ? 'project' : 'personal',
+          scope,
           projectId,
-          ...(await memory.read({ username: subject.username, projectId })),
+          sessionKey,
+          ...(await memory.read(target)),
         })
       }
     }
