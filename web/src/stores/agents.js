@@ -88,10 +88,10 @@ export async function loadAgent(agentId = state.agentId, version) {
  * 新建。建完直接选中它，并开一条新对话 —— 否则"刚建好却还在用旧的"
  * 看起来就像没建成。
  */
-export async function createAgent(name) {
+export async function createAgent(name, mcpServerIds = []) {
   if (!name?.trim()) return null
   try {
-    const { agent } = await api.createAgent({ name: name.trim() })
+    const { agent } = await api.createAgent({ name: name.trim(), mcpServerIds })
     await refreshAgents()
     switchAgent(agent.id)
     return agent

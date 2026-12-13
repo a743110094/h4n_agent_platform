@@ -22,13 +22,14 @@ import { signToken } from '../../identity/password-auth.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
+import { handleAdminMcp } from './mcp.js'
 
 /**
  * @param {object} deps createServer 注入进来的那些
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage }) {
+export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, mcp }) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -112,6 +113,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     /* ── 以下要管理员 ── */
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
+    if (url.pathname === '/v1/admin/mcp') return handleAdminMcp({ req, res, mcp, config, sendJson, readJsonBody })
 
     /**
      * 账号清单，**分页**。

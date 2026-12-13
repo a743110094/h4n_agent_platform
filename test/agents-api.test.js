@@ -53,6 +53,7 @@ async function startServer(dataDir, { config = buildConfig(dataDir) } = {}) {
       listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
     },
     store, agents,
+    mcp: { listAvailable: async () => [{ id: 'docs', name: 'Docs', description: '' }] },
     metrics: { snapshot: () => ({}) },
   })
   await app.listen(0)
@@ -132,6 +133,19 @@ describe('增删改查', () => {
 })
 
 describe('版本与乐观锁', () => {
+  test('MCP bindings validate catalog membership and remain versioned', async () => {
+    for (const mcpServerIds of [null, 'docs', [1], [''], [' docs'], ['docs', 'docs'], ['missing']]) {
+      assert.equal((await api.post('/v1/agents', { name: 'x', mcpServerIds })).status, 400)
+    }
+    const { body, status } = await api.post('/v1/agents', { name: 'x', mcpServerIds: ['docs'] })
+    assert.equal(status, 201)
+    const url = `/v1/agents/${body.agent.id}`
+    assert.equal((await api.patch(url, { version: 1, mcpServerIds: ['missing'] })).status, 400)
+    assert.deepEqual((await api.patch(url, { version: 1, name: 'y' })).body.agent.mcpServerIds, ['docs'])
+    assert.deepEqual((await api.patch(url, { version: 2, mcpServerIds: [] })).body.agent.mcpServerIds, [])
+    assert.deepEqual((await api.get(`${url}?version=1`)).body.agent.mcpServerIds, ['docs'])
+  })
+
   test('PATCH 不带 version 是 400', async () => {
     const created = await api.post('/v1/agents', { name: 'x' })
     const response = await api.patch(`/v1/agents/${created.body.agent.id}`, { systemPrompt: '改' })

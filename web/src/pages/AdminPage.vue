@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 
+import AdminMcp from './AdminMcp.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
 import { askConfirm } from '@/lib/dialog.js'
@@ -565,6 +566,7 @@ function partialNote(row) {
       <h1><AppIcon name="shield" :size="15" />管理员控制台</h1>
 
       <nav class="tabs">
+        <button v-if="state.features.mcp" type="button" :class="{ on: state.adminTab === 'mcp' }" @click="setAdminTab('mcp')">MCP 服务器</button>
         <button type="button" :class="{ on: state.adminTab === 'users' }" @click="setAdminTab('users')">账号</button>
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
@@ -637,7 +639,7 @@ function partialNote(row) {
         <button
           type="button"
           class="icon-btn"
-          title="刷新"
+          v-if="state.adminTab !== 'mcp'" title="刷新"
           @click="state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : refreshUsers()"
@@ -1334,6 +1336,7 @@ function partialNote(row) {
         </button>
       </template>
 
+      <AdminMcp v-else-if="state.adminTab === 'mcp' && state.features.mcp" />
       <!-- ══════════ Token 用量 ══════════ -->
       <template v-else>
         <div v-if="(state.adminUsageLoading || !state.booted) && !state.adminUsage" class="empty">

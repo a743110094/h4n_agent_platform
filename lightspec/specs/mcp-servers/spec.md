@@ -3,24 +3,6 @@
 ## Purpose
 TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 ## Requirements
-### Requirement: Per-User MCP Server Configuration
-
-系统 SHALL 按 `username` 强隔离地保存用户的 MCP 服务器清单，格式为 MCP 生态通用的
-`{"mcpServers": {"<name>": {...}}}`，使其它 MCP 客户端（Claude Desktop / Cursor / VS Code）
-的配置可以原样导入导出。
-
-#### Scenario: 保存并读回配置
-- **WHEN** 用户 PUT 一份合法配置（`mcpServers.docs = { url: "https://example.com/mcp" }`）
-- **THEN** 随后 GET 返回同一份服务器清单，`url` 与 `description` 原样一致
-
-#### Scenario: 不同用户互不可见
-- **WHEN** 用户 A 保存了服务器 `docs`，用户 B 请求自己的配置
-- **THEN** 用户 B 的清单里没有 `docs`
-
-#### Scenario: 未配置时为空清单
-- **WHEN** 新用户第一次 GET `/v1/mcp`
-- **THEN** 返回 `{ version: 0, mcpServers: {} }`，不报错
-
 ### Requirement: MCP Server Entry Validation
 
 系统 SHALL 在写入前校验每个服务器条目，拒绝任何不满足约束的配置，并把失败原因
@@ -54,11 +36,11 @@ TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 
 ### Requirement: MCP Configuration Read Masks Secrets
 
-`headers` 与凭据类字段 SHALL 在读取时脱敏：GET `/v1/mcp` 与 UI 只展示键名和掩码值，
+`headers` 与凭据类字段 SHALL 在读取时脱敏：GET `/v1/admin/mcp` 与 UI 只展示键名和掩码值，
 不回传明文；明文仅在运行时装配时从存储层取出。
 
 #### Scenario: 读接口不回传明文
-- **WHEN** 用户保存了 `headers: { Authorization: "Bearer sk-123" }` 并 GET
+- **WHEN** 管理员保存了 `headers: { Authorization: "Bearer sk-123" }` 并 GET
 - **THEN** 返回的 `Authorization` 值为掩码（如 `Bearer ***`），不含 `sk-123`
 
 #### Scenario: 未修改的掩码值不被写回
@@ -82,13 +64,14 @@ TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 描述 / 启用 / 暴露方式 / 超时），保存后立即生效于**后续**的新一轮对话。
 
 #### Scenario: 增删改走同一份配置
-- **WHEN** 用户在面板里新增一台服务器并保存
-- **THEN** 面板显示该条目，且 GET `/v1/mcp` 返回的清单包含它
+- **WHEN** 管理员在面板里新增一台服务器并保存
+- **THEN** 面板显示该条目，且 GET `/v1/admin/mcp` 返回的清单包含它
 
 #### Scenario: 停用不删除
-- **WHEN** 用户把某服务器 `enabled` 置为 false
+- **WHEN** 管理员把某服务器 `enabled` 置为 false
 - **THEN** 条目仍在清单里，运行时不连接它
 
 #### Scenario: 已在进行中的一轮不受影响
-- **WHEN** 用户在某一轮对话进行中修改配置
+- **WHEN** 管理员在某一轮对话进行中修改配置
 - **THEN** 该轮使用的仍是它开始时读到的配置，下一轮才用新配置
+

@@ -228,9 +228,9 @@ See [`.env.example`](.env.example) for the complete annotated reference.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_ENABLED` | `0` | Enable per-user remote MCP servers (streamable HTTP only); disabled API returns 404 |
+| `MCP_ENABLED` | `0` | Enable the administrator-managed MCP catalog (streamable HTTP). Only explicitly bound agent versions can use enabled entries; generic chat has no MCP tools. |
 | `MCP_ALLOWED_URLS` | empty | Administrator allowlist of comma-separated full HTTPS endpoints, e.g. `https://docs.example.com/mcp`. Empty denies all; origins and wildcards are not grants. |
-| `MCP_MAX_SERVERS` | `10` | Maximum servers per user |
+| `MCP_MAX_SERVERS` | `10` | Maximum servers in the shared catalog |
 | `MCP_STARTUP_WAIT_MS` | `10000` | MCP startup wait budget in milliseconds |
 | `MEMORY_ENABLED` | `1` | Long-term cross-session memory |
 | `PROJECTS_ENABLED` | `1` | Project-based session grouping with instructions |

@@ -73,6 +73,13 @@ function cleanNames(list, max) {
   return [...new Set(list.map((item) => String(item || '').trim()).filter(Boolean))].slice(0, max)
 }
 
+export function validateMcpServerIds(ids) {
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id)) || new Set(ids).size !== ids.length) {
+    throw new Error('mcpServerIds 必须是由不重复的有效 MCP ID 组成的数组')
+  }
+  return [...ids]
+}
+
 function newAgentId() {
   return `a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 }
@@ -101,6 +108,7 @@ function toContent(agentId, snapshot) {
     systemPrompt: snapshot.systemPrompt || '',
     skills: snapshot.skills || [],
     tools: snapshot.tools || [],
+    mcpServerIds: snapshot.mcpServerIds ?? [],
     version: snapshot.version || 1,
     createdAt: snapshot.createdAt || 0,
   }
@@ -118,6 +126,7 @@ function cleanContent(patch) {
   if (patch.systemPrompt !== undefined) out.systemPrompt = cleanText(patch.systemPrompt, SYSTEM_PROMPT_MAX)
   if (patch.skills !== undefined) out.skills = cleanNames(patch.skills, SKILLS_MAX)
   if (patch.tools !== undefined) out.tools = cleanNames(patch.tools, TOOLS_MAX)
+  if (patch.mcpServerIds !== undefined) out.mcpServerIds = validateMcpServerIds(patch.mcpServerIds)
   return out
 }
 
@@ -166,8 +175,8 @@ export function createAgentStore({ config, storage, logger = console }) {
   return {
     enabled,
 
-    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [] }) {
-      const content = cleanContent({ name, description, systemPrompt, skills, tools })
+    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [] }) {
+      const content = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds })
       if (!content.name) throw new Error('agent 名不能为空')
       const now = Date.now()
       const head = {
@@ -202,14 +211,14 @@ export function createAgentStore({ config, storage, logger = console }) {
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
      * 而"不传就当覆盖"正是要消灭的行为。
      */
-    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, archived }) {
+    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, mcpServerIds, archived }) {
       const id = assertSegment(agentId, 'agentId')
       const want = Number(expectedVersion)
       if (!Number.isInteger(want) || want <= 0) {
         throw new Error('更新 agent 必须带上 version（客户端读到的版本号）')
       }
 
-      const patch = cleanContent({ name, description, systemPrompt, skills, tools })
+      const patch = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds })
       /** 只改归档时不开新版本：归档不是内容变更，否则 currentVersion 会变成"点过几次归档" */
       const contentChange = Object.keys(patch).length > 0
 
@@ -250,11 +259,12 @@ export function createAgentStore({ config, storage, logger = console }) {
       if (snapshot.description === undefined) snapshot.description = head.description || ''
       // systemPrompt/skills/tools 没改时是**继承上一版**，不是清空
       const previous = await readSnapshot(username, id, want)
-      for (const key of ['systemPrompt', 'skills', 'tools']) {
+      for (const key of ['systemPrompt', 'skills', 'tools', 'mcpServerIds']) {
         if (snapshot[key] === undefined && previous) snapshot[key] = previous[key]
       }
       if (snapshot.systemPrompt === undefined) snapshot.systemPrompt = ''
       if (snapshot.skills === undefined) snapshot.skills = []
+      snapshot.mcpServerIds ??= []
       if (snapshot.tools === undefined) snapshot.tools = []
       try {
         await map(username, VERSIONS).put(versionKey(id, want + 1), snapshot)
@@ -303,7 +313,8 @@ export function createAgentStore({ config, storage, logger = console }) {
         if (found.content) return found.content
         logger.warn?.('agent 版本快照缺失，退回当前版本', { username, agentId, version: found.version })
         const current = await getAgent({ username, agentId })
-        return current?.content || null
+        // The current prompt can stand in for a missing snapshot, not its network permissions.
+        return current?.content ? { ...current.content, mcpServerIds: [] } : null
       } catch (error) {
         logger.warn?.('agent 读取失败，本轮按通用 agent 跑', { username, agentId, err: error?.message })
         return null

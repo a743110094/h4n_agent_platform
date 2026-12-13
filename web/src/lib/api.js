@@ -286,8 +286,9 @@ const q = (params) => {
 }
 
 export const api = {
-  getMcp: () => request('/v1/mcp'),
-  putMcp: (body) => request('/v1/mcp', { method: 'PUT', body }),
+  getMcpCatalog: () => request('/v1/mcp/catalog'),
+  getMcp: () => request('/v1/admin/mcp'),
+  putMcp: (body) => request('/v1/admin/mcp', { method: 'PUT', body }),
   health: () => request('/healthz'),
   login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
   /**

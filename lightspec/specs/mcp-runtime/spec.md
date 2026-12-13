@@ -5,7 +5,7 @@ TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 ## Requirements
 ### Requirement: MCP Tools Reach The Model
 
-一轮对话 SHALL 把该用户启用的 MCP 服务器的工具接进 pi 的会话，工具名沿用 pi 的
+一轮对话 SHALL 把该 Agent 版本已绑定且管理员启用的 MCP 服务器的工具接进 pi 的会话，工具名沿用 pi 的
 `mcp__<server>__<tool>` 约定，与沙盒版 `bash`/`read`/`write`/`edit` 以及 AP 工具并存。
 
 #### Scenario: direct 暴露直接出现在工具声明里
@@ -24,7 +24,7 @@ TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 ### Requirement: MCP Wiring Preserves Multi-Tenant Isolation
 
 接入 MCP SHALL NOT 削弱既有隔离契约：宿主机上的扩展与技能仍然不被加载，MCP 连接
-只来自该用户库里的配置，不带任何进程级共享状态。
+只来自该 Agent 显式绑定且启用的目录条目，不带任何进程级共享状态。
 
 #### Scenario: 磁盘扩展仍然不加载
 - **WHEN** 本轮加载了 MCP 扩展
@@ -32,7 +32,7 @@ TBD - created by archiving change add-mcp-servers. Update Purpose after archive.
 
 #### Scenario: 只连本用户配置的服务器
 - **WHEN** 用户 A 与用户 B 同进程并发各跑一轮
-- **THEN** 各自只连各自清单里的服务器，互不可见
+- **THEN** 各自只连其 Agent 版本已绑定的服务器，不共享连接或会话状态
 
 #### Scenario: 运行期产物随本轮销毁
 - **WHEN** 一轮结束（正常或异常）
@@ -66,4 +66,5 @@ MCP 能力 SHALL 由配置开关控制；关闭时系统行为与本次变更前
 
 #### Scenario: 关闭时不加载扩展
 - **WHEN** `MCP_ENABLED=0`
-- **THEN** 本轮不加载 MCP 扩展，不读配置，`/v1/mcp` 返回 404
+- **THEN** 本轮不加载 MCP 扩展，不读配置，目录和管理接口 返回 404
+

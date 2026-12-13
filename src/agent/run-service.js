@@ -129,6 +129,7 @@ export function createRunService({
     // **不能事后判**（跑完它一定存在了），所以顺着这次已经发生的 load 一起带出去
     let isNew = false
     /** 会话绑定的 agent 快照。空 = 通用 agent，本轮行为与没有这个功能时一致 */
+    let pinnedVersion = 0
     let agent = null
     try {
       const existing = await store.load({ username, sessionKey })
@@ -142,7 +143,8 @@ export function createRunService({
        */
       if (agents?.enabled) {
         const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
-        agent = await agents.resolveForRun({ username, agentId, version: existing?.agentVersion })
+        pinnedVersion = existing?.agentVersion || 0
+        agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
         // 角色说明排在最前面：它是这一轮的“你是谁”，项目与记忆是背景
         if (agent?.systemPrompt) prompts.push(agentSystemPrompt(agent))
       }
@@ -176,7 +178,7 @@ export function createRunService({
     } catch (error) {
       logger.warn('上下文装配失败，本轮不带项目与记忆', { username, sessionKey, err: error?.message })
     }
-    return { prompts, projectId, isNew, agent }
+    return { prompts, projectId, isNew, agent, pinnedVersion }
   }
 
   function snapshot() {
@@ -388,8 +390,9 @@ export function createRunService({
          * 读库放在这里而不是 runTurn 里：runTurn 不该知道存储层；更重要的是**读失败
          * 必须降级成"不挂 MCP"**，不能让一次库抖动把整轮对话变成 500。
          */
-        const mcpServers = mcp
-          ? await mcp.loadForRun({ username }).catch((error) => {
+        const ids = context.agent?.mcpServerIds
+        const mcpServers = mcp && Array.isArray(ids) && ids.length
+          ? await mcp.loadForRun({ ids }).catch((error) => {
             runLogger.warn('MCP 配置读取失败，本轮不挂 MCP', { err: error?.message })
             return {}
           })
@@ -551,7 +554,8 @@ export function createRunService({
             username,
             sessionKey,
             agentId: context.agent.id,
-            agentVersion: context.agent.version,
+            // A prompt fallback must not repin the session to newer network permissions.
+            agentVersion: context.pinnedVersion || context.agent.version,
           }).catch((error) => {
             runLogger.warn('会话绑定 agent 失败', { agentId: context.agent.id, err: error?.message })
           })

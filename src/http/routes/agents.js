@@ -7,9 +7,19 @@
  * 不带就 400，版本对不上就 409 并回当前版本号 —— 别让前端自己猜"是谁赢了"。
  */
 import { Errors } from '../../errors.js'
-import { VersionConflictError } from '../../agents/store.js'
+import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
 
-export function createAgentRoutes({ agents, config }) {
+export function createAgentRoutes({ agents, config, mcp }) {
+  async function bindings(ids) {
+    if (ids === undefined) return undefined
+    const selected = validateMcpServerIds(ids)
+    if (selected.length) {
+      const available = new Set((mcp ? await mcp.listAvailable() : []).map(entry => entry.id))
+      if (selected.some(id => !available.has(id))) throw new Error('所选 MCP 服务不存在或未启用')
+    }
+    return selected
+  }
+
   return async function handle({ req, res, url, subject, sendJson, readJsonBody }) {
     if (url.pathname !== '/v1/agents' && !url.pathname.startsWith('/v1/agents/')) return false
     if (!agents?.enabled) throw Errors.notFound('本部署未启用 agent 功能（AGENTS_ENABLED=0）')
@@ -33,6 +43,7 @@ export function createAgentRoutes({ agents, config }) {
           systemPrompt: body.systemPrompt,
           skills: body.skills,
           tools: body.tools,
+          mcpServerIds: await bindings(body.mcpServerIds),
         })
         return sendJson(res, 201, { ok: true, agent })
       } catch (error) {
@@ -70,6 +81,7 @@ export function createAgentRoutes({ agents, config }) {
           systemPrompt: body.systemPrompt,
           skills: body.skills,
           tools: body.tools,
+          mcpServerIds: await bindings(body.mcpServerIds),
           archived: body.archived,
         })
         if (!updated) throw Errors.notFound('agent 不存在')
