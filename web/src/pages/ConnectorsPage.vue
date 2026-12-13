@@ -68,7 +68,6 @@ function paintConnectorHero() {
   const ink = dark ? '#a99cff' : '#5545c4'
   const mint = dark ? '#71d8c5' : '#147f72'
   const amber = dark ? '#f1b66e' : '#a65a20'
-  const border = dark ? '#514a69' : '#c9c2e7'
   const surface = dark ? '#191721' : '#ffffff'
   const line = (points, color, weight = 1.6) => {
     context.beginPath()
@@ -127,12 +126,12 @@ function paintConnectorHero() {
     context.fillText(text, x, y)
   }
   // Single platform feeds one connector; the connector fans out to distinct system types.
-  line([[51, 65], [143, 65]], ink, 2)
-  line([[220, 65], [277, 65]], border, 1.5)
+  line([[53, 65], [181, 65]], ink, 2)
   line([[181, 61], [239, 61], [255, 35], [300, 35]], mint)
   line([[181, 65], [300, 65]], ink)
   line([[181, 69], [239, 69], [255, 99], [300, 99]], amber)
-  for (const [x, y, color] of [[75,65,ink],[105,65,ink],[246,35,mint],[278,35,mint],[280,65,ink],[246,99,amber],[278,99,amber]]) {
+  // Dots sit on straight segments of the routes they belong to, in one column on the right.
+  for (const [x, y, color] of [[75,65,ink],[105,65,ink],[278,35,mint],[278,65,ink],[278,99,amber]]) {
     context.beginPath()
     context.arc(x, y, 2.1, 0, Math.PI * 2)
     context.fillStyle = color
@@ -429,7 +428,8 @@ article.connector-card { cursor: default; }
   border-radius: var(--radius-lg);
   background: linear-gradient(105deg, var(--muted) 5%, color-mix(in srgb, var(--brand-accent) 8%, var(--background)) 100%);
 }
-.overview-illustration { position: absolute; z-index: -1; top: 7px; right: clamp(132px, 17%, 210px); width: min(400px, 42%); height: 132px; pointer-events: none; }
+/* height stays auto → the 400×132 drawing keeps its ratio however the width shrinks. */
+.overview-illustration { position: absolute; z-index: -1; top: 50%; right: clamp(132px, 17%, 210px); width: min(400px, 42%); height: auto; translate: 0 -50%; pointer-events: none; }
 .overview-copy { min-width: 0; }
 .overview-kicker { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--brand-accent); font-size: 10px; font-weight: 650; }
 .overview h1 { margin: 0; font-size: 25px; font-weight: 680; line-height: 1.3; overflow-wrap: anywhere; }
@@ -586,7 +586,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-w
   .overview .primary-btn { padding: 6px 9px; font-size: 12px; }
   .overview-count { font-size: 10px; }
   .overview-motif { right: 4%; opacity: .25; }
-  .overview-illustration { top: 5px; right: 140px; width: 26%; height: 120px; opacity: .85; }
+  .overview-illustration { right: 140px; width: 26%; opacity: .85; }
   .network { display: none; }
   .detail-hero { flex-wrap: wrap; padding: 16px; }
   .detail-grid { grid-template-columns: 1fr; }
