@@ -91,7 +91,7 @@ const csv = (value, fallback = []) => {
   return parsed.length ? parsed : fallback
 }
 
-export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
+export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSettings = false } = {}) {
   const envFile = loadDotEnv({ cwd, env })
 
   const nodeEnv = str(env.NODE_ENV, 'development')
@@ -741,11 +741,11 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
     devConsole: bool(env.DEV_CONSOLE, !isProduction),
   }
 
-  validate(config)
+  validate(config, deferAuthSettings)
   return config
 }
 
-function validate(config) {
+export function validate(config, deferAuthSettings = false) {
   const errors = []
 
   if (!['password', 'dev'].includes(config.auth.mode)) errors.push(`AUTH_MODE 只能是 password|dev，当前 ${config.auth.mode}`)
@@ -797,7 +797,7 @@ function validate(config) {
      * 只开 OIDC、关掉密码登录时，第一条账号可由 OIDC 的 JIT 建号产生
      * （provisioning=auto）—— 这种情况下不强制 CONSOLE_USERS。
      */
-    if (pw.enabled && !pw.users && !pw.allowRegister) {
+    if (!deferAuthSettings && pw.enabled && !pw.users && !pw.allowRegister) {
       errors.push('AUTH_MODE=password 且密码登录开启时，必须配置 CONSOLE_USERS（格式：user1:pass1,user2:pass2），或者开启 AUTH_ALLOW_REGISTER 让第一个人自己注册（他会是管理员）')
     }
     if (!pw.sessionSecret && !config.platform.fallbackCookie) {
@@ -809,7 +809,7 @@ function validate(config) {
   // 至少开启一种登录方式。dev 模式有自己的判定（信任 X-Username），不在此列。
   // ⚠️ 这里校验的是 config 的**默认值**（按 AUTH_MODE 推导）；运行期真值由系统配置
   // 覆盖，index.js 在应用 settings 之后会再跑一次同样的判定。
-  if (config.auth.mode !== 'dev' && !config.auth.password?.enabled && !config.auth.oidc?.enabled) {
+  if (!deferAuthSettings && config.auth.mode !== 'dev' && !config.auth.password?.enabled && !config.auth.oidc?.enabled) {
     errors.push('至少需要开启一种登录方式：密码登录（auth.password.enabled）或 OIDC 登录（auth.oidc.enabled）')
   }
 

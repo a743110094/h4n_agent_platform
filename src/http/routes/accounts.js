@@ -19,6 +19,7 @@
  */
 import { AppError, Errors } from '../../errors.js'
 import { signToken } from '../../identity/password-auth.js'
+import { clearDiscoveryCache } from '../../identity/oidc.js'
 import { applyAuthSettings } from '../../settings/store.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
@@ -136,6 +137,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           if (body?.reset) await settings.resetToDefault(String(body.code || ''))
           else await settings.set(String(body.code || ''), body.value)
           applyAuthSettings(config, settings)
+          clearDiscoveryCache()
           return sendJson(res, 200, { ok: true, items: settings.listForAdmin('') })
         } catch (error) {
           throw Errors.badRequest(error.message)
@@ -216,7 +218,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
            */
           ...(typeof body.email === 'string' ? { email: body.email.trim() } : {}),
           ...(typeof body.groupId === 'string' ? { groupId: body.groupId } : {}),
-        })
+        }, { trustEmail: true })
         reqLogger.info('管理员创建账号', { by: subject.username, username: created.username, group: created.groupId })
         await record({ action: 'admin.user.create', target: created.username, metadata: { role: created.role, groupId: created.groupId } })
         return sendJson(res, 201, { ok: true, user: created })

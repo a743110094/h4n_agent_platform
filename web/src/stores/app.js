@@ -13,7 +13,7 @@ import { reactive, watch } from 'vue'
 
 import {
   api, getDevUsername, setDevUsername, getAuthToken, setAuthToken,
-  getCachedAuthMode, setCachedAuthMode,
+  getCachedAuthMode, setCachedAuthMode, loginMethods, takeOidcCallback,
   isRedirectingToLogin, clearSsoRetryMarker, onNeedLogin,
 } from '../lib/api.js'
 import { ADMIN_TABS, parsePath, pathFor } from '../lib/route.js'
@@ -377,6 +377,7 @@ export {
   refreshModels, loadMoreModels, createModel, updateModel, setModelEnabled, deleteModel,
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
   setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
+  refreshSettings, saveSetting, resetSetting,
 } from './admin.js'
 import { openAdmin, setAdminTab } from './admin.js'
 
@@ -731,7 +732,9 @@ export function initRoute() {
     }
   }
 
-  if (getCachedAuthMode() === 'password' && !getAuthToken()) state.needLogin = true
+  if (getCachedAuthMode() === 'password' && !getAuthToken()) {
+    state.needLogin = true
+  }
 }
 
 /**
@@ -826,12 +829,17 @@ export async function boot() {
   window.addEventListener('popstate', onPopState)
 
   // password 模式下，401 时不跳 SSO 而是弹登录框
+  const callback = takeOidcCallback()
+  const requiresLogin = () => {
+    const methods = loginMethods(state.health)
+    return methods.password || methods.oidc
+  }
   onNeedLogin(() => {
     state.needLogin = true
     // 登录框一出来就把横幅清掉：这时候屏幕上挂着的多半是"因为没登录"才失败的那几条，
     // 它们全都会在登录之后自动好，留着只会让人以为登录之后还有别的问题
     hideBanner()
-  })
+  }, requiresLogin)
 
   try {
     state.health = await api.health()
@@ -847,16 +855,30 @@ export async function boot() {
    */
   if (state.health?.authMode) {
     setCachedAuthMode(state.health.authMode)
-    if (state.health.authMode !== 'password') state.needLogin = false
   }
   state.authReady = true
 
   // dev 模式下先给个默认身份，否则首屏所有接口都会 401，而改身份的输入框就在下面
   if (state.health?.authMode === 'dev' && !getDevUsername()) setDevUsername('dev')
 
-  // password 模式：没有存储的 token 时直接显示登录框，不往下走
-  if (state.health?.authMode === 'password' && !getAuthToken()) {
-    state.needLogin = true
+  if (callback && state.health?.authMode !== 'dev') {
+    try {
+      if (callback.error !== null || !callback.code) throw new Error(callback.error || 'SSO 登录失败，请重试')
+      const data = await api.oidcExchange(callback.code)
+      if (!data?.token) throw new Error('SSO 登录未返回令牌，请重试')
+      setAuthToken(data.token)
+      state.loginError = ''
+    } catch (error) {
+      setAuthToken('')
+      state.loginError = error.message || 'SSO 登录失败，请重试'
+      state.needLogin = true
+      state.booted = true
+      return
+    }
+  }
+
+  state.needLogin = requiresLogin() && !getAuthToken()
+  if (state.needLogin) {
     state.booted = true
     return
   }

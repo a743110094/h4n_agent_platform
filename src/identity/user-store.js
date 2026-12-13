@@ -172,6 +172,8 @@ export function createUserStore({ config, storage, groups = null, logger = conso
    * 或"清掉某个人的数据"都会连账号一起碰到。换个名字比记住这件事便宜。
    */
   const map = storage.globalMap('accounts')
+  const emailWrites = storage.globalMap('account-email-writes')
+  const subjects = storage.globalMap('oidc-subjects')
 
   /**
    * 首次播种：把 CONSOLE_USERS 里的账号补进存储。
@@ -305,24 +307,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
   async function create({
     username, password, role = 'user', groupId, enforcePolicy = true,
     email = '', activated = true, replacePending = false,
-  }) {
+  }, { oidcBinding = null, trustEmail = false } = {}) {
     const name = assertUsername(username)
     const secret = enforcePolicy ? assertPassword(password) : String(password ?? '')
     if (!secret) throw new Error('密码不能为空')
     const mail = email ? assertEmail(email, registerPolicy.emailDomains) : ''
 
-    /**
-     * 一个邮箱只能注册一个账号。
-     *
-     * ⚠️ 这是**尽力而为**，不是数据库唯一约束：两个并发的注册请求可能都查不到对方，
-     * 于是双双写进去。这里认了 —— 邮箱重复不是一条安全边界（它既不影响谁能登录，
-     * 也不影响谁能看到什么），而为它上一把跨行的锁，代价远大于它挡住的那点混乱。
-     * 用户名的唯一性不一样，那个是硬的，靠下面的 putIfAbsent 保证。
-     */
-    if (mail) {
-      const taken = await findByEmail(mail)
-      if (taken && taken.username !== name) throw new Error(`邮箱 ${mail} 已经注册过了`)
-    }
+    // Validate and derive before taking the short cross-worker email guard.
 
     /**
      * 没显式指定分组就用默认分组。**取不到默认分组不是错误** ——
@@ -336,11 +327,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
     const at = now()
     const record = {
       username: name,
+      ...(oidcBinding ? { oidcBinding } : {}),
       passwordHash: await derive(secret, salt),
       salt,
       role: role === 'admin' ? 'admin' : 'user',
       disabled: false,
       groupId: group,
+      trustedEmail: trustEmail === true ? mail : '',
       email: mail,
       activated: Boolean(activated),
       /**
@@ -354,6 +347,27 @@ export function createUserStore({ config, storage, groups = null, logger = conso
       createdAt: at,
       updatedAt: at,
     }
+    if (!mail) return storeAccount(record, replacePending)
+    const key = crypto.createHash('sha256').update(mail).digest('hex')
+    const ticket = { owner: crypto.randomUUID(), startedAt: now() }
+    // Never steal an old guard: a stalled writer could still commit. A hard
+    // crash here leaves this address closed to new registrations until repair.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if ((await emailWrites.putIfAbsent(key, ticket))?.owner === ticket.owner) {
+        try {
+          const taken = await findByEmail(mail)
+          if (taken && taken.username !== name) throw new Error(`邮箱 ${mail} 已经注册过了`)
+          return await storeAccount(record, replacePending)
+        } finally { await emailWrites.delete(key) }
+      }
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw new Error('邮箱注册进行中，请稍后重试')
+  }
+
+  async function storeAccount(record, replacePending) {
+    const name = record.username
+    const at = record.createdAt
     // putIfAbsent 而不是 put：并发两个注册请求撞同一个用户名时，
     // 后到的那个应当失败，而不是把先到的那个覆盖掉
     const stored = await map.putIfAbsent(name, record)
@@ -373,7 +387,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         throw new Error(`用户名 ${name} 已被占用`)
       }
       // 保留最初的创建时间：这个用户名从那时起就在被人尝试注册，账上留个痕
-      await map.put(name, { ...record, createdAt: stored.createdAt || at })
+      let replaced = false
+      await map.update(name, current => {
+        if (current.activated !== false) return current
+        replaced = true
+        return { ...record, createdAt: current.createdAt || at }
+      })
+      if (!replaced) throw new Error(`用户名 ${name} 已被占用`)
     }
     return toPublicUser(record)
   }
@@ -389,24 +409,88 @@ export function createUserStore({ config, storage, groups = null, logger = conso
    * 只在注册和找回这类低频路径上调。真到了需要索引的规模，该做的是给账号
    * 拆一张有 email 列和唯一索引的正经表，而不是在这里塞一层会和主表漂移的缓存。
    */
-  async function findByEmail(email) {
+  async function emailMatches(email, limit = 2) {
     const target = String(email || '').trim().toLowerCase()
-    if (!target) return null
+    const matches = []
+    if (!target) return matches
     let cursor = ''
     for (;;) {
       const { items, hasMore, nextCursor } = await map.page({ cursor, limit: PAGE_MAX })
       for (const record of items) {
-        if (String(record.email || '').toLowerCase() === target) return toPublicUser(record)
+        if (String(record.email || '').trim().toLowerCase() === target) matches.push(record)
+        if (matches.length === limit) return matches
       }
-      if (!hasMore) return null
+      if (!hasMore) return matches
       cursor = nextCursor
     }
+  }
+
+  async function findByEmail(email) {
+    return toPublicUser((await emailMatches(email, 1))[0])
   }
 
   return {
     seedFromEnv,
     create,
     findByEmail,
+
+    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, auto }) {
+        if (typeof issuer !== 'string' || !issuer || typeof sub !== 'string' || !sub) return null
+        const key = crypto.createHash('sha256').update(JSON.stringify([issuer, sub])).digest('base64url')
+        const active = r => r && !r.disabled && r.activated !== false
+        const bound = r => r?.oidcBinding?.issuer === issuer && r.oidcBinding.sub === sub
+        const email = typeof verifiedEmail === 'string' ? verifiedEmail.trim().toLowerCase() : ''
+        const eligible = r => active(r) && !r.oidcBinding && email && r.email === email && r.trustedEmail === email
+        let target = await subjects.get(key)
+        if (!target) {
+          // Recognize accounts from before the subject index was introduced.
+          const legacy = await map.get('oidc_' + key)
+          if (bound(legacy)) return active(legacy) ? toPublicUser(legacy) : null
+          const matches = await emailMatches(email)
+          if (matches.length > 1) return null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(matches[0]) : null
+          let proposal
+          if (matches.length && eligible(matches[0])) proposal = { username: matches[0].username, link: true, email }
+          else {
+            if (!auto || matches[0]?.oidcBinding || matches[0]?.trustedEmail) return null
+            const hint = typeof usernameHint === 'string' ? usernameHint.trim().replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64) : ''
+            const usable = hint && hint !== '.' && hint !== '..' && !(await map.get(hint))
+            proposal = { username: usable ? hint : 'oidc_' + key, link: false }
+          }
+          target = await subjects.putIfAbsent(key, proposal)
+        }
+        const existing = await map.get(target.username)
+        if (bound(existing)) return active(existing) ? toPublicUser(existing) : null
+        if (target.link) {
+          if (!eligible(existing) || target.email !== email || (await emailMatches(email)).length !== 1) return null
+          const updated = await map.update(target.username, r => eligible(r)
+            ? { ...r, oidcBinding: { issuer, sub }, updatedAt: now() } : r)
+          return active(updated) && bound(updated) ? toPublicUser(updated) : null
+        }
+        if (!auto) return null
+        // A different concurrent registration can win the suggested name after
+        // the scan. Move this subject's reservation, never adopt the winner.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const matches = await emailMatches(email)
+          if (matches.length > 1) return null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(matches[0]) : null
+          if (matches[0]?.oidcBinding || matches[0]?.trustedEmail) return null
+          try {
+            return await create({ username: target.username, password: crypto.randomUUID(),
+              email: matches.length ? '' : email }, { oidcBinding: { issuer, sub } })
+          } catch (error) {
+            const winner = await map.get(target.username)
+            if (!winner) {
+              if ((await emailMatches(email)).length) return null
+              throw error
+            }
+            if (bound(winner)) return active(winner) ? toPublicUser(winner) : null
+            if (target.username === 'oidc_' + key) return null
+            target = await subjects.update(key, r => ({ ...r, username: 'oidc_' + key }))
+          }
+        }
+        return null
+    },
 
     /**
      * 发一份新的验证码（注册时第一次发、以及后来的"重发"走的是同一个方法）。
@@ -440,7 +524,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
       const updated = await map.merge(name, {
         // 整份换掉而不是改字段：重发要把试错次数一起清零，
         // 否则前一份码被试满之后，重发出来的新码一进门就是"次数已用尽"
-        activation: { codeHash: hashCode(name, code), expiresAt, attempts: 0, sentAt: at },
+        activation: { email: record.email, codeHash: hashCode(name, code), expiresAt, attempts: 0, sentAt: at },
         updatedAt: at,
       })
       if (!updated) return { ok: false, reason: 'no-such-user' }
@@ -469,7 +553,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           return current
         }
         const activation = current.activation
-        if (!activation?.codeHash) {
+        if (!activation?.codeHash || (activation.email && activation.email !== current.email)) {
           outcome = { ok: false, reason: 'no-code' }
           return current
         }
@@ -501,7 +585,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         }
         // 对了：激活，并且把验证码摘掉 —— 一次性的东西不留第二次机会
         outcome = { ok: true }
-        return { ...current, activated: true, activation: undefined, updatedAt: at }
+        return { ...current, activated: true, trustedEmail: activation.email === current.email ? current.email : '', activation: undefined, updatedAt: at }
       })
 
       if (!updated) return { ok: false, reason: 'no-such-user' }
@@ -602,11 +686,12 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      *
      * 账号不存在回 null —— 调用方据此把令牌判成失效（删号即下线）。
      */
-    async authState(username) {
+    async authState(username, oidcBinding = null) {
       const name = String(username || '')
       if (!USERNAME_RE.test(name)) return null
       const record = await map.get(name)
-      if (!record) return null
+      if (!record || (oidcBinding && (record.activated === false || record.oidcBinding?.issuer !== oidcBinding.issuer
+        || record.oidcBinding?.sub !== oidcBinding.sub))) return null
       return {
         username: record.username,
         // 老记录没有这个字段，当 0 —— 见 create() 里的说明

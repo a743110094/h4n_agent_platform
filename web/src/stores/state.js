@@ -263,6 +263,12 @@ export const state = reactive({
   adminAuditLoading: false,
   adminAuditFilters: { actor: '', action: '', from: '', to: '' },
 
+  adminSettings: [],
+  adminSettingsLoading: false,
+  adminSettingsBusy: false,
+  adminSettingsNote: '',
+  adminSettingsNoteWarn: false,
+
   /**
    * 模型配置。
    *

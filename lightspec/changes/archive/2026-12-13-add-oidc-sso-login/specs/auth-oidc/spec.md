@@ -46,7 +46,7 @@
 
 #### Scenario: 自动开通
 - WHEN 开通策略为 auto 且平台无匹配账号
-- THEN 按 id_token 的稳定标识（sub）与邮箱创建普通用户（首个用户可为管理员），随后正常签发会话。
+- THEN 按 id_token 的稳定标识（sub）与邮箱自动创建普通用户（包括首个 OIDC 用户），随后正常签发会话。
 
 #### Scenario: 拒绝未开通
 - WHEN 开通策略为 reject 且平台无匹配账号
