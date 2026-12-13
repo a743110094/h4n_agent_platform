@@ -47,13 +47,17 @@ before(() => {
 after(() => faux?.unregister())
 
 /** 跑一轮，回收模型真正收到的系统提示。responder 每次用完自己续上（理由见 context-prompt.test.js） */
-function captureSystemPrompt() {
-  const captured = { systemPrompt: '' }
+function captureSystemPrompt(reply = '好的') {
+  const captured = { systemPrompt: '', messages: [] }
   const responder = (context) => {
     faux.appendResponses([responder])
     if (getCurrentSystemPrompt(context.messages) === TITLE_PROMPT) return fauxAssistantMessage('测试标题')
     captured.systemPrompt = getCurrentSystemPrompt(context.messages) || captured.systemPrompt
-    return fauxAssistantMessage('好的')
+    captured.messages = context.messages
+      .filter(m => m.role === 'user' || m.role === 'assistant')
+      .map(({ role, content }) => [role, typeof content === 'string' ? content
+        : content.filter(c => c.type === 'text').map(c => c.text).join('')])
+    return fauxAssistantMessage(reply)
   }
   faux.setResponses([responder])
   return captured
@@ -229,6 +233,19 @@ describe('agent profile 接进这一轮', () => {
     await run({ agentId: first.id })
     assert.match(captured.systemPrompt, /第一版角色/)
     assert.equal((await sessions.load({ username: 'zhangsan', sessionKey: 'main' })).agentVersion, 1)
+  })
+
+  test('积分续聊保留身份和前文，新会话不继承前文', async () => {
+    const agent = await agents.create({ username: 'zhangsan', name: '积分专员', systemPrompt: '只处理积分申请。' })
+    const captured = captureSystemPrompt('申请用途是什么？')
+    await run({ agentId: agent.id, prompt: '我要50积分' })
+    await run({ prompt: '生图' })
+    assert.deepEqual(captured.messages, [['user', '我要50积分'], ['assistant', '申请用途是什么？'], ['user', '生图']])
+    assert.match(captured.systemPrompt, /只处理积分申请/)
+    assert.doesNotMatch(captured.systemPrompt, /expert coding assistant/i)
+    await run({ agentId: agent.id, sessionKey: 'fresh', prompt: '你好' })
+    assert.deepEqual(captured.messages, [['user', '你好']])
+    assert.match(captured.systemPrompt, /积分专员/)
   })
 
   test('没选 agent 时与从前完全一样', async () => {

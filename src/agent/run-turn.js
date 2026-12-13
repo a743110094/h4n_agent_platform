@@ -184,6 +184,7 @@ export async function runTurn({
    * 测试里也能直接塞一段假提示进来看它有没有生效。
    */
   contextPrompts = [],
+  agentPrompt,
   /**
    * 这一轮结束后要不要驻留沙盒（见 docs/SANDBOX-LIFECYCLE.md）。
    *
@@ -363,6 +364,7 @@ export async function runTurn({
       cwd,
       agentDir,
       settingsManager,
+      systemPrompt: agentPrompt,
       ...(extensionFactories.length ? { extensionFactories } : {}),
       noExtensions: true, noSkills: true,
       skillsOverride: () => ({ skills: toSandboxSkills(usableSkills), diagnostics: [] }),

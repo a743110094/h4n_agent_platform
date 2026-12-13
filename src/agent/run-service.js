@@ -145,8 +145,6 @@ export function createRunService({
         const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
         pinnedVersion = existing?.agentVersion || 0
         agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
-        // 角色说明排在最前面：它是这一轮的“你是谁”，项目与记忆是背景
-        if (agent?.systemPrompt) prompts.push(agentSystemPrompt(agent))
       }
 
       let project = null
@@ -421,6 +419,7 @@ export function createRunService({
             await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
             context.agent,
           ),
+          agentPrompt: context.agent?.systemPrompt ? agentSystemPrompt(context.agent) : undefined,
           contextPrompts: context.prompts,
           workspace,
           /**
