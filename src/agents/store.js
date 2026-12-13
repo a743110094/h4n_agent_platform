@@ -106,6 +106,9 @@ function toContent(agentId, snapshot) {
     name: snapshot.name || '',
     description: snapshot.description || '',
     systemPrompt: snapshot.systemPrompt || '',
+    starterPrompts: snapshot.starterPrompts ?? [],
+    welcomeWords: snapshot.welcomeWords ?? '',
+    knowledgeBaseIds: snapshot.knowledgeBaseIds ?? [],
     skills: snapshot.skills || [],
     tools: snapshot.tools || [],
     mcpServerIds: snapshot.mcpServerIds ?? [],
@@ -124,6 +127,21 @@ function cleanContent(patch) {
   }
   if (patch.description !== undefined) out.description = cleanText(patch.description, DESCRIPTION_MAX)
   if (patch.systemPrompt !== undefined) out.systemPrompt = cleanText(patch.systemPrompt, SYSTEM_PROMPT_MAX)
+  for (const key of ['starterPrompts', 'knowledgeBaseIds']) {
+    const list = patch[key]
+    if (list === undefined) continue
+    if (!Array.isArray(list) || !list.every(item => typeof item === 'string' && item.trim())) {
+      throw new Error(key + ' 必须是非空字符串组成的数组')
+    }
+    if (key === 'starterPrompts' && list.length > 5) throw new Error('起始提示词最多 5 条')
+    out[key] = list
+  }
+  if (patch.welcomeWords !== undefined) {
+    if (typeof patch.welcomeWords !== 'string' || [...patch.welcomeWords].length > 200) {
+      throw new Error('欢迎语必须是最多 200 字的文本')
+    }
+    out.welcomeWords = patch.welcomeWords
+  }
   if (patch.skills !== undefined) out.skills = cleanNames(patch.skills, SKILLS_MAX)
   if (patch.tools !== undefined) out.tools = cleanNames(patch.tools, TOOLS_MAX)
   if (patch.mcpServerIds !== undefined) out.mcpServerIds = validateMcpServerIds(patch.mcpServerIds)
@@ -175,8 +193,8 @@ export function createAgentStore({ config, storage, logger = console }) {
   return {
     enabled,
 
-    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [] }) {
-      const content = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds })
+    async create({ username, name, description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', knowledgeBaseIds = [] }) {
+      const content = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
       if (!content.name) throw new Error('agent 名不能为空')
       const now = Date.now()
       const head = {
@@ -211,14 +229,14 @@ export function createAgentStore({ config, storage, logger = console }) {
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
      * 而"不传就当覆盖"正是要消灭的行为。
      */
-    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, mcpServerIds, archived }) {
+    async update({ username, agentId, expectedVersion, name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds, archived }) {
       const id = assertSegment(agentId, 'agentId')
       const want = Number(expectedVersion)
       if (!Number.isInteger(want) || want <= 0) {
         throw new Error('更新 agent 必须带上 version（客户端读到的版本号）')
       }
 
-      const patch = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds })
+      const patch = cleanContent({ name, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
       /** 只改归档时不开新版本：归档不是内容变更，否则 currentVersion 会变成"点过几次归档" */
       const contentChange = Object.keys(patch).length > 0
 
@@ -259,7 +277,7 @@ export function createAgentStore({ config, storage, logger = console }) {
       if (snapshot.description === undefined) snapshot.description = head.description || ''
       // systemPrompt/skills/tools 没改时是**继承上一版**，不是清空
       const previous = await readSnapshot(username, id, want)
-      for (const key of ['systemPrompt', 'skills', 'tools', 'mcpServerIds']) {
+      for (const key of ['systemPrompt', 'skills', 'tools', 'mcpServerIds', 'starterPrompts', 'welcomeWords', 'knowledgeBaseIds']) {
         if (snapshot[key] === undefined && previous) snapshot[key] = previous[key]
       }
       if (snapshot.systemPrompt === undefined) snapshot.systemPrompt = ''

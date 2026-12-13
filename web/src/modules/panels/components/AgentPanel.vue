@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import SidePanel from '@/components/SidePanel.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
@@ -23,7 +23,15 @@ const saving = ref(false)
 const note = ref('')
 const noteWarn = ref(false)
 
-const form = ref({ name: '', description: '', systemPrompt: '', skills: [], tools: [], mcpServerIds: [] })
+const form = ref(null)
+const lists = [
+  { key: 'starterPrompts', label: '起始提示词（按显示顺序，最多 5 条）' },
+  { key: 'knowledgeBaseIds', label: '知识库 ID（不授予访问权限）' },
+]
+const welcomeLength = computed(() => [...(form.value?.welcomeWords || '')].length)
+const valid = computed(() => welcomeLength.value <= 200 && lists.every(({ key }) => form.value[key].every(item => item.trim())))
+let readId = 0
+onBeforeUnmount(() => { readId++ })
 
 const agentId = computed(() => state.agentId)
 const isHistorical = computed(() => Boolean(viewVersion.value) && viewVersion.value !== loaded.value?.currentVersion)
@@ -53,8 +61,11 @@ const toolOptions = Object.entries(TOOL_LABELS)
   .map(([name, label]) => ({ name, label }))
 
 async function reload(version) {
+  const request = ++readId
+  loaded.value = null
   if (!agentId.value) return
-  const record = await loadAgent(agentId.value, version)
+  const record = await loadAgent(agentId.value, version || undefined)
+  if (request !== readId) return
   if (!record) {
     // 那一版被清理了（服务端只留最近若干版）。退回当前版本，并说清楚为什么
     if (version) {
@@ -65,8 +76,11 @@ async function reload(version) {
     return
   }
   loaded.value = record
-  viewVersion.value = version || 0
+  viewVersion.value = record.version || version || 0
   form.value = {
+    welcomeWords: record.welcomeWords ?? '',
+    starterPrompts: [...(record.starterPrompts ?? [])],
+    knowledgeBaseIds: [...(record.knowledgeBaseIds ?? [])],
     name: record.name || '',
     description: record.description || '',
     systemPrompt: record.systemPrompt || '',
@@ -78,11 +92,15 @@ async function reload(version) {
 
 // 选中换了 / 面板每次打开都重新取：列表里只有头记录，正文得单独拿
 watch([() => state.panel, agentId], ([panel]) => {
-  if (panel !== 'agent') return
+  if (panel !== 'agent') { readId++; loaded.value = null; return }
   note.value = ''
   noteWarn.value = false
   reload(0)
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
+
+function moveUp(list, index) {
+  list.splice(index - 1, 0, ...list.splice(index, 1))
+}
 
 function toggle(list, name) {
   const index = list.indexOf(name)
@@ -92,11 +110,15 @@ function toggle(list, name) {
 
 async function onSave() {
   const head = loaded.value
-  if (!head) return
+  if (!head || saving.value || isHistorical.value || !valid.value) return
+  const request = readId
   saving.value = true
   note.value = ''
   try {
     const result = await saveAgent(head.id, {
+      welcomeWords: form.value.welcomeWords,
+      starterPrompts: [...form.value.starterPrompts],
+      knowledgeBaseIds: [...form.value.knowledgeBaseIds],
       name: form.value.name.trim(),
       description: form.value.description.trim(),
       systemPrompt: form.value.systemPrompt,
@@ -105,6 +127,7 @@ async function onSave() {
       tools: form.value.tools,
     }, head.currentVersion)
 
+    if (request !== readId) return
     if (result.conflict) {
       /**
        * 别人先改了。**不自动合并也不自动重试** —— 那等于把对方刚写的内容盖掉。
@@ -116,9 +139,9 @@ async function onSave() {
       return
     }
     if (!result.ok) return
-    await reload(0)
     note.value = '已保存为新版本'
     noteWarn.value = false
+    await reload(0)
   } finally {
     saving.value = false
   }
@@ -185,6 +208,20 @@ async function onDelete() {
         <input v-model="form.description" type="text" placeholder="可选" :disabled="isHistorical" />
       </label>
 
+      <label class="field">
+        <span>欢迎语（{{ welcomeLength }} / 200 字）</span>
+        <textarea v-model="form.welcomeWords" rows="2" :disabled="isHistorical" />
+      </label>
+      <div v-for="list in lists" :key="list.key" class="field">
+        <span>{{ list.label }}</span>
+        <div v-for="(_, i) in form[list.key]" :key="i" class="starter-row">
+          <textarea v-model="form[list.key][i]" rows="1" :aria-label="`${list.label} ${i + 1}`" :disabled="isHistorical" />
+          <button v-if="!isHistorical && list.key === 'starterPrompts'" type="button" class="ghost-btn" :disabled="!i" @click="moveUp(form.starterPrompts, i)">上移</button>
+          <button v-if="!isHistorical" type="button" class="ghost-btn" @click="form[list.key].splice(i, 1)">移除</button>
+        </div>
+        <button v-if="!isHistorical" type="button" class="ghost-btn" :disabled="list.key === 'starterPrompts' && form.starterPrompts.length >= 5" @click="form[list.key].push('')">添加</button>
+      </div>
+
       <McpBindings v-model="form.mcpServerIds" :disabled="isHistorical" />
       <label class="field grow">
         <span>角色提示（每一轮都进系统提示）</span>
@@ -241,7 +278,7 @@ async function onDelete() {
           v-if="!isHistorical"
           type="button"
           class="primary-btn"
-          :disabled="saving"
+          :disabled="saving || !valid"
           @click="onSave"
         >
           {{ saving ? '保存中…' : '保存为新版本' }}
@@ -322,6 +359,8 @@ async function onDelete() {
   line-height: 1.65;
   resize: none;
 }
+.starter-row { display: flex; gap: 6px; }
+.field:not(.grow) textarea { min-height: 0; resize: vertical; }
 .field input:focus,
 .field textarea:focus {
   border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--border));

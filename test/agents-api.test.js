@@ -133,6 +133,31 @@ describe('增删改查', () => {
 })
 
 describe('版本与乐观锁', () => {
+  test('起始配置按版本保存，拒绝无效输入且兼容旧快照', async () => {
+    const fields = { starterPrompts: ['一', '二', '三', '四', '五'], welcomeWords: '👋'.repeat(200), knowledgeBaseIds: ['kb1'] }
+    const created = await api.post('/v1/agents', { name: '助手', ...fields })
+    assert.equal(created.status, 201)
+    const id = created.body.agent.id
+    const url = `/v1/agents/${id}`
+    for (const invalid of [{ starterPrompts: [...fields.starterPrompts, '六'] }, { welcomeWords: fields.welcomeWords + '你' }, { starterPrompts: [' '] }, { knowledgeBaseIds: [1] }, { knowledgeBaseIds: 'kb1' }, { welcomeWords: null }]) {
+      assert.equal((await api.patch(url, { version: 1, ...invalid })).status, 400)
+    }
+    const updated = await api.patch(url, { version: 1, name: '助手二' })
+    assert.equal(updated.status, 200)
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(updated.body.agent[key], value)
+    const empty = { starterPrompts: [], welcomeWords: '', knowledgeBaseIds: [] }
+    assert.equal((await api.patch(url, { version: 2, ...empty })).status, 200)
+    const latest = (await api.get(url)).body.agent
+    const old = (await api.get(`${url}?version=1`)).body.agent
+    for (const key of Object.keys(fields)) {
+      assert.deepEqual(latest[key], empty[key])
+      assert.deepEqual(old[key], fields[key])
+    }
+    await testStorage.mapFor('agent_versions', 'u1').put(`${id}@1`, { name: '旧快照', version: 1 })
+    const legacy = (await api.get(`${url}?version=1`)).body.agent
+    for (const key of Object.keys(fields)) assert.deepEqual(legacy[key], empty[key])
+  })
+
   test('MCP bindings validate catalog membership and remain versioned', async () => {
     const forged = { name: 'x', username: 'u1', mcpServerIds: ['docs'] }
     assert.equal((await api.post('/v1/agents', forged, 'u2')).status, 400)

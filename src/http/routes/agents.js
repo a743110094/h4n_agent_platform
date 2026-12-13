@@ -44,6 +44,9 @@ export function createAgentRoutes({ agents, config, mcp }) {
           skills: body.skills,
           tools: body.tools,
           mcpServerIds: await bindings(subject.username, body.mcpServerIds),
+          starterPrompts: body.starterPrompts,
+          welcomeWords: body.welcomeWords,
+          knowledgeBaseIds: body.knowledgeBaseIds,
         })
         return sendJson(res, 201, { ok: true, agent })
       } catch (error) {
@@ -82,6 +85,9 @@ export function createAgentRoutes({ agents, config, mcp }) {
           skills: body.skills,
           tools: body.tools,
           mcpServerIds: await bindings(subject.username, body.mcpServerIds),
+          starterPrompts: body.starterPrompts,
+          welcomeWords: body.welcomeWords,
+          knowledgeBaseIds: body.knowledgeBaseIds,
           archived: body.archived,
         })
         if (!updated) throw Errors.notFound('agent 不存在')

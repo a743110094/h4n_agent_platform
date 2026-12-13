@@ -9,7 +9,7 @@ import UserMessage from '@/modules/chat/components/UserMessage.vue'
 import { buildDebugBundle, copyToClipboard } from '@/lib/debug-bundle.js'
 import { getRecentEvents, getStreamTrace } from '@/lib/api.js'
 import {
-  clearActiveSession, currentSession, hideBanner, setModel, state, threadTitle, togglePanel,
+  clearActiveSession, currentAgent, currentSession, hideBanner, loadAgent, saveDraft, setModel, state, threadTitle, togglePanel,
 } from '@/stores/app.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { formatTokens } from '@/lib/format.js'
@@ -19,6 +19,19 @@ const previewFile = ref(null)
 const copiedDebug = ref(false)
 
 const turns = computed(() => (state.live ? [...state.turns, state.live] : state.turns))
+
+const starter = ref(null)
+// Only an unsent conversation uses the selected head. Existing sessions are version-pinned.
+const newEmpty = computed(() => state.pendingNew && !state.loadingSession && !turns.value.length)
+watch([newEmpty, () => state.activeKey, () => state.agentId, () => currentAgent()?.currentVersion],
+  async ([empty, , id, version], _, onCleanup) => {
+    starter.value = null
+    if (!empty || !id || !version) return
+    let active = true
+    onCleanup(() => { active = false })
+    const record = await loadAgent(id, version)
+    if (active) starter.value = record
+  }, { immediate: true })
 
 const HERO_SAMPLES = [
   { icon: 'book', title: '总结最近会议', prompt: '帮我总结本周的会议纪要，按项目分组列出结论和待办。' },
@@ -101,8 +114,9 @@ async function onClear() {
   if (ok) await clearActiveSession()
 }
 
-function useSample(sample) {
-  state.draft = sample.prompt
+function usePrompt(prompt) {
+  state.draft = prompt
+  saveDraft()
 }
 </script>
 
@@ -188,15 +202,18 @@ function useSample(sample) {
 
       <div v-else-if="!turns.length" class="hero">
         <div class="hero-logo"><AppIcon name="sparkle" :size="26" filled /></div>
-        <h2>有什么可以帮你？</h2>
+        <h2>{{ starter?.welcomeWords || '有什么可以帮你？' }}</h2>
         <p>会话、技能与沙盒执行都在服务端，换台设备打开还是这些对话。</p>
-        <div class="hero-grid">
+        <div v-if="starter?.starterPrompts?.length" class="hero-grid">
+          <button v-for="(prompt, i) in starter.starterPrompts" :key="i" type="button" class="hero-card" @click="usePrompt(prompt)">{{ prompt }}</button>
+        </div>
+        <div v-else class="hero-grid">
           <button
             v-for="sample in HERO_SAMPLES"
             :key="sample.title"
             type="button"
             class="hero-card"
-            @click="useSample(sample)"
+            @click="usePrompt(sample.prompt)"
           >
             <span class="hero-card-head"><AppIcon :name="sample.icon" :size="15" />{{ sample.title }}</span>
             <span class="hero-card-body">{{ sample.prompt }}</span>
