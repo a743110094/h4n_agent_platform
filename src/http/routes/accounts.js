@@ -29,7 +29,7 @@ import { handleAdminMcp } from './mcp.js'
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, mcp }) {
+export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp }) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -113,6 +113,8 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     /* ── 以下要管理员 ── */
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
+    const diagnosticRun = /^\/v1\/admin\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
+    if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], null, url.searchParams))
     if (url.pathname === '/v1/admin/mcp') return handleAdminMcp({ req, res, username: subject.username, mcp, config, sendJson, readJsonBody })
 
     /**

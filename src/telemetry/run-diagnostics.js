@@ -1,0 +1,78 @@
+import { sessionMetrics } from './session-metrics.js'
+import { Errors } from '../errors.js'
+
+const knownTools = new Set(['bash', 'read', 'write', 'edit', 'workstation_browser', 'web_search'])
+const codes = new Set(['MODEL_ERROR', 'ABORTED','UNAUTHENTICATED', 'FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'CONFLICT', 'BUSY', 'RATE_LIMITED', 'UPSTREAM', 'TIMEOUT', 'INTERNAL'])
+const safeCode = code => codes.has(code) ? code : 'INTERNAL'
+
+function sanitize(type, data) {
+  switch (type) {
+    case 'usage': return Object.fromEntries(['input', 'output', 'cacheRead'].map(k => [k, Number.isSafeInteger(data[k]) && data[k] >= 0 ? data[k] : null]))
+    case 'tool_call': case 'tool_result': return { toolName: knownTools.has(data.toolName) ? data.toolName : 'other', ...(type === 'tool_result' ? { isError: data.isError === true } : {}) }
+    case 'text_end': return ['error', 'aborted', 'length'].includes(data.stopReason) ? { stopReason: data.stopReason } : null
+    case 'compaction': return ['start', 'end'].includes(data.state) ? { state: data.state } : null
+    case 'error': return { code: safeCode(data.code) }
+    case 'lease_conflict': case 'sse_gap': return {}
+    default: return null
+  }
+}
+
+export function createRunDiagnostics(client, logger, modelStore, currency) {
+  // Serialize writes per run, without making the live stream wait for storage.
+  const pending = new Map()
+  function enqueue(id, fn) {
+    const task = (pending.get(id) || Promise.resolve()).then(fn).catch(() => logger.warn('Run diagnostics write failed', { runId: id }))
+    pending.set(id, task)
+    task.then(() => { if (pending.get(id) === task) pending.delete(id) })
+    return task
+  }
+  return {
+    start(data) { return enqueue(data.runId, () => client.cloudTaskRun.create({ data: { ...data, status: 'running' } })) },
+    finish(runId, code) {
+      const data = { endedAt: new Date(), status: code ? 'error' : 'ok', errorCode: code ? safeCode(code) : null }
+      return enqueue(runId, () => client.cloudTaskRun.update({ where: { runId }, data }))
+    },
+    event(runId, eventType, data = {}) {
+      const details = sanitize(eventType, data)
+      if (!details) return
+      const source = ['error', 'lease_conflict', 'sse_gap'].includes(eventType) ? 'platform' : 'sdk'
+      const occurredAt = new Date()
+      return enqueue(runId, () => client.runEvent.create({ data: { runId, occurredAt, source, eventType, details } }))
+    },
+    async cleanup() { return client.runEvent.deleteMany({ where: { occurredAt: { lt: new Date(Date.now() - 30 * 86400000) } } }) },
+    async session(username, sessionKey, params) {
+      const limit = Number(params.get('limit') ?? 50)
+      if (!sessionKey || !Number.isInteger(limit) || limit < 1 || limit > 100) throw Errors.badRequest('Invalid session pagination')
+      let after
+      if (params.has('cursor')) {
+        try {
+          const [stamp, id] = JSON.parse(params.get('cursor'))
+          const time = new Date(stamp)
+          if (time.toISOString() !== stamp || typeof id !== 'string' || !id || id.length > 64) throw Error()
+          after = { OR: [{ startedAt: { gt: time } }, { startedAt: time, runId: { gt: id } }] }
+        } catch { throw Errors.badRequest('Invalid session cursor') }
+      }
+      const [summary, rows, entries] = await client.$transaction([
+        client.$queryRaw`SELECT count(*)::text AS runs, count(u.run_id)::text AS covered, coalesce(sum(u.input_tokens),0)::text AS input, coalesce(sum(u.output_tokens),0)::text AS output, coalesce(sum(u.cache_read_tokens),0)::text AS "cacheRead" FROM ap_cloud_task_run r LEFT JOIN ap_usage u ON u.run_id=r.run_id AND u.username=r.username WHERE r.username=${username} AND r.session_key=${sessionKey}`,
+        client.cloudTaskRun.findMany({ where: { username, sessionKey, ...after }, orderBy: [{ startedAt: 'asc' }, { runId: 'asc' }], take: limit + 1, select: { runId: true, startedAt: true, status: true, modelId: true } }),
+        client.cloudSessionEntry.findMany({ where: { username, sessionKey }, orderBy: { seq: 'asc' }, select: { payload: true } }),
+      ], { isolationLevel: 'RepeatableRead' })
+      const runs = rows.slice(0, limit), last = runs.at(-1)
+      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), currency), runs, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
+    },
+    async page(runId, username, params) {
+      const cursor = params.get('afterSeq') ?? params.get('cursor'), limit = Number(params.get('limit') ?? 50)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100 || (cursor !== null && (!/^\d{1,19}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n))) throw Errors.badRequest('Invalid diagnostics pagination')
+      const run = await client.cloudTaskRun.findFirst({ where: username === null ? { runId } : { runId, username }, select: { runId: true, status: true, traceId: true, startedAt: true, endedAt: true, errorCode: true } })
+      if (!run) throw Errors.notFound('Run not found')
+      const [usage, rows] = await Promise.all([
+        client.usage.findUnique({ where: { runId }, select: { inputTokens: true, outputTokens: true, cacheReadTokens: true } }),
+        client.runEvent.findMany({ where: { runId, ...(cursor ? { seq: { gt: BigInt(cursor) } } : {}) }, orderBy: { seq: 'asc' }, take: limit + 1, select: { seq: true, occurredAt: true, source: true, eventType: true, details: true } }),
+      ])
+      if (!run.traceId) delete run.traceId
+      if (!run.errorCode) delete run.errorCode
+      const events = rows.slice(0, limit).map(row => ({ ...row, seq: String(row.seq) }))
+      return { ok: true, run, usage: usage && { input: Number(usage.inputTokens), output: Number(usage.outputTokens), cacheRead: Number(usage.cacheReadTokens) }, events, nextCursor: rows.length > limit ? events.at(-1).seq : null }
+    },
+  }
+}

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { api } from '@/lib/api.js'
+import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
 import { askConfirm } from '@/lib/dialog.js'
@@ -41,6 +42,8 @@ import {
  * 两者在**模型的可用范围**那一格上交汇。
  */
 
+const lookup = ref('')
+const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
 
 /**
@@ -716,6 +719,14 @@ function partialNote(row) {
         </button>
       </div>
     </header>
+    <details class="admin-diagnostics">
+      <summary>查询运行诊断</summary>
+      <form @submit.prevent="selectedRun = lookup.trim()">
+        <label>运行 ID <input v-model="lookup" required></label>
+        <button type="submit" :disabled="!lookup.trim()">查询</button>
+      </form>
+      <RunDiagnostics v-if="selectedRun" :key="selectedRun" :run-id="selectedRun" admin />
+    </details>
 
     <section class="ad-body">
       <p v-if="state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>

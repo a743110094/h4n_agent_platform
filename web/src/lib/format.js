@@ -60,6 +60,12 @@ export function formatTurnStats(stats) {
  * 980k 和 1.1M 摆成看起来差不多的两个短字符串，而它们差一个量级。
  * 表格里配 `tabular-nums`，位数对齐之后长短本身就是信息。
  */
+export function compactCount(n) {
+  if (n == null) return '未采集'
+  const scale = n > 1e6 ? 1e6 : n > 1000 ? 1000 : 1
+  return (n / scale).toLocaleString('en-US', { maximumFractionDigits: 1, useGrouping: false }) + (scale === 1e6 ? 'M' : scale === 1000 ? 'K' : '')
+}
+
 export function formatTokens(n) {
   const value = Number(n) || 0
   return value.toLocaleString('en-US')

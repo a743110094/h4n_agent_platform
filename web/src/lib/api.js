@@ -286,6 +286,8 @@ const q = (params) => {
 }
 
 export const api = {
+  sessionObservability: (sessionKey, cursor) => request(`/v1/session-observability${q({ sessionKey, cursor: cursor ?? undefined })}`),
+  runDiagnostics: (runId, admin, afterSeq) => request(`/v1/${admin ? 'admin/' : ''}runs/${encodeURIComponent(runId)}/diagnostics${q({ afterSeq: afterSeq ?? undefined, limit: 50 })}`),
   getMcpCatalog: () => request('/v1/mcp/catalog'),
   getMcp: () => request('/v1/admin/mcp'),
   putMcp: (body) => request('/v1/admin/mcp', { method: 'PUT', body }),

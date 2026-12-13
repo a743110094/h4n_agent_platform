@@ -160,5 +160,22 @@ model CloudTaskRun {
 
   @@index([username, startedAt(sort: Desc)], map: "idx_username_started")
   @@index([scheduleId, startedAt(sort: Desc)], map: "idx_schedule")
+  traceId        String?   @map("trace_id") @db.VarChar(128)
+  events         RunEvent[]
+
   @@map("ap_cloud_task_run")
+}
+
+model RunEvent {
+  runId      String       @map("run_id") @db.VarChar(64)
+  seq        BigInt       @default(autoincrement())
+  occurredAt DateTime     @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  source     String       @db.VarChar(32)
+  eventType  String       @map("event_type") @db.VarChar(64)
+  details    Json         @db.JsonB
+  run        CloudTaskRun @relation(fields: [runId], references: [runId], onDelete: Cascade)
+
+  @@id([runId, seq])
+  @@index([occurredAt], map: "idx_run_event_expiry")
+  @@map("ap_run_event")
 }

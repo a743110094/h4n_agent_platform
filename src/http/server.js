@@ -217,7 +217,7 @@ async function serveStatic(res, pathname, { webDir, confineTo = webDir } = {}) {
 export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
-  artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
+  artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
   mcp = null, agents = null, mailer = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
@@ -251,7 +251,7 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, mcp })
+  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp })
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -334,7 +334,7 @@ export function createServer({
     const reqLogger = logger.child({ requestId, traceId })
 
     try {
-      await route({ req, res, url, reqLogger })
+      await route({ req, res, url, reqLogger, traceId })
     } catch (error) {
       const appError = toAppError(error)
       if (appError.status >= 500) reqLogger.error('请求失败', { path: url.pathname, code: appError.code, message: appError.message })
@@ -344,7 +344,7 @@ export function createServer({
     }
   })
 
-  async function route({ req, res, url, reqLogger }) {
+  async function route({ req, res, url, reqLogger, traceId }) {
     // ---------- 无需身份 ----------
     if (url.pathname === '/healthz') {
       return sendJson(res, 200, {
@@ -878,6 +878,9 @@ export function createServer({
      * **位置不能动**：它要在鉴权之后（每条都要 subject），
      * 而 `/v1/admin/` 的前缀匹配又要早于下面那些具体路径。
      */
+    if (req.method === 'GET' && url.pathname === '/v1/session-observability' && diagnostics) return sendJson(res, 200, await diagnostics.session(subject.username, url.searchParams.get('sessionKey'), url.searchParams))
+    const diagnosticRun = /^\/v1\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
+    if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
     if (await accountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发
@@ -1176,6 +1179,7 @@ export function createServer({
       const stream = openSse(res)
       try {
         await runService.execute({
+          traceId,
           subject,
           sessionKey,
           prompt: body.prompt || '',
@@ -1302,6 +1306,7 @@ export function createServer({
        * 前端收到这一帧就去重新加载会话。
        */
       if (subscription.truncated) {
+        diagnostics?.event(runId, 'sse_gap')
         stream.current.send('resync', { runId, reason: 'buffer-truncated' })
         stream.current.end()
         subscription.unsubscribe()

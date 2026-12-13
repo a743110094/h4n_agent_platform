@@ -6,6 +6,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { newId } from '../trace.js'
 import { Errors } from '../errors.js'
 import { isAbnormalStop } from '../stop-reason.js'
 import { runTurn } from './run-turn.js'
@@ -22,7 +23,7 @@ import { generateTitle } from '../sessions/title.js'
 export function createRunService({
   config, logger, store, sandbox, broker, metrics, workspace = null,
   skillManager = null, memory = null, memoryCapture = null, projects = null, crons = null,
-  artifacts = null, usage = null, registry = null, quota = null, agents = null, mcp = null,
+  artifacts = null, usage = null, diagnostics = null, registry = null, quota = null, agents = null, mcp = null,
 }) {
   const active = new Map() // runId -> { username, abort, startedAt, source }
   const perUser = new Map() // username -> count
@@ -253,7 +254,7 @@ export function createRunService({
      */
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '',
-      source = 'api', onFrame = () => {},
+      source = 'api', traceId = newId('trace'), onFrame = () => {},
     }) {
       const { username } = subject
       const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
@@ -285,12 +286,15 @@ export function createRunService({
        * 缓冲里还不存在的序号，然后带着它回来问一段谁也给不出的历史。
        */
       const emit = (type, data) => {
+        diagnostics?.event(runId, type, data)
         const seq = runRegistry?.append(runId, type, data) || 0
         onFrame(type, data, seq)
       }
 
+      let modelError = null
       const startedAt = Date.now()
       try {
+        diagnostics?.start({ runId, username, sessionKey, source, traceId, startedAt: new Date(startedAt) })
         emit('run_start', { runId, sessionKey })
 
         const access = await broker.getLlmAccess(subject)
@@ -323,7 +327,7 @@ export function createRunService({
         // 沙盒会话在这里创建而不是在 runTurn 里：工具（如 workstation_browser）也要用它，
         // 两边必须是同一个租约，否则浏览器开在一个副本、bash 跑在另一个副本上。
         // 租约仍然是懒申请的，真正用到才占槽位；释放由 runTurn 的 finally 负责。
-        const sandboxSession = sandbox?.createSession ? sandbox.createSession({ runId, username }) : sandbox
+        const sandboxSession = sandbox?.createSession ? sandbox.createSession({ runId, username, sessionKey, onLeaseConflict: () => diagnostics?.event(runId, 'lease_conflict') }) : sandbox
 
         /**
          * 项目指令与长期记忆。
@@ -442,6 +446,7 @@ export function createRunService({
           // 截断这类问题在服务端也要留痕：等用户来报"助手变笨了"太晚了，
           // 而且他们没法把 stopReason 描述出来。只记原因，不记任何正文。
           onFrame: (type, data) => {
+            if (type === 'text_end') modelError = ({ error: 'MODEL_ERROR', aborted: 'ABORTED' })[data?.stopReason] || null
             if (type === 'text_end' && isAbnormalStop(data?.stopReason)) {
               runLogger.warn('模型输出非正常结束', {
                 stopReason: data.stopReason,
@@ -583,11 +588,13 @@ export function createRunService({
           }
         }
 
+        diagnostics?.finish(runId, modelError)
         return result
       } catch (error) {
         const durationMs = Date.now() - startedAt
         metrics?.recordRun({ username, source, status: error.code || 'ERROR', durationMs })
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
+        diagnostics?.finish(runId, error.code || 'INTERNAL')
         emit('error', { runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable) })
         throw error
       } finally {

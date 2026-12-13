@@ -13,6 +13,7 @@ import { createSessionStore } from './sessions/store.js'
 import { createWorkspaceStore } from './workspace/store.js'
 import { createSkillManager, createDisabledSkillManager } from './workspace/skill-manager.js'
 import { createSandbox } from './sandbox/client.js'
+import { createRunDiagnostics } from './telemetry/run-diagnostics.js'
 import { createRunService } from './agent/run-service.js'
 import { createRunRegistry } from './agent/run-registry.js'
 import { createMetrics } from './telemetry/metrics.js'
@@ -88,6 +89,10 @@ async function main() {
    * Token 用量台账。与 metrics 并存不是重复：metrics 是进程内的、看这一刻的健康度，
    * 这张台账落库、跨重启跨副本，回答的是"这个月谁烧了多少"（见文件头）。
    */
+  const diagnostics = createRunDiagnostics(storage.client, logger, modelStore, config.limits.usageCurrency)
+  const pruneDiagnostics = () => diagnostics.cleanup().catch(() => logger.warn('Run diagnostics cleanup failed'))
+  pruneDiagnostics()
+  const diagnosticsTimer = setInterval(pruneDiagnostics, 86400000).unref()
   const usage = createUsageStore({ storage, logger })
 
   /**
@@ -175,7 +180,7 @@ async function main() {
 
   const runService = createRunService({
     config, logger, store, sandbox, broker, metrics, workspace, skillManager,
-    memory, memoryCapture, projects, crons, artifacts, usage, quota, registry: runRegistry, agents, mcp,
+    memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp,
   })
   // 调度器要用 runService，所以只能排在它后面建
   const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
@@ -183,7 +188,7 @@ async function main() {
     // llmInfoClient 不传给 HTTP 层 —— 模型清单是经 broker 拿的（见 /v1/models），
     // 它只是 passthrough broker 的内部依赖
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
-    memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, modelStore, groups,
+    memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
     mailer,
   })
@@ -268,6 +273,7 @@ async function main() {
     await app.close()
     await store.close?.()
     // 连接池最后关：上面那些 close 还可能在写最后几笔
+    clearInterval(diagnosticsTimer)
     await storage.close?.()
     logger.info('已停机')
     process.exit(0)

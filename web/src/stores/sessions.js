@@ -81,6 +81,7 @@ export function toTurns(messages = []) {
       turns.push(turn)
     }
     // 服务端把统计挂在一轮的最后一条 assistant 消息上，正好落到这一轮的 turn 上
+    if (message.runId || message.turnStats?.runId) turn.runId = message.runId || message.turnStats.runId
     if (message.turnStats) {
       turn.meta = formatTurnStats(message.turnStats)
       turn.stats = message.turnStats // 原始数字留给「复制调试信息」

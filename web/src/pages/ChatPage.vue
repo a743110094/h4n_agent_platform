@@ -1,4 +1,5 @@
 <script setup>
+import SessionObservability from '@/components/SessionObservability.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
@@ -134,6 +135,7 @@ function usePrompt(prompt) {
       </button>
 
       <h1 class="thread-title">{{ threadTitle() }}</h1>
+      <SessionObservability v-if="state.activeKey" :key="state.activeKey" :session-key="state.activeKey" />
 
       <div class="thread-actions">
         <!--
@@ -264,6 +266,7 @@ function usePrompt(prompt) {
 }
 
 .thread-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;

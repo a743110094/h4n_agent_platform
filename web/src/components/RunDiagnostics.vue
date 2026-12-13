@@ -1,0 +1,57 @@
+<script setup>
+import { onMounted, ref } from 'vue'
+import { compactCount } from '@/lib/format.js'
+import { api } from '@/lib/api.js'
+
+const props = defineProps({ runId: { type: String, required: true }, admin: Boolean })
+const run = ref(null), usage = ref(null), events = ref([]), cursor = ref(null)
+const busy = ref(false), failed = ref(false)
+async function load() {
+  if (busy.value) return
+  busy.value = true
+  failed.value = false
+  try {
+    const page = await api.runDiagnostics(props.runId, props.admin, cursor.value)
+    events.value.push(...page.events)
+    run.value = page.run
+    usage.value = page.usage
+    cursor.value = page.nextCursor
+  } catch {
+    failed.value = true
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(load)
+</script>
+
+<template>
+  <section class="diagnostics" aria-label="运行诊断">
+    <p role="status">{{ busy ? '正在加载诊断…' : failed ? '无法加载诊断，请检查运行 ID 或访问权限。' : `已加载 ${compactCount(events.length)} 条事件` }}</p>
+    <template v-if="run">
+      <p>运行 ID：{{ run.runId }} · 状态：{{ run.status }}</p>
+      <p>开始：{{ run.startedAt ?? '未记录' }} · 结束：{{ run.endedAt ?? '未记录' }}</p>
+      <p v-if="run.traceId">追踪 ID：{{ run.traceId }}</p>
+      <p v-if="run.errorCode">错误码：{{ run.errorCode }}</p>
+      <p v-if="usage">用量：输入 {{ compactCount(usage.input) }} · 输出 {{ compactCount(usage.output) }} · 缓存读取 {{ compactCount(usage.cacheRead) }}</p>
+      <p v-else>用量：未采集</p>
+      <ol v-if="events.length" aria-label="诊断事件">
+        <li v-for="event in events" :key="event.seq">
+          #{{ event.seq }} · {{ event.occurredAt }} · {{ event.source }} · {{ event.eventType }}
+          <code v-if="event.details && Object.keys(event.details).length">{{ JSON.stringify(event.details) }}</code>
+        </li>
+      </ol>
+      <p v-else>暂无诊断事件</p>
+    </template>
+    <button class="ghost-btn" v-if="failed || cursor !== null" type="button" :disabled="busy" @click="load">{{ failed ? '重试' : '加载更多事件' }}</button>
+  </section>
+</template>
+
+<style scoped>
+.diagnostics { padding: 12px 14px; margin: 0 0 8px; border-radius: var(--radius-sm); background: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.diagnostics p { margin: 4px 0; }
+.diagnostics [role=status] { color: var(--muted-foreground); font-size: 12px; }
+.diagnostics ol { list-style: none; padding: 0; }
+.diagnostics li { padding: 5px 10px; border-left: 2px solid var(--border); }
+.diagnostics code { display: block; font: 12px/1.6 var(--font-mono); color: var(--muted-foreground); white-space: pre-wrap; }
+</style>
