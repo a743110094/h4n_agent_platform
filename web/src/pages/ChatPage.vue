@@ -27,7 +27,13 @@ const newEmpty = computed(() => state.pendingNew && !state.loadingSession && !tu
 watch([newEmpty, () => state.activeKey, () => state.agentId, () => currentAgent()?.currentVersion],
   async ([empty, , id, version], _, onCleanup) => {
     starter.value = null
-    if (!empty || !id || !version) return
+    if (!empty) return
+    if (id.startsWith('market_')) {
+      const card = currentAgent()
+      starter.value = card && { welcomeWords: card.name, starterPrompts: card.taskExample ? [card.taskExample] : [] }
+      return
+    }
+    if (!id || !version) return
     let active = true
     onCleanup(() => { active = false })
     const record = await loadAgent(id, version)

@@ -24,6 +24,7 @@ const menuOpen = ref(false)
 const agentName = computed(() => {
   const id = props.session.agentId
   if (!id) return ''
+  if (id.startsWith('market_')) return state.marketAgents.find(agent => agent.id === id)?.name || '市场智能体（暂不可用）'
   return state.agents.find((agent) => agent.id === id)?.name || '已删除的智能体应用'
 })
 

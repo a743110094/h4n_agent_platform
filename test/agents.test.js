@@ -26,6 +26,42 @@ const makeStore = () => createAgentStore({
   logger: silentLogger,
 })
 
+test('market snapshots are owner-published, durable, and independently projected', async () => {
+  const agents = makeStore()
+  const created = await agents.create({ username: 'alice', name: 'Public', systemPrompt: 'secret',
+    starterPrompts: ['Example'], knowledgeBaseIds: ['private'], mcpServerIds: ['private'], skills: ['private'] })
+  const args = { username: 'alice', agentId: created.id, version: 1 }
+  const id = `market_${created.id}`
+  assert.deepEqual(await agents.listMarket(), [])
+  await assert.rejects(agents.publish({ ...args, username: 'bob' }), { status: 404 })
+  await assert.rejects(agents.publish({ ...args, version: 0 }), { status: 400 })
+  await assert.rejects(agents.publish({ ...args, version: 2 }), { status: 409 })
+  const card = await agents.publish(args)
+  assert.deepEqual(card, { id, sourceAgentId: created.id, author: 'alice', name: 'Public', description: '',
+    domain: '', tags: [], taskExample: 'Example', createdAt: created.createdAt, currentVersion: 1, featured: false })
+  await agents.update({ ...args, expectedVersion: 1, name: 'Draft' })
+  await testStorage.mapFor('agent_versions', 'alice').delete(`${created.id}@1`)
+  assert.deepEqual(await makeStore().listMarket(), [card])
+  const runtime = await agents.resolveForRun({ username: 'bob', agentId: id })
+  assert.equal(runtime.id, id)
+  assert.equal(runtime.systemPrompt, 'secret')
+  assert.deepEqual(runtime.knowledgeBaseIds, [])
+  await agents.setMarketFeatured({ id: '', featured: true })
+  await agents.setMarketFeatured({ id, featured: true })
+  assert.equal(await makeStore().presetFeatured(), true)
+  assert.deepEqual(await agents.publish({ ...args, version: 2 }), { ...card, name: 'Draft', currentVersion: 2, featured: true })
+  // Simulate a legacy cross-owner source ID collision, not just an absent private head.
+  for (const [collection, key] of [['agents', created.id], ['agent_versions', `${created.id}@2`]]) {
+    await testStorage.mapFor(collection, 'bob').put(key, await testStorage.mapFor(collection, 'alice').get(key))
+  }
+  await assert.rejects(agents.publish({ ...args, username: 'bob', version: 2 }), { status: 409 })
+  await assert.rejects(agents.unpublish({ ...args, username: 'bob' }), { status: 404 })
+  await agents.remove(args)
+  assert.deepEqual(await agents.listMarket(), [])
+  await assert.rejects(agents.resolveForRun({ username: 'bob', agentId: id }), { status: 404 })
+  await assert.rejects(agents.publish({ ...args, username: 'bob', version: 2 }), { status: 409 })
+})
+
 describe('增删改查', () => {
   test('建了能查到，列表按最近更新排序', async () => {
     const agents = makeStore()

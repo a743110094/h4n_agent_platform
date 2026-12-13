@@ -263,7 +263,7 @@ export function createServer({
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
-  const agentRoutes = createAgentRoutes({ agents, config, mcp, diagnostics, runService, logger })
+  const agentRoutes = createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
 
   /**
@@ -882,6 +882,8 @@ export function createServer({
     if (req.method === 'GET' && url.pathname === '/v1/session-observability' && diagnostics) return sendJson(res, 200, await diagnostics.session(subject.username, url.searchParams.get('sessionKey'), url.searchParams))
     const diagnosticRun = /^\/v1\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
+    // The agent router owns /v1/admin/agent-market/featured and checks the stored role.
+    if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
     if (await accountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发
@@ -1075,11 +1077,12 @@ export function createServer({
          */
         if (body.agentId !== undefined) {
           const agentId = String(body.agentId || '')
-          const clean = agentId && (await agents?.get({ username: subject.username, agentId }))
-          if (agentId && !clean) throw Errors.notFound(`agent 不存在：${agentId}`)
+          const currentVersion = agentId.startsWith('market_')
+            ? (await agents?.listMarket())?.find(card => card.id === agentId)?.currentVersion
+            : agentId && (await agents?.get({ username: subject.username, agentId }))?.head.currentVersion
+          if (agentId && !currentVersion) throw Errors.notFound(`agent 不存在：${agentId}`)
           patch.agentId = agentId
-          // 指向当时那一版：agent 之后改了，老会话不会静默变成新角色
-          patch.agentVersion = clean ? clean.head.currentVersion : 0
+          patch.agentVersion = currentVersion || 0
         }
         if (Object.keys(patch).length === 2) {
           throw Errors.badRequest('没有可更新的字段（title / pinned / archived / projectId / agentId）')
@@ -1120,7 +1123,6 @@ export function createServer({
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
     if (await projectRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
     if (await mcpRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
-    if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
 
     /* ─────────────── 长期记忆 ─────────────── */
 

@@ -111,6 +111,9 @@ export const state = reactive({
   // ── Agent ──
   /** 可用的 agent 清单（只含头记录：名字、当前版本号） */
   agents: [],
+  marketAgents: [],
+  agentMarketStatus: 'idle',
+  marketUsageHistoryPartial: false,
   /**
    * 新对话用哪个 agent。空串 = 通用 agent。
    *

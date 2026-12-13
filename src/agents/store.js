@@ -32,6 +32,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { Errors } from '../errors.js'
 import { assertSegment } from '../persistence/paths.js'
 import { requireStorage } from '../persistence/storage.js'
 
@@ -188,6 +189,22 @@ export function createAgentStore({ config, storage, logger = console }) {
   requireStorage(storage, 'createAgentStore')
   const enabled = config.agents?.enabled !== false
 
+  const market = storage.globalMap('agent_market')
+  const settings = storage.globalMap('agent_market_settings')
+  const missing = () => Errors.notFound('市场智能体不存在或已下架')
+
+  function sourceId(agentId) {
+    if (typeof agentId !== 'string' || !/^a_[a-f0-9]{12}$/.test(agentId)) throw Errors.badRequest('无效的原智能体 ID')
+    return agentId
+  }
+
+  function marketSummary(row) {
+    const { name, description, domain, tags, starterPrompts, version } = row.snapshot
+    return { id: `market_${row.sourceAgentId}`, sourceAgentId: row.sourceAgentId, author: row.author,
+      name, description, domain, tags, taskExample: starterPrompts[0] || '', createdAt: row.createdAt,
+      currentVersion: version, featured: row.featured === true }
+  }
+
   function map(username, collection = HEADS) {
     assertSegment(username, 'username')
     return storage.mapFor(collection, username)
@@ -224,6 +241,57 @@ export function createAgentStore({ config, storage, logger = console }) {
 
   return {
     enabled,
+
+    async publish({ username, agentId, version }) {
+      const id = sourceId(agentId)
+      if (!Number.isSafeInteger(version) || version < 1) throw Errors.badRequest('发布必须指定有效版本号')
+      const found = await getAgent({ username, agentId: id, version })
+      if (!found) throw missing()
+      if (found.head.currentVersion !== version) throw Errors.conflict('草稿版本已变更', { version: found.head.currentVersion })
+      if (!found.content || found.content.version !== version) throw Errors.conflict('版本快照不可用，请刷新后重试')
+      const key = `market_${id}`
+      await market.putIfAbsent(key, { author: username, sourceAgentId: id })
+      const row = await market.update(key, current => {
+        if (current.author !== username) throw Errors.conflict('市场 ID 已被占用')
+        if (current.removed) throw missing()
+        if (current.snapshot?.version > version) throw Errors.conflict('市场已有更新版本')
+        return { ...current, createdAt: found.head.createdAt,
+          snapshot: { ...found.content, id: key, knowledgeBaseIds: [] } }
+      })
+      if (!row) throw missing()
+      return marketSummary(row)
+    },
+
+    async unpublish({ username, agentId }) {
+      const id = sourceId(agentId)
+      if (!await map(username).get(id)) throw missing()
+      const row = await market.update(`market_${id}`, current => {
+        if (current.author !== username || !current.snapshot) throw missing()
+        return { author: username, sourceAgentId: id }
+      })
+      if (!row) throw missing()
+      return true
+    },
+
+    async listMarket() {
+      return (await market.all()).filter(row => row.snapshot).map(marketSummary)
+    },
+
+    async presetFeatured() { return (await settings.get('preset'))?.featured === true },
+
+    async setMarketFeatured({ id, featured }) {
+      if (typeof featured !== 'boolean') throw Errors.badRequest('featured 必须是布尔值')
+      if (id === '') await settings.put('preset', { featured })
+      else {
+        if (typeof id !== 'string' || !/^market_a_[a-f0-9]{12}$/.test(id)) throw Errors.badRequest('无效的市场 ID')
+        const row = await market.update(id, current => {
+          if (!current.snapshot) throw missing()
+          return { ...current, featured }
+        })
+        if (!row) throw missing()
+      }
+      return { id, featured }
+    },
 
     async create({ username, name, domain = '', tags = [], description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', knowledgeBaseIds = [] }) {
       const content = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
@@ -345,6 +413,12 @@ export function createAgentStore({ config, storage, logger = console }) {
       const id = assertSegment(agentId, 'agentId')
       const head = await map(username).get(id)
       if (!head) return false
+      // Reserve the ID even if never published: a publisher that already read the
+      // private head must not resurrect the listing after deletion (or hijack old sessions).
+      const tombstone = { sourceAgentId: id, author: username, removed: true }
+      const key = `market_${id}`
+      await market.putIfAbsent(key, tombstone)
+      await market.update(key, current => current.author === username ? tombstone : current)
       const versions = map(username, VERSIONS)
       // 按 version 逐个删：快照的 key 是 `<id>@<n>`，而值里没有 key 本身，
       // 只有 1..currentVersion 这一段是真实存在的
@@ -366,6 +440,13 @@ export function createAgentStore({ config, storage, logger = console }) {
      */
     async resolveForRun({ username, agentId, version }) {
       if (!agentId) return null
+      if (String(agentId).startsWith('market_')) {
+        assertSegment(username, 'username')
+        const row = await market.get(agentId)
+        if (!row?.snapshot) throw missing()
+        if (version && version !== row.snapshot.version) throw Errors.conflict('会话所用的市场版本已替换，请开始新会话')
+        return row.snapshot
+      }
       try {
         const found = await getAgent({ username, agentId, version })
         if (!found) {

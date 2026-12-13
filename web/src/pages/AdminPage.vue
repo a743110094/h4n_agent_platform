@@ -5,6 +5,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
 import { askConfirm } from '@/lib/dialog.js'
 import {
+  canManageAgentMarket, useAdminAgentMarket,
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
   refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
@@ -41,6 +42,7 @@ import {
  * 两者在**模型的可用范围**那一格上交汇。
  */
 
+const { market, refresh: refreshMarket } = useAdminAgentMarket()
 const lookup = ref('')
 const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
@@ -571,6 +573,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
+        <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
       </nav>
 
       <!--
@@ -603,7 +606,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="state.adminTab !== 'groups'" class="search">
+        <div v-if="!['groups', 'market'].includes(state.adminTab)" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -640,7 +643,8 @@ function partialNote(row) {
           type="button"
           class="icon-btn"
           title="刷新"
-          @click="state.adminTab === 'usage' ? refreshUsage()
+          :disabled="state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
+          @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : refreshUsers()"
         >
@@ -667,10 +671,29 @@ function partialNote(row) {
     </details>
 
     <section class="ad-body">
-      <p v-if="state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
+      <p v-if="state.adminTab !== 'market' && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
 
       <!-- ══════════ 账号 ══════════ -->
-      <template v-if="state.adminTab === 'users'">
+      <template v-if="state.adminTab === 'market'">
+        <template v-if="canManageAgentMarket()">
+          <p v-if="market.error" role="alert" class="note warn">{{ market.error }} · 请刷新后重试</p>
+          <p v-if="market.busy" role="status" class="note">正在同步市场清单…</p>
+          <table v-if="market.agents.length" class="users">
+            <thead><tr><th>智能体</th><th>作者</th><th>市场精选</th></tr></thead>
+            <tbody><tr v-for="agent in market.agents" :key="agent.id">
+              <td>{{ agent.name }}</td><td>{{ agent.author || '平台' }}</td>
+              <td>
+                <button type="button" class="ghost-btn" :aria-label="`${agent.name}：市场精选`"
+                  :aria-pressed="!!agent.featured" :disabled="market.busy" @click="refreshMarket(agent)">
+                  {{ agent.featured ? '取消精选' : '设为精选' }}
+                </button>
+              </td>
+            </tr></tbody>
+          </table>
+          <p v-else-if="!market.busy && !market.error" class="note">暂无市场智能体</p>
+        </template>
+      </template>
+      <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
         <form v-if="creating" class="create" @submit.prevent="onCreate">
           <div class="create-row">

@@ -9,7 +9,7 @@
  * 用 reactive 单例而不是 Pinia：这个界面只有一份状态、没有服务端渲染，
  * 引一个状态库要换来的只是多一层 API。
  */
-import { watch } from 'vue'
+import { reactive, watch } from 'vue'
 
 import {
   api, getDevUsername, setDevUsername, getAuthToken, setAuthToken,
@@ -294,6 +294,42 @@ export async function loadAccount() {
 }
 
 export const isAdmin = () => state.account?.role === 'admin'
+export const canManageAgentMarket = () => Boolean(state.authReady && !state.needLogin && isAdmin() && state.features.agents)
+
+// Page-scoped: leaving the tab or changing identity invalidates pending responses.
+export function useAdminAgentMarket() {
+  const market = reactive({ agents: [], busy: false, error: '' })
+  const owner = () => canManageAgentMarket() && state.view === 'admin' && state.adminTab === 'market' ? state.account.username : ''
+  let generation = 0
+  async function refresh(agent) {
+    if (!owner() || market.busy) return
+    const ticket = generation
+    market.busy = true
+    market.error = ''
+    try {
+      if (agent !== undefined) {
+        const result = await api.setAgentFeatured(agent.id, !agent.featured)
+        if (ticket !== generation) return
+        if (!result?.ok) throw new Error('精选状态未保存')
+      }
+      const { agents } = await api.agentMarket()
+      if (ticket === generation) market.agents = agents
+    } catch (err) {
+      if (ticket === generation) {
+        market.error = err?.message || '请求失败，请刷新后重试'
+        market.agents = [] // The write may have succeeded even if the read failed.
+      }
+    } finally {
+      if (ticket === generation) market.busy = false
+    }
+  }
+  watch(owner, (username, _, onCleanup) => {
+    onCleanup(() => { generation++ })
+    Object.assign(market, { agents: [], busy: false, error: '' })
+    if (username) void refresh()
+  }, { immediate: true, flush: 'sync' })
+  return { market, refresh }
+}
 
 /** 改自己的密码。**要旧密码** —— 服务端也这么要求，这里只是提前把话说清楚 */
 export async function changePassword(oldPassword, newPassword) {
@@ -604,7 +640,7 @@ async function applyRoute(route) {
      * 那比"回到对话"更让人以为是坏了。
      */
     if (route.name === 'admin' && state.account?.role === 'admin') {
-      state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
+      state.adminTab = ADMIN_TABS.includes(route.tab) && (route.tab !== 'market' || canManageAgentMarket()) ? route.tab : ADMIN_TABS[0]
       await openAdmin()
       await setAdminTab(state.adminTab)
       return
@@ -733,8 +769,6 @@ async function bootAfterLogin(route = parsePath()) {
   state.agentId = localStorage.getItem(AGENT_KEY) || ''
 
   await refreshProjects()
-  // agent 清单要在刷新会话之前拿到：侧栏要给每条对话标出它用的是什么角色
-  await refreshAgents()
   await Promise.all([
     loadModels(),
     loadSkills(),
@@ -748,6 +782,8 @@ async function bootAfterLogin(route = parsePath()) {
     state.features.artifacts ? refreshArtifacts() : null,
   ])
 
+  // 模型清单会初始化当前身份，之后再取该账号的市场徽标与私有应用。
+  await refreshAgents()
   if (!isRedirectingToLogin()) clearSsoRetryMarker()
 
   /**
