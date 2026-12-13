@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { normalizeAttachments } from '../agent/attachments.js'
 import { AppError, Errors, toAppError } from '../errors.js'
 import { validateCredentials, signToken } from '../identity/password-auth.js'
+import * as oidcModule from '../identity/oidc.js'
 import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
@@ -219,7 +220,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
-  mcp = null, agents = null, mailer = null,
+  mcp = null, agents = null, mailer = null, settings = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -252,7 +253,61 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp })
+  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings })
+
+  /* ── OIDC 一次性 code：回调换 token 用。存进程内 Map，60s TTL，用后即删 ── */
+  const oidcCodes = new Map()
+  function issueOidcCode(payload) {
+    const now = Date.now()
+    for (const [k, v] of oidcCodes) if (now - v.at > 60_000) oidcCodes.delete(k)
+    const code = randomUUID()
+    oidcCodes.set(code, { ...payload, at: now })
+    return code
+  }
+  function consumeOidcCode(code) {
+    const entry = oidcCodes.get(code)
+    if (!entry) return null
+    oidcCodes.delete(code) // 一次性：无论成败都失效
+    if (Date.now() - entry.at > 60_000) return null
+    return entry
+  }
+
+  /**
+   * OIDC 回调后把身份落到平台账号：按用户名/邮箱匹配已有账号；
+   * 没有就按 provisioning 策略处理（auto=建普通用户，reject=拒绝）。
+   * 账号被禁用则拒绝。角色一律取平台库里的，不采纳 IdP claims。
+   */
+  async function resolveOidcUser({ info, oidcCfg }) {
+    const claimVal = String(info.claims?.[oidcCfg.usernameClaim] || info.preferredUsername || '').trim()
+    const rawBase = claimVal || String(info.email || '').split('@')[0] || `oidc_${info.sub}`
+    const base = rawBase.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64)
+
+    let existing = base ? await users.get(base) : null
+    if (!existing && info.email) existing = await users.findByEmail(info.email)
+    if (existing) {
+      if (existing.disabled) return { ok: false, message: '该账号已被禁用' }
+      return { ok: true, username: existing.username, created: false }
+    }
+    if (oidcCfg.provisioning !== 'auto') {
+      return { ok: false, message: '账号未开通，请联系管理员' }
+    }
+    // 找一个没被占用的用户名
+    let username = base || `oidc_${String(info.sub).replace(/[^A-Za-z0-9]/g, '').slice(0, 16)}`
+    let n = 1
+    while (!/^[A-Za-z0-9._-]{1,64}$/.test(username) || await users.get(username)) {
+      username = `${(base || 'oidc').slice(0, 56)}_${n++}`
+      if (n > 1000) return { ok: false, message: '无法生成唯一用户名' }
+    }
+    const isFirst = (await users.count({})) === 0
+    const created = await users.create({
+      username,
+      password: randomUUID(), // OIDC 用户不靠密码登录，这里只为满足存储约束
+      role: isFirst ? 'admin' : 'user',
+      email: info.email || '',
+      enforcePolicy: false,
+    })
+    return { ok: true, username: created.username, created: true }
+  }
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -376,6 +431,9 @@ export function createServer({
           artifactMarket: Boolean(shares?.marketEnabled),
           // 界面据此决定画不画「注册」「改密」「用户管理」
           accounts: Boolean(users),
+          // 登录方式：前端据此渲染密码表单和/或「SSO 登录」按钮
+          passwordLogin: config.auth.password?.enabled !== false,
+          oidcLogin: Boolean(config.auth.oidc?.enabled),
           register: Boolean(users) && Boolean(config.auth.password?.allowRegister),
           /**
            * 注册表单要不要画邮箱那一栏、提交之后是不是还有一步验证码。
@@ -407,6 +465,93 @@ export function createServer({
       return sendJson(res, 200, metrics.snapshot())
     }
 
+    // ---------- OIDC 单点登录（auth.oidc.enabled 时生效）----------
+    /**
+     * 三条：发起、回调、换 token。同前面那块一样用**列举法**，不用前缀。
+     *
+     * 流程：/oidc/login 302 到 IdP → IdP 回 /oidc/callback → 校验后生成一次性
+     * 短期 code，302 回前端 `/?oidc_code=...` → 前端 POST /oidc/exchange 用 code
+     * 换内部 JWT。token 不放进 URL（否则会进浏览器历史/日志）。
+     */
+    if (url.pathname === '/v1/auth/oidc/login'
+      || url.pathname === '/v1/auth/oidc/callback'
+      || url.pathname === '/v1/auth/oidc/exchange') {
+      if (!config.auth.oidc?.enabled) {
+        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前未开启 OIDC 登录' })
+      }
+      const oidcCfg = config.auth.oidc
+      const cookieName = 'ap_oidc'
+      const readCookie = (name) => {
+        const raw = String(req.headers.cookie || '')
+        for (const part of raw.split(';')) {
+          const i = part.indexOf('=')
+          if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim())
+        }
+        return ''
+      }
+      const setCookie = (value, maxAge) => {
+        const secure = config.isProduction ? '; Secure' : ''
+        res.setHeader('Set-Cookie', `${cookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`)
+      }
+
+      // 发起：拼 authorize 地址，state/nonce/codeVerifier 塞进一次性签名 Cookie
+      if (req.method === 'GET' && url.pathname === '/v1/auth/oidc/login') {
+        try {
+          const built = await oidcModule.buildAuthUrl({
+            issuer: oidcCfg.issuer, clientId: oidcCfg.clientId, clientSecret: oidcCfg.clientSecret,
+            redirectUri: oidcCfg.redirectUri, scopes: oidcCfg.scopes,
+          })
+          setCookie(JSON.stringify({ state: built.state, nonce: built.nonce, v: built.codeVerifier }), 600)
+          res.writeHead(302, { Location: built.url, 'Cache-Control': 'no-store' })
+          return res.end()
+        } catch (error) {
+          reqLogger.warn('OIDC 发起登录失败', { err: error?.message })
+          res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent('OIDC 登录发起失败，请联系管理员'), 'Cache-Control': 'no-store' })
+          return res.end()
+        }
+      }
+
+      // 回调：校验 + 换 token + 落账号 + 发一次性 code
+      if (req.method === 'GET' && url.pathname === '/v1/auth/oidc/callback') {
+        const fail = (msg) => { res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent(msg), 'Cache-Control': 'no-store' }); res.end() }
+        if (!users) return fail('本部署未启用账号存储，无法用 OIDC 登录')
+        let saved = null
+        try { saved = JSON.parse(readCookie(cookieName) || 'null') } catch { saved = null }
+        setCookie('', 0) // 一次性：用完立刻清
+        if (!saved?.state) return fail('登录状态已失效，请重试')
+        if (url.searchParams.get('error')) return fail('IdP 返回错误：' + (url.searchParams.get('error_description') || url.searchParams.get('error')))
+
+        try {
+          const fullUrl = `${config.auth.oidc.redirectUri}?${url.searchParams.toString()}`
+          const info = await oidcModule.handleCallback({
+            issuer: oidcCfg.issuer, clientId: oidcCfg.clientId, clientSecret: oidcCfg.clientSecret,
+            redirectUri: oidcCfg.redirectUri, currentUrl: fullUrl,
+            state: saved.state, nonce: saved.nonce, codeVerifier: saved.v,
+          })
+          const resolved = await resolveOidcUser({ users, info, oidcCfg, logger: reqLogger })
+          if (!resolved.ok) return fail(resolved.message)
+          const state = await users.authState(resolved.username)
+          const oidcTtlSec = config.auth.password.sessionTtlHours * 3600
+          const { token, expiresAt } = signToken(resolved.username, identity.passwordSecret, oidcTtlSec, state?.tokenVersion || 0)
+          const code = issueOidcCode({ token, expiresAt, username: resolved.username })
+          reqLogger.info('OIDC 登录成功', { username: resolved.username, created: resolved.created })
+          res.writeHead(302, { Location: '/?oidc_code=' + encodeURIComponent(code), 'Cache-Control': 'no-store' })
+          return res.end()
+        } catch (error) {
+          reqLogger.warn('OIDC 回调校验失败', { err: error?.message })
+          return fail('OIDC 登录校验失败，请重试')
+        }
+      }
+
+      // 换 token：一次性 code → 内部 JWT
+      if (req.method === 'POST' && url.pathname === '/v1/auth/oidc/exchange') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const entry = consumeOidcCode(String(body?.code || ''))
+        if (!entry) return sendJson(res, 400, { error: 'BAD_REQUEST', message: 'code 无效或已过期，请重新登录' })
+        return sendJson(res, 200, { ok: true, token: entry.token, expiresAt: entry.expiresAt, username: entry.username })
+      }
+    }
+
     // ---------- 账号密码登录（AUTH_MODE=password 时生效）----------
     /**
      * ⚠️ 这里必须是**明确列出的两条**，不能写成 `startsWith('/v1/auth/')` 加例外。
@@ -423,8 +568,8 @@ export function createServer({
       || url.pathname === '/v1/auth/register'
       || url.pathname === '/v1/auth/activate'
       || url.pathname === '/v1/auth/activation/resend') {
-      if (config.auth.mode !== 'password') {
-        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前 AUTH_MODE 不支持密码登录' })
+      if (config.auth.mode !== 'password' || config.auth.password?.enabled === false) {
+        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前未开启密码登录' })
       }
 
       /**

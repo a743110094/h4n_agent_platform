@@ -19,6 +19,7 @@
  */
 import { AppError, Errors } from '../../errors.js'
 import { signToken } from '../../identity/password-auth.js'
+import { applyAuthSettings } from '../../settings/store.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
@@ -29,7 +30,7 @@ import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp }) {
+export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null }) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -117,6 +118,25 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], null, url.searchParams))
     if (url.pathname === '/v1/admin/connector-allowed-urls') return handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody })
     if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({ req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username, mcp, config, sendJson, readJsonBody })
+
+    /** 系统配置（登录方式开关 + OIDC 参数）。敏感项读取只回掩码；写入后即时生效。 */
+    if (url.pathname === '/v1/admin/settings') {
+      if (!settings) throw Errors.notFound('本部署未启用系统配置')
+      if (req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, items: settings.listForAdmin(url.searchParams.get('module') || '') })
+      }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        try {
+          if (body?.reset) await settings.resetToDefault(String(body.code || ''))
+          else await settings.set(String(body.code || ''), body.value)
+          applyAuthSettings(config, settings)
+          return sendJson(res, 200, { ok: true, items: settings.listForAdmin('') })
+        } catch (error) {
+          throw Errors.badRequest(error.message)
+        }
+      }
+    }
 
     /**
      * 账号清单，**分页**。

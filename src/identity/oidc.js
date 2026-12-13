@@ -1,0 +1,88 @@
+/**
+ * OIDC（OpenID Connect）登录的服务端逻辑。
+ *
+ * ── 只做两件事：发起授权、处理回调 ──────────────────────────────────────
+ *
+ *   1. buildAuthUrl()  —— 拼出 IdP 的 authorize 地址，带上 state / nonce / PKCE。
+ *   2. handleCallback() —— 校验 state/nonce、用 code 换 token、验 id_token 的签名与
+ *                          iss/aud/exp，最后把 id_token 里的 claims 交给调用方。
+ *
+ * 验签（JWKS、iss、aud、exp、nonce）**不自己写**，交给 openid-client —— 这是
+ * 安全边界，自造 JWT 校验极易在 alg=none / 不校验 aud / JWKS 轮换上翻车。
+ *
+ * ── 状态放在哪 ──────────────────────────────────────────────────────────
+ *
+ * 这个模块**无状态**：state / nonce / codeVerifier 由调用方（server.js）在发起时
+ * 塞进一次性签名 Cookie，回调时读出来再传回来。这样多副本无需共享内存即可工作。
+ */
+import * as oidc from 'openid-client'
+
+/**
+ * discovery 结果按 issuer+clientId 缓存。discovery 要打一次 IdP 的 well-known，
+ * 每个登录都打一遍既慢又给对方添负担；配置不变时缓存一直有效。
+ * key 里带 clientId/secret，改了配置自然换一条。
+ */
+const discoveryCache = new Map()
+
+async function getConfig({ issuer, clientId, clientSecret }) {
+  if (!issuer || !clientId) throw new Error('OIDC 未配置 issuer / client_id')
+  const key = `${issuer}|${clientId}|${clientSecret ? 's' : ''}`
+  if (discoveryCache.has(key)) return discoveryCache.get(key)
+  const config = await oidc.discovery(new URL(issuer), clientId, clientSecret || undefined)
+  discoveryCache.set(key, config)
+  return config
+}
+
+/** 配置变更后调一下，让下一次登录重新 discovery */
+export function clearDiscoveryCache() {
+  discoveryCache.clear()
+}
+
+/**
+ * 发起授权：返回 { url, state, nonce, codeVerifier }。
+ * 调用方负责把 state/nonce/codeVerifier 存进一次性 Cookie。
+ */
+export async function buildAuthUrl({ issuer, clientId, clientSecret, redirectUri, scopes = 'openid profile email' }) {
+  const config = await getConfig({ issuer, clientId, clientSecret })
+  const state = oidc.randomState()
+  const nonce = oidc.randomNonce()
+  const codeVerifier = oidc.randomPKCECodeVerifier()
+  const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier)
+
+  const url = oidc.buildAuthorizationUrl(config, {
+    redirect_uri: redirectUri,
+    scope: scopes,
+    state,
+    nonce,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+  })
+  return { url: url.href, state, nonce, codeVerifier }
+}
+
+/**
+ * 处理回调：校验并换取 id_token，返回 claims（含 sub / email / 用户名候选）。
+ * 校验失败（state/nonce 不符、验签失败、iss/aud/exp 不符）一律抛错，绝不返回半成品。
+ *
+ * @param {string} currentUrl 浏览器回调到的完整 URL（带 code/state）
+ */
+export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier }) {
+  const config = await getConfig({ issuer, clientId, clientSecret })
+  const tokens = await oidc.authorizationCodeGrant(config, new URL(currentUrl), {
+    expectedState: state,
+    expectedNonce: nonce,
+    pkceCodeVerifier: codeVerifier,
+  }, { redirect_uri: redirectUri })
+
+  const claims = tokens.claims()
+  if (!claims || typeof claims.sub !== 'string' || !claims.sub) {
+    throw new Error('id_token 缺少 sub')
+  }
+  return {
+    sub: claims.sub,
+    email: typeof claims.email === 'string' ? claims.email : '',
+    // 用户名候选：按配置的 claim 取，取不到再退 email 前缀、再退 sub
+    preferredUsername: claims.preferred_username || claims.name || '',
+    claims,
+  }
+}
