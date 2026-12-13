@@ -10,7 +10,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --env-file=.env.dev --watch src/index.js",
+    "dev": "node --env-file-if-exists=.env --env-file-if-exists=.env.dev --watch src/index.js",
+    "dev:all": "bash bin/dev.sh",
     "db:generate": "prisma generate",
     "db:deploy": "prisma migrate deploy",
     "db:migrate": "prisma migrate dev",
