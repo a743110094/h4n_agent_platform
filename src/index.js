@@ -28,11 +28,13 @@ import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
+import { createSettingsStore, applyAuthSettings } from './settings/store.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
 import { createCronCredentialVault } from './cron/credentials.js'
 import { createScheduler } from './cron/scheduler.js'
+
 
 async function main() {
   const config = loadConfig()
@@ -48,6 +50,18 @@ async function main() {
    * 而运维在部署日志里什么都看不到。
    */
   const storage = await createStorage({ config, logger })
+
+  /**
+   * 系统配置：登录方式开关与 OIDC 参数存在这里（不是环境变量）。
+   * 启动时读进内存，然后把值**覆盖**到 config 上 —— 之后所有代码读的都是
+   * config.auth.*，与从前一致，不必到处改成读 settings。
+   */
+  const settings = createSettingsStore({ client: storage.client, configSecret: config.llm.configSecret, logger })
+  await settings.load()
+  applyAuthSettings(config, settings)
+  if (config.auth.mode !== 'dev' && !config.auth.password.enabled && !config.auth.oidc.enabled) {
+    throw new Error('至少需要开启一种登录方式：密码登录（auth.password.enabled）或 OIDC 登录（auth.oidc.enabled）')
+  }
 
   // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
   const store = await createSessionStore({ config, logger, client: storage.client || null })
@@ -190,7 +204,7 @@ async function main() {
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer,
+    mailer, settings,
   })
 
   await app.listen(config.port)

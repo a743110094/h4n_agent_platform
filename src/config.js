@@ -119,6 +119,12 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
        */
       password: {
         /**
+         * 密码登录总开关。**默认值**按 AUTH_MODE 推导（dev 模式不用密码登录，故为 false）；
+         * 运行期真值由系统配置 `auth.password.enabled` 覆盖（见 src/index.js + src/settings/store.js），
+         * 后台可改、改完即时生效。不是环境变量 —— 需求要求落库。
+         */
+        enabled: str(env.AUTH_MODE, 'password') !== 'dev',
+        /**
          * `user1:pass1,user2:pass2`。
          *
          * ⚠️ 接了账号存储之后（STORAGE_DRIVER 无论哪种，账号都进存储），
@@ -195,6 +201,23 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
           baseBlockMs: num(env.AUTH_RATE_LIMIT_BLOCK_MS, 30 * 1000),
           maxBlockMs: num(env.AUTH_RATE_LIMIT_MAX_BLOCK_MS, 15 * 60 * 1000),
         },
+      },
+
+      /**
+       * OIDC 单点登录。enabled 默认 false，运行期由系统配置 `auth.oidc.enabled` 覆盖。
+       * 其余参数（issuer/client_id/client_secret/redirect_uri/scopes/username_claim/provisioning）
+       * 全部由系统配置表提供，见 src/settings/store.js 的 SCHEMA；这里只留占位默认值，
+       * 方便在没有 settings（如某些单测）时也有一份可读的形状。
+       */
+      oidc: {
+        enabled: false,
+        issuer: '',
+        clientId: '',
+        clientSecret: '',
+        redirectUri: '',
+        scopes: 'openid profile email',
+        usernameClaim: 'preferred_username',
+        provisioning: 'auto',
       },
     },
 
@@ -771,17 +794,23 @@ function validate(config) {
      * 必须有**某一条**能产生第一个账号的路子：要么 CONSOLE_USERS 播种，
      * 要么开着自助注册（第一个注册的人就是管理员）。
      *
-     * 从前这里只认 CONSOLE_USERS，于是"只开注册、不预置账号"这个完全合理的部署
-     * 起不来 —— 而登录接口在没有任何账号时给的提示恰恰是"配 CONSOLE_USERS **或者**
-     * 开 AUTH_ALLOW_REGISTER"，两边说的不是一回事。
+     * 只开 OIDC、关掉密码登录时，第一条账号可由 OIDC 的 JIT 建号产生
+     * （provisioning=auto）—— 这种情况下不强制 CONSOLE_USERS。
      */
-    if (!pw.users && !pw.allowRegister) {
-      errors.push('AUTH_MODE=password 时必须配置 CONSOLE_USERS（格式：user1:pass1,user2:pass2），或者开启 AUTH_ALLOW_REGISTER 让第一个人自己注册（他会是管理员）')
+    if (pw.enabled && !pw.users && !pw.allowRegister) {
+      errors.push('AUTH_MODE=password 且密码登录开启时，必须配置 CONSOLE_USERS（格式：user1:pass1,user2:pass2），或者开启 AUTH_ALLOW_REGISTER 让第一个人自己注册（他会是管理员）')
     }
     if (!pw.sessionSecret && !config.platform.fallbackCookie) {
       // 没有显式密钥也没有 FALLBACK_COOKIE 可复用时，用随机值 —— 重启后所有会话失效，
       // 但至少不会起不来。启动日志里会 warn。
     }
+  }
+
+  // 至少开启一种登录方式。dev 模式有自己的判定（信任 X-Username），不在此列。
+  // ⚠️ 这里校验的是 config 的**默认值**（按 AUTH_MODE 推导）；运行期真值由系统配置
+  // 覆盖，index.js 在应用 settings 之后会再跑一次同样的判定。
+  if (config.auth.mode !== 'dev' && !config.auth.password?.enabled && !config.auth.oidc?.enabled) {
+    errors.push('至少需要开启一种登录方式：密码登录（auth.password.enabled）或 OIDC 登录（auth.oidc.enabled）')
   }
 
   if (config.llm.mode === 'platform' && !config.platform.speedApiBase) errors.push('LLM_MODE=platform 时必须配置 SPEED_API_BASE（平台 API 地址）')

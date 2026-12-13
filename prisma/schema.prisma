@@ -188,3 +188,21 @@ model RunEvent {
   @@index([occurredAt], map: "idx_run_event_expiry")
   @@map("ap_run_event")
 }
+
+/// 运行期可改的系统配置（所属模块 / 配置编码 / 值 / 默认值 / 必填 / 敏感）。
+/// 与一次性解析的环境变量不同，这里的东西后台能改、改完即时生效，不用重启。
+/// 敏感项（如 OIDC client_secret）的 value 存密文（secret-box），读接口只回掩码。
+model SystemSetting {
+  id           BigInt   @id @default(autoincrement())
+  module       String   @db.VarChar(32)
+  code         String   @db.VarChar(64)
+  value        String   @db.Text
+  defaultValue String   @map("default_value") @db.Text
+  required     Boolean  @default(false)
+  secret       Boolean  @default(false)
+  description  String?  @db.Text
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([module, code], map: "uk_module_code")
+  @@map("system_settings")
+}
