@@ -1,7 +1,7 @@
 /**
  * 组装与启动。所有依赖在这里注入，方便测试替换（测试直接调 createRunService 等，不起 HTTP）。
  */
-import { loadConfig } from './config.js'
+import { loadConfig, validate } from './config.js'
 import { createLogger } from './logger.js'
 import { createPlatformClient } from './platform/http.js'
 import { createIdentityResolver } from './identity/index.js'
@@ -38,7 +38,7 @@ import { createScheduler } from './cron/scheduler.js'
 
 
 async function main() {
-  const config = loadConfig()
+  const config = loadConfig({ deferAuthSettings: true })
   const logger = createLogger({ level: config.logLevel })
 
   const platform = createPlatformClient({ config, logger })
@@ -61,9 +61,7 @@ async function main() {
   const settings = createSettingsStore({ client: storage.client, configSecret: config.llm.configSecret, logger })
   await settings.load()
   applyAuthSettings(config, settings)
-  if (config.auth.mode !== 'dev' && !config.auth.password.enabled && !config.auth.oidc.enabled) {
-    throw new Error('至少需要开启一种登录方式：密码登录（auth.password.enabled）或 OIDC 登录（auth.oidc.enabled）')
-  }
+  validate(config)
 
   // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
   const store = await createSessionStore({ config, logger, client: storage.client || null })
@@ -218,6 +216,10 @@ async function main() {
     // 只有路径和条数 —— 这个文件里有 SANDBOX_MANAGER_CODE / DATABASE_URL
     envFile: config.envFile.path ? `${config.envFile.path}（${config.envFile.keys} 项）` : '未使用（全靠环境变量）',
     authMode: config.auth.mode,
+    loginMethods: config.auth.mode === 'dev' ? 'dev' : {
+      source: 'system_settings（未设置的项使用默认值）',
+      password: config.auth.password.enabled, oidc: config.auth.oidc.enabled,
+    },
     llmMode: config.llm.mode,
     storage: 'postgres（Prisma）',
     memory: memory.enabled

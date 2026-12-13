@@ -22,20 +22,22 @@ import * as oidc from 'openid-client'
  * 每个登录都打一遍既慢又给对方添负担；配置不变时缓存一直有效。
  * key 里带 clientId/secret，改了配置自然换一条。
  */
-const discoveryCache = new Map()
+let discoveryCache = new Map()
 
 async function getConfig({ issuer, clientId, clientSecret }) {
   if (!issuer || !clientId) throw new Error('OIDC 未配置 issuer / client_id')
   const key = `${issuer}|${clientId}|${clientSecret ? 's' : ''}`
-  if (discoveryCache.has(key)) return discoveryCache.get(key)
+  const cache = discoveryCache
+  if (cache.has(key)) return cache.get(key)
   const config = await oidc.discovery(new URL(issuer), clientId, clientSecret || undefined)
-  discoveryCache.set(key, config)
+  oidc.enableNonRepudiationChecks(config)
+  cache.set(key, config)
   return config
 }
 
 /** 配置变更后调一下，让下一次登录重新 discovery */
 export function clearDiscoveryCache() {
-  discoveryCache.clear()
+  discoveryCache = new Map()
 }
 
 /**
@@ -68,11 +70,14 @@ export async function buildAuthUrl({ issuer, clientId, clientSecret, redirectUri
  */
 export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier }) {
   const config = await getConfig({ issuer, clientId, clientSecret })
-  const tokens = await oidc.authorizationCodeGrant(config, new URL(currentUrl), {
+  // openid-client derives redirect_uri from the callback URL, not extra token parameters.
+  const callbackUrl = new URL(redirectUri)
+  callbackUrl.search = new URL(currentUrl).search
+  const tokens = await oidc.authorizationCodeGrant(config, callbackUrl, {
     expectedState: state,
     expectedNonce: nonce,
     pkceCodeVerifier: codeVerifier,
-  }, { redirect_uri: redirectUri })
+  })
 
   const claims = tokens.claims()
   if (!claims || typeof claims.sub !== 'string' || !claims.sub) {

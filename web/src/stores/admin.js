@@ -396,6 +396,7 @@ export async function setAdminTab(tab) {
   state.adminTab = tab
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
   if (tab === 'audit') await refreshAudit()
+  if (tab === 'settings') await refreshSettings()
   /**
    * 模型页和分组页**互相需要对方的清单**：模型要按分组勾可用范围，
    * 分组要显示"这个组能用几个模型"。所以进任一页都把两份都备齐，
@@ -403,6 +404,71 @@ export async function setAdminTab(tab) {
    */
   if ((tab === 'models' || tab === 'groups') && !state.adminGroups.length) await refreshGroups()
   if ((tab === 'models' || tab === 'groups') && !state.adminModels.length) await refreshModels()
+}
+
+/* ── 系统设置 ── */
+
+function settingsPending() {
+  return state.adminSettingsBusy || state.adminSettingsLoading
+}
+
+function applySettings(data) {
+  if (!Array.isArray(data?.items)) throw new Error('服务端未返回配置清单')
+  state.adminSettings = data.items
+}
+
+export async function refreshSettings() {
+  if (settingsPending()) return
+  state.adminSettingsLoading = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    const data = await api.adminListSettings()
+    applySettings(data)
+  } catch (error) {
+    state.adminSettingsNote = `系统设置加载失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+  } finally {
+    state.adminSettingsLoading = false
+  }
+}
+
+export async function saveSetting(code, value) {
+  if (settingsPending()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    const data = await api.adminSetSetting(code, value)
+    applySettings(data)
+    state.adminSettingsNote = '已保存'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `保存失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
+}
+
+export async function resetSetting(code) {
+  if (settingsPending()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    const data = await api.adminResetSetting(code)
+    applySettings(data)
+    state.adminSettingsNote = '已恢复默认值'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `恢复失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
 }
 
 /**

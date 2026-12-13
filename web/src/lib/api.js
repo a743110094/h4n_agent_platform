@@ -39,8 +39,30 @@ export function clearSsoRetryMarker() {
 /** password 模式下 401 时由前端弹登录框，不跳 SSO */
 let needLoginCallback = null
 
-export function onNeedLogin(callback) {
+export function loginMethods(health) {
+  const mode = health?.authMode ?? getCachedAuthMode()
+  const features = health?.features || {}
+  return {
+    password: mode !== 'dev' && (features.passwordLogin ?? (mode === 'password')),
+    oidc: mode !== 'dev' && features.oidcLogin === true,
+  }
+}
+
+export function takeOidcCallback() {
+  const url = new URL(location.href)
+  const code = url.searchParams.get('oidc_code')
+  const error = url.searchParams.get('oidc_error')
+  if (code === null && error === null) return null
+  url.searchParams.delete('oidc_code')
+  url.searchParams.delete('oidc_error')
+  history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  return { code, error }
+}
+
+let usesLoginOverlay = () => false
+export function onNeedLogin(callback, enabled = () => false) {
   needLoginCallback = callback
+  usesLoginOverlay = enabled
 }
 
 /**
@@ -56,12 +78,12 @@ export function onNeedLogin(callback) {
  */
 function handleUnauthorized(status, payload, sentToken) {
   if (status !== 401 || redirecting) return ''
-  if (sentToken && sentToken !== getAuthToken()) return ''
+  if (sentToken !== getAuthToken()) return ''
 
   // password 模式：清掉过期 token，通知前端弹登录框
-  if (payload?.details?.authMode === 'password') {
+  if (payload?.details?.authMode === 'password' || usesLoginOverlay()) {
     setAuthToken('')
-    setCachedAuthMode('password')
+    if (payload?.details?.authMode === 'password') setCachedAuthMode('password')
     needLoginCallback?.()
     return '需要登录'
   }
@@ -204,7 +226,8 @@ function toApiError(response, payload, text, { method = 'GET', path = '', sentTo
     requestId: payload?.requestId || response.headers.get('x-request-id') || '',
     traceId: response.headers.get('x-trace-id') || '',
   })
-  const redirectMessage = handleUnauthorized(response.status, payload, sentToken)
+  const redirectMessage = path === '/v1/auth/oidc/exchange' || path === '/v1/auth/login'
+    ? '' : handleUnauthorized(response.status, payload, sentToken)
   return new ApiError(redirectMessage || payload?.message || text || `HTTP ${response.status}`, {
     code: payload?.code || '',
     status: response.status,
@@ -458,6 +481,14 @@ export const api = {
   runCron: (id) => request(`/v1/crons/${encodeURIComponent(id)}/run`, { method: 'POST' }),
 
   abort: (runId) => request(`/v1/runs/${encodeURIComponent(runId)}/abort`, { method: 'POST' }),
+
+  /** OIDC 一次性 code 兑换内部 JWT（code 来自回调 URL，浏览器重定向后由前端 POST） */
+  oidcExchange: (code) => request('/v1/auth/oidc/exchange', { method: 'POST', body: { code } }),
+
+  /** 系统配置：按模块读、更新、恢复默认（仅管理员） */
+  adminListSettings: (module = '') => request(`/v1/admin/settings${module ? '?module=' + encodeURIComponent(module) : ''}`),
+  adminSetSetting: (code, value) => request('/v1/admin/settings', { method: 'POST', body: { code, value } }),
+  adminResetSetting: (code) => request('/v1/admin/settings', { method: 'POST', body: { code, reset: true } }),
 }
 
 /** 免登录的那几条。单独一个对象，免得哪天有人顺手把它们挪进上面那个带身份的封装里 */
@@ -481,6 +512,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
   const startedAt = performance.now()
   streamTrace = { startedAt: Date.now(), frames: [], bytes: 0, dropped: 0, endedAt: 0 }
 
+  const sentToken = getAuthToken()
   const response = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
@@ -502,7 +534,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream' })
+    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream', sentToken })
   }
 
   await readSseStream(response, onFrame, startedAt)
@@ -575,6 +607,7 @@ async function readSseStream(response, onFrame, startedAt = performance.now()) {
  * 拿它做重连的话，一次网络抖动就会变成又跑一轮、又烧一份 token。
  */
 export async function resumeRun({ runId, from = 0, signal }, onFrame) {
+  const sentToken = getAuthToken()
   const response = await fetch(`/v1/runs/${encodeURIComponent(runId)}/events?from=${from}`, {
     method: 'GET',
     credentials: 'include',
@@ -586,7 +619,7 @@ export async function resumeRun({ runId, from = 0, signal }, onFrame) {
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events` })
+    throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events`, sentToken })
   }
 
   await readSseStream(response, onFrame)

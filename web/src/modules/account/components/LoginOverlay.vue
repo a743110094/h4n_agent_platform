@@ -24,11 +24,13 @@ import { computed, onUnmounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import { activateAccount, login, register, resendActivationCode, state } from '@/stores/app.js'
+import { loginMethods } from '@/lib/api.js'
 
 const features = computed(() => state.health?.features || {})
 const canRegister = computed(() => Boolean(features.value.register))
 const needEmail = computed(() => Boolean(features.value.registerEmail))
 const verifyEmail = computed(() => Boolean(features.value.registerVerifyEmail))
+const methods = computed(() => loginMethods(state.health))
 
 /** login | register | activate */
 const mode = ref('login')
@@ -110,6 +112,11 @@ async function onSubmit() {
   }
 }
 
+function onOidcLogin() {
+  loading.value = true
+  location.assign('/v1/auth/oidc/login')
+}
+
 async function onResend() {
   if (loading.value || cooldown.value > 0) return
   loading.value = true
@@ -133,75 +140,48 @@ async function onResend() {
         <span class="brand-name">AgentPod</span>
       </div>
 
-      <!-- 注册没开的部署上不画这一排：那会让人点进一个必然被服务端拒绝的表单 -->
-      <div v-if="canRegister && mode !== 'activate'" class="login-tabs">
-        <button type="button" :class="{ active: mode === 'login' }" @click="switchMode('login')">登录</button>
-        <button type="button" :class="{ active: mode === 'register' }" @click="switchMode('register')">注册</button>
-      </div>
+      <template v-if="methods.password">
+        <!-- 注册没开的部署上不画这一排：那会让人点进一个必然被服务端拒绝的表单 -->
+        <div v-if="canRegister && mode !== 'activate'" class="login-tabs">
+          <button type="button" :class="{ active: mode === 'login' }" @click="switchMode('login')">登录</button>
+          <button type="button" :class="{ active: mode === 'register' }" @click="switchMode('register')">注册</button>
+        </div>
 
-      <div class="login-field">
-        <label for="login-user">用户名</label>
-        <input
-          id="login-user"
-          v-model="username"
-          type="text"
-          autocomplete="username"
-          autofocus
-          placeholder="请输入用户名"
-          :disabled="loading || mode === 'activate'"
-        />
-      </div>
+        <div class="login-field">
+          <label for="login-user">用户名</label>
+          <input id="login-user" v-model="username" type="text" autocomplete="username" autofocus placeholder="请输入用户名" :disabled="loading || mode === 'activate'" />
+        </div>
 
-      <div v-if="mode !== 'activate'" class="login-field">
-        <label for="login-pass">密码</label>
-        <input
-          id="login-pass"
-          v-model="password"
-          type="password"
-          :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
-          :placeholder="mode === 'register' ? '至少 8 位' : '请输入密码'"
-          :disabled="loading"
-        />
-      </div>
+        <div v-if="mode !== 'activate'" class="login-field">
+          <label for="login-pass">密码</label>
+          <input id="login-pass" v-model="password" type="password" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" :placeholder="mode === 'register' ? '至少 8 位' : '请输入密码'" :disabled="loading" />
+        </div>
 
-      <div v-if="mode === 'register' && needEmail" class="login-field">
-        <label for="login-email">邮箱</label>
-        <input
-          id="login-email"
-          v-model="email"
-          type="email"
-          autocomplete="email"
-          placeholder="用于接收验证码"
-          :disabled="loading"
-        />
-        <p v-if="verifyEmail" class="login-hint">注册后会收到一封验证码邮件，验证通过账号才会激活。</p>
-      </div>
+        <div v-if="mode === 'register' && needEmail" class="login-field">
+          <label for="login-email">邮箱</label>
+          <input id="login-email" v-model="email" type="email" autocomplete="email" placeholder="用于接收验证码" :disabled="loading" />
+          <p v-if="verifyEmail" class="login-hint">注册后会收到一封验证码邮件，验证通过账号才会激活。</p>
+        </div>
 
-      <div v-if="mode === 'activate'" class="login-field">
-        <label for="login-code">验证码</label>
-        <input
-          id="login-code"
-          v-model="code"
-          type="text"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          placeholder="邮箱收到的验证码"
-          :disabled="loading"
-        />
-        <p v-if="sentTo" class="login-hint">验证码已发送至 {{ sentTo }}</p>
-      </div>
+        <div v-if="mode === 'activate'" class="login-field">
+          <label for="login-code">验证码</label>
+          <input id="login-code" v-model="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="邮箱收到的验证码" :disabled="loading" />
+          <p v-if="sentTo" class="login-hint">验证码已发送至 {{ sentTo }}</p>
+        </div>
 
+        <button type="submit" class="login-btn" :disabled="!canSubmit">{{ submitLabel }}</button>
+
+        <div v-if="mode === 'activate'" class="login-foot">
+          <button type="button" class="login-link" :disabled="loading || cooldown > 0" @click="onResend">
+            {{ cooldown > 0 ? `重新发送（${cooldown}s）` : '重新发送验证码' }}
+          </button>
+          <button type="button" class="login-link" @click="switchMode('login')">返回登录</button>
+        </div>
+      </template>
       <div v-if="notice" class="login-notice">{{ notice }}</div>
       <div v-if="state.loginError" class="login-error">{{ state.loginError }}</div>
 
-      <button type="submit" class="login-btn" :disabled="!canSubmit">{{ submitLabel }}</button>
-
-      <div v-if="mode === 'activate'" class="login-foot">
-        <button type="button" class="login-link" :disabled="loading || cooldown > 0" @click="onResend">
-          {{ cooldown > 0 ? `重新发送（${cooldown}s）` : '重新发送验证码' }}
-        </button>
-        <button type="button" class="login-link" @click="switchMode('login')">返回登录</button>
-      </div>
+      <button v-if="methods.oidc" type="button" :class="methods.password ? 'login-link' : 'login-btn'" :disabled="loading" @click="onOidcLogin">使用 SSO 登录</button>
     </form>
   </div>
 </template>

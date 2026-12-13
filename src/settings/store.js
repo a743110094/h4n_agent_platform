@@ -98,26 +98,18 @@ function normalizeForWrite(def, value) {
  * @param {object} params.client   PrismaClient（提供 client.systemSetting）
  * @param {string} [params.configSecret] 敏感项加密口令（复用 LLM_CONFIG_SECRET）
  */
-export function createSettingsStore({ client, configSecret = '', logger = console }) {
+export function createSettingsStore({ client, configSecret = '' }) {
   const box = createSecretBox({ passphrase: configSecret })
   const model = client?.systemSetting
   /** code -> 库里的原始字符串（敏感项为密文） */
   const cache = new Map()
 
-  if (!box.enabled) {
-    logger.warn?.('未配置 LLM_CONFIG_SECRET：系统配置里的敏感项（如 OIDC client_secret）将以明文入库')
-  }
-
-  /** 启动时读全表进内存。库不可用/无表时不抛，退回 SCHEMA 默认值继续跑 */
+  /** A configured database must load successfully; defaults could re-enable login. */
   async function load() {
     if (!model) return
-    try {
-      const rows = await model.findMany()
-      cache.clear()
-      for (const row of rows) cache.set(row.code, row.value)
-    } catch (error) {
-      logger.warn?.('系统配置读取失败，暂用默认值', { err: error?.message })
-    }
+    const rows = await model.findMany()
+    cache.clear()
+    for (const row of rows) cache.set(row.code, row.value)
   }
 
   function def(code) {
@@ -168,8 +160,7 @@ export function createSettingsStore({ client, configSecret = '', logger = consol
     })
   }
 
-  async function upsertRow(d, storedValue) {
-    if (!model) return
+  async function upsertRow(model, d, storedValue) {
     await model.upsert({
       where: { module_code: { module: d.module, code: d.code } },
       update: { value: storedValue, defaultValue: d.default, required: d.required, secret: d.secret, description: d.description },
@@ -183,20 +174,54 @@ export function createSettingsStore({ client, configSecret = '', logger = consol
     if (!d) throw new Error(`未知配置项：${code}`)
     const normalized = normalizeForWrite(d, value)
     // 敏感项：空串表示"清空"；非空才加密
+    if (!model || !client.$transaction) throw new Error('系统配置需要持久化存储')
+    if (d.secret && normalized && !box.enabled) throw new Error('保存敏感配置必须配置 LLM_CONFIG_SECRET')
     const stored = d.secret ? (normalized ? box.seal(normalized) : '') : normalized
-    await upsertRow(d, stored)
-    cache.set(code, stored)
+    const snapshot = await client.$transaction(async (tx) => {
+      // Row locks cannot protect switches still represented by schema defaults.
+      await tx.$executeRaw`LOCK TABLE system_settings IN SHARE ROW EXCLUSIVE MODE`
+      const rows = await tx.systemSetting.findMany()
+      const next = new Map(rows.map(row => [row.code, row.value]))
+      next.set(code, stored)
+      if (!['auth.password.enabled', 'auth.oidc.enabled'].some(key => parseBool(next.get(key) ?? def(key).default))) {
+        throw new Error('至少需要开启一种登录方式')
+      }
+      const read = key => next.get(key) ?? def(key).default
+      if (parseBool(read('auth.oidc.enabled'))) {
+        if (!read('auth.oidc.client_id').trim() || !read('auth.oidc.scopes').split(/\s+/).includes('openid')) {
+          throw new Error('开启 OIDC 前必须设置 Client ID，并在 scopes 中包含 openid')
+        }
+        for (const key of ['auth.oidc.issuer', 'auth.oidc.redirect_uri']) {
+          let url
+          try { url = new URL(read(key)) } catch { throw new Error(`${key} 必须是完整 URL`) }
+          if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+            throw new Error(`${key} 必须是无凭据、查询参数或片段的 HTTPS URL`)
+          }
+        }
+      }
+      await upsertRow(tx.systemSetting, d, stored)
+      return next
+    }, { isolationLevel: 'ReadCommitted' })
+    cache.clear()
+    for (const [key, val] of snapshot) cache.set(key, val)
     return { code, value: d.secret ? (normalized ? maskKey(normalized) : '') : normalized }
+  }
+
+  let pending = Promise.resolve()
+  function enqueue(code, value) {
+    const result = pending.then(() => set(code, value))
+    pending = result.catch(() => {})
+    return result
   }
 
   /** 恢复默认值 */
   async function resetToDefault(code) {
     const d = def(code)
     if (!d) throw new Error(`未知配置项：${code}`)
-    return set(code, d.default)
+    return enqueue(code, d.default)
   }
 
-  return { load, get, raw, listForAdmin, set, resetToDefault, schema: SCHEMA }
+  return { load, get, raw, listForAdmin, set: enqueue, resetToDefault, schema: SCHEMA }
 }
 
 /**

@@ -44,7 +44,7 @@ export function shareUrl(token) {
 export const MARKET_PATH = '/market'
 
 /** 管理台认得的几页。地址里写了别的（手改、旧链接）一律落到第一页，而不是空白 */
-export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'market', 'audit']
+export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'market', 'audit', 'settings']
 
 /** 坏编码不该让整个界面白屏：解不开就按原样用，交给下游当"查无此物" */
 function decode(value) {

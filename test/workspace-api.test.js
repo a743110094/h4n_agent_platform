@@ -138,6 +138,8 @@ describe('能力宣告', () => {
       // 这个 harness 没接账号存储（账号有自己那套用例）。两个字段仍然要露面：
       // 界面靠它们决定画不画注册入口与用户管理
       accounts: false,
+      passwordLogin: false,
+      oidcLogin: false,
       register: false,
       // 注册表单要不要画邮箱那一栏、提交之后还有没有验证码那一步。
       // 同样必须露面：前端自己猜的话，配置一错位就是"填完提交才被告知邮箱必填"

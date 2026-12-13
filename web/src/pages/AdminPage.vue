@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { refreshAudit } from '@/stores/admin.js'
 import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
@@ -8,7 +9,7 @@ import {
   canManageAgentMarket, useAdminAgentMarket,
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
-  refreshAudit, refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
+  refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings, resetUserPassword, saveSetting, resetSetting, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
 } from '@/stores/app.js'
@@ -43,6 +44,32 @@ import {
  */
 
 const { market, refresh: refreshMarket } = useAdminAgentMarket()
+const settingDrafts = ref({})
+watch(() => state.adminTab, () => { settingDrafts.value = {} })
+const settingGroups = computed(() => {
+  const groups = new Map()
+  for (const item of state.adminSettings) {
+    if (!groups.has(item.module)) groups.set(item.module, [])
+    groups.get(item.module).push(item)
+  }
+  return Array.from(groups)
+})
+const settingsLocked = computed(() => state.adminSettingsLoading || state.adminSettingsBusy)
+const draftValue = item => settingDrafts.value[item.code] ?? (item.secret ? '' : item.value)
+function canSave(item) {
+  const draft = settingDrafts.value[item.code]
+  return draft !== undefined && draft !== String(item.value) && (!item.secret || Boolean(draft.trim()))
+}
+async function submitSetting(item) {
+  if (!canSave(item) || settingsLocked.value) return
+  const draft = settingDrafts.value[item.code]
+  if (await saveSetting(item.code, item.type === 'bool' ? draft === 'true' : draft)) delete settingDrafts.value[item.code]
+}
+async function confirmResetSetting(item) {
+  const ok = await askConfirm({ title: `恢复 ${item.code}`, message: '当前配置将替换为默认值。', confirmText: '恢复默认', danger: true })
+  if (ok && await resetSetting(item.code)) delete settingDrafts.value[item.code]
+}
+
 const lookup = ref('')
 const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
@@ -575,6 +602,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
         <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
         <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
+        <button type="button" :class="{ on: state.adminTab === 'settings' }" @click="setAdminTab('settings')">系统设置</button>
       </nav>
 
       <!--
@@ -607,7 +635,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="!['groups', 'market'].includes(state.adminTab)" class="search">
+        <div v-if="!['groups', 'market', 'settings'].includes(state.adminTab)" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -644,10 +672,11 @@ function partialNote(row) {
           type="button"
           class="icon-btn"
           title="刷新"
-          :disabled="state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
+          :disabled="state.adminTab === 'settings' ? settingsLocked : state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
           @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
-              : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit() : refreshUsers()"
+              : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit()
+                : state.adminTab === 'settings' ? refreshSettings() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
         </button>
@@ -672,7 +701,7 @@ function partialNote(row) {
     </details>
 
     <section class="ad-body">
-      <p v-if="state.adminTab !== 'market' && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
+      <p v-if="!['market', 'settings'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
 
       <!-- ══════════ 账号 ══════════ -->
       <template v-if="state.adminTab === 'market'">
@@ -709,6 +738,28 @@ function partialNote(row) {
           </tr></tbody>
         </table>
         <p v-else class="note">暂无审计事件</p>
+      </template>
+      <template v-else-if="state.adminTab === 'settings'">
+        <div v-if="state.adminSettingsLoading" role="status">加载中…</div>
+        <p v-if="state.adminSettingsNote" :role="state.adminSettingsNoteWarn ? 'alert' : 'status'" class="note" :class="{ warn: state.adminSettingsNoteWarn }">{{ state.adminSettingsNote }}</p>
+        <div v-if="!settingsLocked && !state.adminSettingsNoteWarn && !state.adminSettings.length" class="note">暂无系统配置</div>
+        <fieldset v-for="[moduleName, items] in settingGroups" :key="moduleName" :disabled="settingsLocked" class="settings-grid">
+          <legend>{{ moduleName }}</legend>
+          <form v-for="item in items" :key="item.code" class="settings-row" @submit.prevent="submitSetting(item)">
+            <label class="settings-label" :for="`setting-${item.code}`">
+              <strong>{{ item.code }}</strong>
+              <span class="muted">{{ item.description || '' }}</span>
+            </label>
+            <div class="settings-value">
+              <select v-if="item.type === 'bool' || item.type === 'enum'" :id="`setting-${item.code}`" :value="draftValue(item)" @change="settingDrafts[item.code] = $event.target.value">
+                <option v-for="v in item.type === 'bool' ? ['true', 'false'] : item.values" :key="v" :value="v">{{ item.type === 'bool' ? (v === 'true' ? '开' : '关') : v }}</option>
+              </select>
+              <input v-else :id="`setting-${item.code}`" :value="draftValue(item)" :type="item.secret ? 'password' : 'text'" :autocomplete="item.secret ? 'new-password' : 'off'" :placeholder="item.secret && item.value ? '已配置，输入新值以替换' : ''" @input="settingDrafts[item.code] = $event.target.value" />
+              <button type="submit" class="ghost-btn" :aria-label="`保存 ${item.code}`" :disabled="!canSave(item)">保存</button>
+              <button type="button" class="ghost-btn" :aria-label="`恢复 ${item.code} 默认值`" @click="confirmResetSetting(item)">恢复默认</button>
+            </div>
+          </form>
+        </fieldset>
       </template>
       <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
@@ -2373,5 +2424,50 @@ function partialNote(row) {
   .detail {
     grid-template-columns: 1fr;
   }
+}
+
+/* ── 系统设置 ── */
+.settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--background);
+}
+.settings-label {
+  flex: 0 0 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-label strong {
+  font-size: 13px;
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+.settings-label .muted {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.settings-value {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-value input,
+.settings-value select {
+  flex: 1;
+  min-width: 0;
 }
 </style>
