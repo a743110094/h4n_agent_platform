@@ -27,7 +27,7 @@ test('OIDC authorization and callback with a controlled provider', async t => {
         tokenRequests.push(new URLSearchParams(init.body))
         const now = Math.floor(Date.now() / 1000)
         const claims = { iss: issuer, aud: clientId, iat: now, exp: now + 300, nonce,
-          sub: 'subject', email: 'test@example.invalid', preferred_username: 'tester' }
+          sub: 'subject', email: 'test@example.invalid', preferred_username: 'tester', nickname: '测试员' }
         const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(claims)}`
         const signature = sign('RSA-SHA256', Buffer.from(payload), key.privateKey)
         if (corruptSignature) signature[0] ^= 1
@@ -55,12 +55,12 @@ test('OIDC authorization and callback with a controlled provider', async t => {
       // Behind a proxy, the incoming URL need not have the registered origin or path.
       const currentUrl = new URL('http://internal.invalid/callback')
       currentUrl.search = new URLSearchParams({ code: 'test-code', state: scenario === 'state' ? 'wrong-state' : auth.state })
-      const result = handleCallback({ ...config, ...auth, currentUrl })
+      const result = handleCallback({ ...config, ...auth, nicknameClaim: 'nickname', currentUrl })
       if (scenario === 'success') {
         const identity = await result
         assert.equal(identity.sub, 'subject')
         assert.equal(identity.email, 'test@example.invalid')
-        assert.equal(identity.preferredUsername, 'tester')
+        assert.equal(identity.nickname, '测试员')
         assert.equal(identity.claims.nonce, nonce)
       } else {
         await assert.rejects(result, err => new RegExp(scenario, 'i').test(`${err.message} ${err.cause?.message}`))

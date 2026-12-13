@@ -282,6 +282,7 @@ export function createServer({
     if (info.claims?.iss !== oidcCfg.issuer) return null
     return users.resolveOidc({ issuer: info.claims.iss, sub: info.sub,
       usernameHint: info.claims[oidcCfg.usernameClaim || 'preferred_username'],
+      nickname: info.nickname,
       verifiedEmail: info.claims.email_verified === true ? info.email : '', auto: oidcCfg.provisioning === 'auto' })
   }
   /**
@@ -506,6 +507,7 @@ export function createServer({
             issuer: oidcCfg.issuer, clientId: oidcCfg.clientId, clientSecret: oidcCfg.clientSecret,
             redirectUri: oidcCfg.redirectUri, currentUrl: fullUrl,
             state: saved.state, nonce: saved.nonce, codeVerifier: saved.v,
+            nicknameClaim: oidcCfg.nicknameClaim,
           })
           const resolved = await resolveOidcUser({ info, oidcCfg })
           if (!resolved) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
