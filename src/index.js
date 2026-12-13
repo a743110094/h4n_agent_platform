@@ -26,6 +26,7 @@ import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
+import { createAuditStore } from './audit/store.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
@@ -46,6 +47,7 @@ async function main() {
    * 而运维在部署日志里什么都看不到。
    */
   const storage = await createStorage({ config, logger })
+  const audit = createAuditStore({ client: storage.client })
 
   // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
   const store = await createSessionStore({ config, logger, client: storage.client || null })
@@ -173,7 +175,7 @@ async function main() {
 
   const runService = createRunService({
     config, logger, store, sandbox, broker, metrics, workspace, skillManager,
-    memory, memoryCapture, projects, crons, artifacts, usage, quota, registry: runRegistry, agents,
+    memory, memoryCapture, projects, crons, artifacts, usage, quota, registry: runRegistry, agents, audit,
   })
   // 调度器要用 runService，所以只能排在它后面建
   const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
@@ -184,6 +186,7 @@ async function main() {
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, modelStore, groups,
     agents,
     mailer,
+    audit,
   })
 
   await app.listen(config.port)

@@ -118,6 +118,26 @@ model CloudSessionEntry {
 }
 
 /// 任务台账（定时任务 / 异步 run 的执行记录）。
+/// 安全审计事件：只追加，不更新。
+model AuditEvent {
+  id         BigInt   @id @default(autoincrement())
+  actor      String?  @db.VarChar(64)
+  action     String   @db.VarChar(64)
+  target     String?  @db.VarChar(128)
+  result     String   @db.VarChar(16)
+  ipAddress  String?  @map("ip_address") @db.VarChar(128)
+  requestId  String?  @map("request_id") @db.VarChar(64)
+  traceId    String?  @map("trace_id") @db.VarChar(128)
+  metadata   Json?    @db.JsonB
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt], map: "idx_audit_created")
+  @@index([actor, createdAt], map: "idx_audit_actor_created")
+  @@index([action, createdAt], map: "idx_audit_action_created")
+  @@index([requestId], map: "idx_audit_request")
+  @@map("ap_audit_event")
+}
+
 model CloudTaskRun {
   runId          String    @id @map("run_id") @db.VarChar(64)
   username       String    @db.VarChar(64)

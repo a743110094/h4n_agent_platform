@@ -28,7 +28,7 @@ import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage }) {
+export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, audit = null }) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -46,7 +46,8 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     return { prices, currency: config.limits?.usageCurrency || 'USD' }
   }
 
-  return async function handleAccountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody }) {
+  return async function handleAccountRoutes({ req, res, url, reqLogger, subject, auditContext = {}, sendJson, readJsonBody }) {
+  const record = (event) => audit?.append({ ...auditContext, actor: subject.username, ...event })
   /* ─────────────── 账号（改密 / 管理）─────────────── */
 
   /**
@@ -74,7 +75,10 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           oldPassword: body.oldPassword,
           newPassword: body.newPassword,
         })
-        if (!result.ok) throw Errors.badRequest(result.error || '改密失败')
+        if (!result.ok) {
+          await audit?.append({ ...auditContext, actor: subject.username, action: 'auth.password_change', target: subject.username, result: 'denied', metadata: { reason: 'old_password_invalid' } })
+          throw Errors.badRequest(result.error || '改密失败')
+        }
 
         /**
          * 改密会把 tokenVersion 推一格（见 user-store.setPassword），于是
@@ -95,6 +99,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         const fresh = signToken(subject.username, identity.passwordSecret, ttl, version)
 
         reqLogger.info('用户改密成功，其余会话已失效', { username: subject.username })
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'auth.password_change', target: subject.username })
         return sendJson(res, 200, {
           ok: true,
           // 这个字段从前一直是 false（那时确实收不回来）。现在是真的了 ——
@@ -132,6 +137,15 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
      *           而实际上第一页里还有三个 —— 现象是几个本该能点的按钮
      *           无缘无故变灰。
      */
+    if (req.method === 'GET' && url.pathname === '/v1/admin/audit') {
+      if (!audit) throw Errors.notFound('审计存储未启用')
+      const limit = Number(url.searchParams.get('limit')) || 50
+      const from = url.searchParams.get('from') || ''
+      const to = url.searchParams.get('to') || ''
+      if ((from && !Number.isFinite(Date.parse(from))) || (to && !Number.isFinite(Date.parse(to)))) throw Errors.badRequest('时间筛选格式无效')
+      return sendJson(res, 200, { events: await audit.page({ actor: url.searchParams.get('actor') || '', action: url.searchParams.get('action') || '', from, to, cursor: url.searchParams.get('cursor') || '', limit }) })
+    }
+
     if (req.method === 'GET' && url.pathname === '/v1/admin/users') {
       const [found, stats] = await Promise.all([
         users.page({
@@ -170,6 +184,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           ...(typeof body.groupId === 'string' ? { groupId: body.groupId } : {}),
         })
         reqLogger.info('管理员创建账号', { by: subject.username, username: created.username, group: created.groupId })
+        await record({ action: 'admin.user.create', target: created.username, metadata: { role: created.role, groupId: created.groupId } })
         return sendJson(res, 201, { ok: true, user: created })
       } catch (error) {
         throw Errors.badRequest(error.message)
@@ -326,6 +341,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         try {
           const created = await modelStore.create(body)
           reqLogger.info('管理员新增模型', { by: subject.username, model: created.model })
+          await record({ action: 'admin.model.create', target: created.model })
           return sendJson(res, 201, { ok: true, model: created })
         } catch (error) {
           throw Errors.badRequest(error.message)
@@ -338,6 +354,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           const updated = await modelStore.update(modelId, body)
           if (!updated) throw Errors.notFound('模型配置不存在')
           reqLogger.info('管理员修改模型', { by: subject.username, model: updated.model })
+          await record({ action: 'admin.model.update', target: updated.model, metadata: { fields: Object.keys(body).filter((key) => key !== 'apiKey' && key !== 'token') } })
           return sendJson(res, 200, { ok: true, model: updated })
         } catch (error) {
           if (error instanceof AppError) throw error
@@ -348,6 +365,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
       if (req.method === 'DELETE' && modelId) {
         if (!(await modelStore.remove(modelId))) throw Errors.notFound('模型配置不存在')
         reqLogger.info('管理员删除模型', { by: subject.username, id: modelId })
+        await record({ action: 'admin.model.delete', target: modelId })
         /**
          * **用量台账不动。** 那些行按 model_id 记着，模型配置删了不代表历史用量
          * 不存在了 —— 账单还要对。管理台的用量页照样列得出它（与"账号已删除"
@@ -427,6 +445,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         try {
           const created = await groups.create(body)
           reqLogger.info('管理员新建分组', { by: subject.username, group: created.name })
+          await record({ action: 'admin.group.create', target: created.id, metadata: { name: created.name } })
           return sendJson(res, 201, { ok: true, group: created })
         } catch (error) {
           throw Errors.badRequest(error.message)
@@ -438,6 +457,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         try {
           const updated = await groups.update(groupId, body)
           if (!updated) throw Errors.notFound('分组不存在')
+          await record({ action: 'admin.group.update', target: groupId, metadata: { fields: Object.keys(body) } })
           return sendJson(res, 200, { ok: true, group: updated })
         } catch (error) {
           if (error instanceof AppError) throw error
@@ -459,6 +479,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         const detachedModels = modelStore ? await modelStore.dropGroup(groupId) : 0
         await groups.remove(groupId)
         reqLogger.info('管理员删除分组', { by: subject.username, id: groupId, detachedUsers, detachedModels })
+        await record({ action: 'admin.group.delete', target: groupId, metadata: { detachedUsers, detachedModels } })
         return sendJson(res, 200, { ok: true, detachedUsers, detachedModels })
       }
 
@@ -522,6 +543,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
          */
         identity.invalidateUser?.(target)
 
+        await record({ action: 'admin.user.update', target, metadata: { fields: Object.keys(body).filter((key) => ['disabled', 'role', 'newPassword', 'groupId'].includes(key)) } })
         return sendJson(res, 200, { ok: true, user: updated })
       } catch (error) {
         if (error instanceof AppError) throw error

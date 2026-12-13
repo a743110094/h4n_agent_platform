@@ -22,7 +22,7 @@ import { generateTitle } from '../sessions/title.js'
 export function createRunService({
   config, logger, store, sandbox, broker, metrics, workspace = null,
   skillManager = null, memory = null, memoryCapture = null, projects = null, crons = null,
-  artifacts = null, usage = null, registry = null, quota = null, agents = null,
+  artifacts = null, usage = null, registry = null, quota = null, agents = null, audit = null,
 }) {
   const active = new Map() // runId -> { username, abort, startedAt, source }
   const perUser = new Map() // username -> count
@@ -391,6 +391,8 @@ export function createRunService({
           model,
           apTools: runTools,
           toolHooks,
+          audit,
+          auditContext: { actor: username, requestId: context.requestId, traceId: context.traceId },
           apiKey: llm.key || access.apiKey,
           store,
           sandbox: sandboxSession,

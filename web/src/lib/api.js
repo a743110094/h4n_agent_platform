@@ -333,6 +333,7 @@ export const api = {
    * `q` 的筛选**在服务端做**。从前是前端在已加载的清单上 filter —— 分页之后
    * 那等于"只搜当前这一页"，而搜不到的人看起来就像不存在。
    */
+  adminListAudit: (params = {}) => request(`/v1/admin/audit${q(params)}`),
   adminListUsers: ({ cursor = '', limit = 0, q: keyword = '' } = {}) =>
     // 空值传 undefined 而不是空串：`q()` 会如实写出空串（那对别的接口是有意义的取值），
     // 而这里一串 `?cursor=&limit=0&q=` 只会让日志和地址栏难读

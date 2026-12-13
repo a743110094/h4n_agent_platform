@@ -217,7 +217,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
-  agents = null, mailer = null,
+  agents = null, mailer = null, audit = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -250,7 +250,7 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage })
+  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, audit })
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -258,10 +258,10 @@ export function createServer({
    * 成立的（前缀匹配谁先谁后、鉴权在哪一行之后），重排不会报错，
    * 只会让某条路由被别人提前吃掉 —— 而现象是"接口写好了却永远调不通"。
    */
-  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
+  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config, audit })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const agentRoutes = createAgentRoutes({ agents, config })
-  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
+  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config, audit })
 
   /**
    * 429 要带 `Retry-After` 头 —— 不带的话客户端只能靠猜，而猜出来的多半是
@@ -332,9 +332,13 @@ export function createServer({
     const reqLogger = logger.child({ requestId, traceId })
 
     try {
-      await route({ req, res, url, reqLogger })
+      await route({ req, res, url, reqLogger, auditContext: { ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId } })
     } catch (error) {
       const appError = toAppError(error)
+      if (audit && (appError.status === 401 || appError.status === 403)) {
+        const subjectName = req.headers['x-username'] || ''
+        await audit.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: typeof subjectName === 'string' ? subjectName.slice(0, 64) : '', action: 'auth.denied', result: 'failure', metadata: { path: url.pathname, status: appError.status, code: appError.code } }).catch((auditError) => reqLogger.error('认证拒绝审计写入失败', { err: auditError?.message }))
+      }
       if (appError.status >= 500) reqLogger.error('请求失败', { path: url.pathname, code: appError.code, message: appError.message })
       else reqLogger.warn('请求被拒', { path: url.pathname, code: appError.code, message: appError.message })
       if (!res.headersSent) sendJson(res, appError.status, appError.toJSON())
@@ -342,7 +346,7 @@ export function createServer({
     }
   })
 
-  async function route({ req, res, url, reqLogger }) {
+  async function route({ req, res, url, reqLogger, auditContext }) {
     // ---------- 无需身份 ----------
     if (url.pathname === '/healthz') {
       return sendJson(res, 200, {
@@ -493,6 +497,7 @@ export function createServer({
            * 而不是让他对着"用户名或密码错误"反复重试一个正确的密码。
            */
           if (reason === 'inactive') {
+            await audit?.append({ ...auditContext, actor: username, action: 'auth.login', target: username, result: 'denied', metadata: { reason: 'inactive' } })
             loginLimits?.user.reset(userKey)
             reqLogger.info('登录被拒：账号未激活', { username })
             throw Errors.forbidden('账号还没有激活，请填写邮箱收到的验证码', {
@@ -534,6 +539,7 @@ export function createServer({
           // 日志里记下真实原因（禁用 / 密码错 / 无此人），**响应里一律同一句** ——
           // 区分开就等于告诉撞库的人"这个用户名是对的，继续猜密码"
           reqLogger.warn('密码登录失败', { username, reason })
+          await audit?.append({ ...auditContext, action: 'auth.login', target: username, result: 'failure', metadata: { reason } })
           if (reason === 'disabled') throw Errors.unauthenticated('该账号已被禁用')
           throw Errors.unauthenticated('用户名或密码错误')
         }
@@ -547,6 +553,7 @@ export function createServer({
         const version = users ? (await users.authState(username))?.tokenVersion || 0 : 0
         const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
         reqLogger.info('密码登录成功', { username })
+        await audit?.append({ ...auditContext, actor: username, action: 'auth.login', target: username, result: 'success' })
         return sendJson(res, 200, { ok: true, token, expiresAt, username })
       }
 
@@ -875,7 +882,7 @@ export function createServer({
      * **位置不能动**：它要在鉴权之后（每条都要 subject），
      * 而 `/v1/admin/` 的前缀匹配又要早于下面那些具体路径。
      */
-    if (await accountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (await accountRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发
     if (req.method === 'GET' && url.pathname === '/v1/models') {
@@ -1103,7 +1110,7 @@ export function createServer({
 
     /* ─────────────── 作品 ─────────────── */
     // 这一块搬到了 ./routes/artifacts.js（顺序保持不变）
-    if (await artifactRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody, readArtifactOr404 })) return
+    if (await artifactRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody, readArtifactOr404 })) return
 
     /* ─────────────── 项目 ─────────────── */
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
@@ -1144,7 +1151,7 @@ export function createServer({
 
     /* ─────────────── 定时任务 ─────────────── */
     // 这一块搬到了 ./routes/crons.js（顺序保持不变）
-    if (await cronRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (await cronRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 中止
     if (req.method === 'POST' && /^\/v1\/runs\/[^/]+\/abort$/.test(url.pathname)) {

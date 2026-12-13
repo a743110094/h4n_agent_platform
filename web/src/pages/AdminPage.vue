@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
@@ -9,7 +9,7 @@ import {
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
   refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
-  setUserSearch, state, updateGroup, updateModel,
+  setUserSearch, state, updateGroup, updateModel, refreshAudit,
 } from '@/stores/app.js'
 
 /**
@@ -69,6 +69,10 @@ function onSearch(value) {
   if (state.adminTab === 'users') return setUserSearch(value)
   state.adminSearch = value
 }
+
+watch(() => state.adminAuditFilters, () => {
+  if (state.adminTab === 'audit') refreshAudit()
+}, { deep: true })
 
 /* ═══════════════ 新建账号 ═══════════════ */
 
@@ -569,6 +573,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
+        <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
       </nav>
 
       <!--
@@ -1335,6 +1340,29 @@ function partialNote(row) {
       </template>
 
       <!-- ══════════ Token 用量 ══════════ -->
+      <template v-else-if="state.adminTab === 'audit'">
+        <div class="audit-filters">
+          <label>操作者 <input v-model="state.adminAuditFilters.actor" autocomplete="off" placeholder="用户名" /></label>
+          <label>动作 <input v-model="state.adminAuditFilters.action" autocomplete="off" placeholder="如 cron.create" /></label>
+          <label>起始 <input v-model="state.adminAuditFilters.from" type="datetime-local" /></label>
+          <label>截止 <input v-model="state.adminAuditFilters.to" type="datetime-local" /></label>
+          <button type="button" class="primary-btn" :disabled="state.adminAuditLoading" @click="refreshAudit">{{ state.adminAuditLoading ? '加载中…' : '查询' }}</button>
+        </div>
+        <div class="table-wrap">
+          <table class="users">
+            <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th><th>来源 IP</th><th>请求 ID</th></tr></thead>
+            <tbody>
+              <tr v-for="event in state.adminAuditEvents" :key="event.id">
+                <td class="time">{{ formatDateTime(event.createdAt) }}</td><td>{{ event.actor || '匿名/未知' }}</td>
+                <td><code>{{ event.action }}</code></td><td>{{ event.target || '—' }}</td><td>{{ event.result }}</td>
+                <td>{{ event.ipAddress || '—' }}</td><td><code>{{ event.requestId || '—' }}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-if="!state.adminAuditEvents.length && !state.adminAuditLoading" class="empty">没有匹配的审计事件。</p>
+      </template>
+
       <template v-else>
         <div v-if="(state.adminUsageLoading || !state.booted) && !state.adminUsage" class="empty">
           <span class="spinner" />正在统计…
@@ -1855,6 +1883,16 @@ function partialNote(row) {
   cursor: default;
   opacity: 0.6;
 }
+
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.audit-filters label { display: grid; gap: 4px; color: var(--muted-foreground); font-size: 12px; }
+.audit-filters input { min-height: 32px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); }
 
 /* ── 用户表 ── */
 .users {
