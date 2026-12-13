@@ -68,7 +68,7 @@ export async function buildAuthUrl({ issuer, clientId, clientSecret, redirectUri
  *
  * @param {string} currentUrl 浏览器回调到的完整 URL（带 code/state）
  */
-export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier }) {
+export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier, nicknameClaim }) {
   const config = await getConfig({ issuer, clientId, clientSecret })
   // openid-client derives redirect_uri from the callback URL, not extra token parameters.
   const callbackUrl = new URL(redirectUri)
@@ -86,8 +86,26 @@ export async function handleCallback({ issuer, clientId, clientSecret, redirectU
   return {
     sub: claims.sub,
     email: typeof claims.email === 'string' ? claims.email : '',
-    // 用户名候选：按配置的 claim 取，取不到再退 email 前缀、再退 sub
-    preferredUsername: claims.preferred_username || claims.name || '',
+    // 显示昵称：按配置的 claim 取，取不到就是空串 —— **不倒退到别的 claim**。
+    // 静默回退会让人以为名字配错了也能跑，真出问题时无法解释昵称到底来自哪里。
+    nickname: pickNickname(claims, nicknameClaim),
     claims,
   }
+}
+
+/** 昵称上限，与 username 的 64 一致 */
+const NICKNAME_MAX = 64
+
+/**
+ * 从 claims 里取昵称。IdP 的返回值按**不可信输入**处理：只接受字符串，
+ * 去掉控制字符（含换行、制表符）后 trim、截断。
+ *
+ * 刻意**不做** username 那套 ASCII 白名单清洗 —— 昵称就是要能写中文；
+ * 也刻意不参与任何判定（唯一性、邮箱匹配、鉴权），见 identity/user-store.js。
+ */
+export function pickNickname(claims, claim) {
+  if (!claim) return ''
+  const value = claims?.[claim]
+  if (typeof value !== 'string') return ''
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NICKNAME_MAX)
 }

@@ -57,6 +57,10 @@ export const SCHEMA = [
     required: false, secret: false, description: '用哪个 claim 作为平台用户名',
   },
   {
+    module: 'auth', code: 'auth.oidc.nickname_claim', type: 'string', default: 'nickname',
+    required: false, secret: false, description: '用哪个 claim 作为显示昵称（留空＝不映射；Keycloak 只填姓名时用 name）',
+  },
+  {
     module: 'auth', code: 'auth.oidc.provisioning', type: 'enum', values: ['auto', 'reject'], default: 'auto',
     required: false, secret: false, description: '无账号时：auto=自动建普通用户，reject=拒绝403',
   },
@@ -240,5 +244,6 @@ export function applyAuthSettings(config, settings) {
   config.auth.oidc.redirectUri = settings.get('auth.oidc.redirect_uri') || ''
   config.auth.oidc.scopes = settings.get('auth.oidc.scopes') || 'openid profile email'
   config.auth.oidc.usernameClaim = settings.get('auth.oidc.username_claim') || 'preferred_username'
+  config.auth.oidc.nicknameClaim = settings.get('auth.oidc.nickname_claim') || ''
   config.auth.oidc.provisioning = settings.get('auth.oidc.provisioning') || 'auto'
 }

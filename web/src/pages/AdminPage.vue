@@ -851,6 +851,7 @@ function partialNote(row) {
           <thead>
             <tr>
               <th>用户名</th>
+              <th>昵称</th>
               <th>角色</th>
               <th>分组</th>
               <th>邮箱</th>
@@ -866,6 +867,12 @@ function partialNote(row) {
                   <AppIcon name="user" :size="13" />{{ user.username }}
                   <span v-if="isMe(user)" class="tag me">这是你</span>
                 </td>
+                <!--
+                  昵称是独立的 nickname 字段（OIDC 的 nickname_claim 写的），
+                  不从 username 或 email 推导。非 OIDC 账号没有这个值，这里留空显示 —
+                  而不是拿 username 顶上去 —— 旁边那列已经是 username 了。
+                -->
+                <td>{{ user.nickname || '—' }}</td>
                 <td>
                   <span v-if="user.role === 'admin'" class="tag admin">管理员</span>
                   <span v-else class="muted">普通用户</span>
