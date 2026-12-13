@@ -1,0 +1,45 @@
+import { Prisma } from '@prisma/client'
+
+// Serial transactions with copy-on-write rollback. PG lock/constraint semantics
+// belong in the integration suite; here we exercise projections and store logic.
+export function createMcpTestStorage() {
+  let state = { version: 0, rows: new Map() }, queue = Promise.resolve()
+  const reads = [], writes = []
+  const normalize = data => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v === Prisma.DbNull ? null : v]))
+  function tables(s) {
+    return {
+      mcpCatalogRevision: {
+        findUniqueOrThrow: () => ({ version: s.version }),
+        updateMany({ where, data }) {
+          if (where.id !== 1 || where.version !== s.version) return { count: 0 }
+          s.version += data.version.increment
+          return { count: 1 }
+        },
+      },
+      mcpServer: {
+        findMany({ where, select, orderBy }) {
+          reads.push({ where, select })
+          const rows = [...s.rows.values()].filter(r => !where || where.id.in.includes(r.id))
+          if (orderBy) rows.sort((a, b) => a.name.localeCompare(b.name))
+          return rows.map(r => Object.fromEntries(Object.keys(select).map(k => [k, r[k]])))
+        },
+        create({ data }) { writes.push(data.id); s.rows.set(data.id, normalize(data)) },
+        update({ where, data }) { writes.push(where.id); s.rows.set(where.id, { ...s.rows.get(where.id), ...normalize(data) }) },
+        deleteMany({ where }) { for (const id of where.id.in) { writes.push(id); s.rows.delete(id) } },
+      },
+    }
+  }
+  return { reads, writes, client: {
+    get mcpServer() { return tables(state).mcpServer },
+    $transaction(fn) {
+      const result = queue.then(async () => {
+        const draft = structuredClone(state)
+        const value = await fn(tables(draft))
+        state = draft
+        return value
+      })
+      queue = result.catch(() => {})
+      return result
+    },
+  } }
+}
