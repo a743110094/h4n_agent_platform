@@ -113,7 +113,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     /* ── 以下要管理员 ── */
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
-    if (url.pathname === '/v1/admin/mcp') return handleAdminMcp({ req, res, mcp, config, sendJson, readJsonBody })
+    if (url.pathname === '/v1/admin/mcp') return handleAdminMcp({ req, res, username: subject.username, mcp, config, sendJson, readJsonBody })
 
     /**
      * 账号清单，**分页**。

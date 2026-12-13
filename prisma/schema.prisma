@@ -24,7 +24,10 @@ datasource db {
 
 model McpServer {
   id             String   @id @default(uuid()) @db.Uuid
-  name           String   @unique
+  code           String   @unique
+  name           String
+  visibility     String   @default("private")
+  ownerId        String?  @map("owner_id")
   url            String
   description    String?
   enabled        Boolean?

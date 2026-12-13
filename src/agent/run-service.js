@@ -392,7 +392,7 @@ export function createRunService({
          */
         const ids = context.agent?.mcpServerIds
         const mcpServers = mcp && Array.isArray(ids) && ids.length
-          ? await mcp.loadForRun({ ids }).catch((error) => {
+          ? await mcp.loadForRun({ username, ids }).catch((error) => {
             runLogger.warn('MCP 配置读取失败，本轮不挂 MCP', { err: error?.message })
             return {}
           })
