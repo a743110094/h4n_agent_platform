@@ -22,7 +22,7 @@ import { generateTitle } from '../sessions/title.js'
 export function createRunService({
   config, logger, store, sandbox, broker, metrics, workspace = null,
   skillManager = null, memory = null, memoryCapture = null, projects = null, crons = null,
-  artifacts = null, usage = null, registry = null, quota = null, agents = null,
+  artifacts = null, usage = null, registry = null, quota = null, agents = null, mcp = null,
 }) {
   const active = new Map() // runId -> { username, abort, startedAt, source }
   const perUser = new Map() // username -> count
@@ -382,6 +382,19 @@ export function createRunService({
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 
+        /**
+         * 本轮的 MCP 服务器配置。
+         *
+         * 读库放在这里而不是 runTurn 里：runTurn 不该知道存储层；更重要的是**读失败
+         * 必须降级成"不挂 MCP"**，不能让一次库抖动把整轮对话变成 500。
+         */
+        const mcpServers = mcp
+          ? await mcp.loadForRun({ username }).catch((error) => {
+            runLogger.warn('MCP 配置读取失败，本轮不挂 MCP', { err: error?.message })
+            return {}
+          })
+          : null
+
         const result = await runTurn({
           runId,
           username,
@@ -416,6 +429,9 @@ export function createRunService({
            */
           parkPolicy: source === 'cron' ? 'off' : (config.sandbox?.park || 'off'),
           timeoutMs: config.limits.runTimeoutMs,
+          mcpServers,
+          mcpAllowedUrls: config.mcp?.enabled === true ? config.mcp.allowedUrls : [],
+          mcpStartupWaitMs: config.mcp?.startupWaitMs,
           // `?.` 不是防御性冗余：测试里的 config 是手搭的局部对象，没有 llm 段。
           // 缺了就走 runTurn 签名上的默认值（与 config.js 的默认值一致）。
           retry: config.llm?.retry,

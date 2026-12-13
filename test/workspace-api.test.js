@@ -122,6 +122,7 @@ describe('能力宣告', () => {
       sessionStore: 'memory',
       memory: true,
       projects: true,
+      mcp: false,
       // 这个 harness 没接 agent 存储（agent 的用例在 agents.test.js）。字段仍要露面：
       // 界面靠它决定画不画 agent 管理与新建会话时的选择器
       agents: false,

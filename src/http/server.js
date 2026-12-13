@@ -21,6 +21,7 @@ import { createAccountRoutes } from './routes/accounts.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
+import { createMcpRoutes } from './routes/mcp.js'
 import { createAgentRoutes } from './routes/agents.js'
 import { createCronRoutes } from './routes/crons.js'
 import { parseTranscript } from '../sessions/transcript.js'
@@ -217,7 +218,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
-  agents = null, mailer = null,
+  mcp = null, agents = null, mailer = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -260,6 +261,7 @@ export function createServer({
    */
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
   const projectRoutes = createProjectRoutes({ projects, store, config })
+  const mcpRoutes = createMcpRoutes({ mcp, config })
   const agentRoutes = createAgentRoutes({ agents, config })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
 
@@ -362,6 +364,7 @@ export function createServer({
           // 因为它落的是 DATA_DIR，与会话驱动无关
           memory: Boolean(memory?.enabled),
           projects: Boolean(projects?.enabled),
+          mcp: Boolean(mcp?.enabled),
           agents: Boolean(agents?.enabled),
           cron: Boolean(crons?.enabled),
           cronScheduler: Boolean(scheduler?.enabled),
@@ -1108,6 +1111,7 @@ export function createServer({
     /* ─────────────── 项目 ─────────────── */
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
     if (await projectRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
+    if (await mcpRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
     if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
 
     /* ─────────────── 长期记忆 ─────────────── */
