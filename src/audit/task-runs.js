@@ -103,12 +103,16 @@ export function createTaskRunAuditStore({ client }) {
      */
     const row = await client.cloudTaskRun.findUnique({ where: { runId: String(id || '') } })
     if (!row || !row.taskType) return null
+    /**
+     * 详情 = 列表字段 + errorCode + traceId，**就这些**。
+     *
+     * 不另给一份 errorMessage：`reason` 已经是同一段文字（脱敏 + 截断后），
+     * 再回一遍只会让前端要在两个字段之间猜哪个才是权威的。
+     */
     return {
       ...toListItem(row),
       errorCode: row.errorCode || null,
       traceId: row.traceId || null,
-      // 详情里才回的错误原文。列表项里只带截断过的 reason，理由见 toListItem
-      errorMessage: row.errorMessage ? redactText(row.errorMessage, REASON_MAX) : null,
     }
   }
 

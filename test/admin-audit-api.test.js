@@ -372,8 +372,10 @@ describe('任务运行审计', () => {
     const detail = await taskRuns.get('run_failed')
     assert.equal(detail.errorCode, 'UPSTREAM')
     assert.equal(detail.traceId, 'trace-1')
-    assert.match(detail.errorMessage, /模型网关 502/)
-    assert.ok(!detail.errorMessage.includes('secret-token-value'))
+    // 详情 = 列表字段 + errorCode + traceId，不重复回一份 errorMessage
+    assert.equal(detail.errorMessage, undefined)
+    assert.match(detail.reason, /模型网关 502/)
+    assert.ok(!detail.reason.includes('secret-token-value'))
     const item = (await list({})).rows.find((row) => row.runId === 'run_failed')
     assert.equal(item.errorCode, undefined)
     assert.equal(await taskRuns.get('run_chat'), null, '普通对话不是任务运行')

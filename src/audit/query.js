@@ -77,11 +77,3 @@ export function assertEnum(raw, allowed, label) {
 export function text(raw) {
   return String(raw ?? '').trim()
 }
-
-/**
- * Prisma 的 JSON 列回的是 JS 值；`null` 与"没有这个键"对前端是同一件事（画"—"）。
- * 这里只把 undefined 收成 null，别的原样 —— 值本身在写入时已经脱敏过。
- */
-export function jsonOrNull(value) {
-  return value === undefined ? null : value
-}
