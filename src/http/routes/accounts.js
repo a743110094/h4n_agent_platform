@@ -54,6 +54,19 @@ export function createAccountRoutes({
 
   return async function handleAccountRoutes({ req, res, url, reqLogger, subject, auditContext = {}, sendJson, readJsonBody }) {
   const record = (event) => audit?.append({ ...auditContext, actor: subject.username, ...event })
+  /**
+   * 管理操作审计（`ap_admin_audit_operation`）里的**操作者**。
+   *
+   * 与上面 `record` 记的那张表分工不同：`record` 记"谁调了哪个接口"，
+   * 这里记"谁的什么东西从什么变成了什么"，那一行由 store 在变更成功处写。
+   * store 认不出人（它没有请求上下文），所以操作者由这一层传进去。
+   *
+   * `name` 是显示名快照：账号后来改了昵称或被删，审计记录仍应显示当时那个名字。
+   */
+  const operator = async () => ({
+    id: subject.username,
+    name: (await users.get(subject.username).catch(() => null))?.nickname || subject.username,
+  })
   /* ─────────────── 账号（改密 / 管理）─────────────── */
 
   /**
@@ -521,7 +534,7 @@ export function createAccountRoutes({
       if (req.method === 'PATCH' && groupId) {
         const body = await readJsonBody(req, config.limits.bodyLimitBytes)
         try {
-          const updated = await groups.update(groupId, body)
+          const updated = await groups.update(groupId, body, { actor: await operator() })
           if (!updated) throw Errors.notFound('分组不存在')
           await record({ action: 'admin.group.update', target: updated.id })
           return sendJson(res, 200, { ok: true, group: updated })
@@ -540,8 +553,15 @@ export function createAccountRoutes({
          * 那些人能用的模型会**突然从"分组内可见"退化成"只剩公开的"**，
          * 而如果这时候摘引用的那几步失败了，库里就永久留着一批悬空 id。
          * 先摘引用的话，最坏情况是分组还在、引用没了 —— 一个能重试的状态。
+         *
+         * `groupName` 由这一层查好传下去：删完之后再也查不到这个名字，
+         * 而审计记录里"从哪个分组移出"必须写得出来。逐对象记录发生在
+         * `clearGroup` 内部 —— 那里才知道到底动了哪些人。
          */
-        const detachedUsers = users ? await users.clearGroup(groupId) : 0
+        const removed = await groups.get(groupId)
+        const detachedUsers = users
+          ? await users.clearGroup(groupId, { actor: await operator(), groupName: removed?.name || '' })
+          : 0
         const detachedModels = modelStore ? await modelStore.dropGroup(groupId) : 0
         await groups.remove(groupId)
         reqLogger.info('管理员删除分组', { by: subject.username, id: groupId, detachedUsers, detachedModels })
@@ -618,13 +638,13 @@ export function createAccountRoutes({
           if (body.disabled && target === subject.username) {
             throw Errors.badRequest('不能禁用自己 —— 那样就再没人能把它打开了')
           }
-          updated = await users.setDisabled({ username: target, disabled: body.disabled })
+          updated = await users.setDisabled({ username: target, disabled: body.disabled, actor: await operator() })
         }
         if (typeof body.role === 'string') {
           if (target === subject.username && body.role !== 'admin') {
             throw Errors.badRequest('不能撤销自己的管理员身份')
           }
-          updated = await users.setRole({ username: target, role: body.role })
+          updated = await users.setRole({ username: target, role: body.role, actor: await operator() })
         }
         if (typeof body.newPassword === 'string') {
           if (!(await users.resetPassword({ username: target, newPassword: body.newPassword }))) {
@@ -640,9 +660,24 @@ export function createAccountRoutes({
            * 不校验的话，一个手滑打错的 id 会安静地写进去，而现象是那个人
            * 能用的模型变少了 —— 界面上他有个分组名显示不出来，
            * 但谁也不会立刻把这两件事联系起来。
+           *
+           * 分组**名**也在这里取好：这一层才知道这次是从哪个组换到哪个组，
+           * 而 store 只拿到两个 id。取名字不能放在变更之后 ——
+           * 那时旧分组可能已经被另一个管理员删了。
            */
-          if (body.groupId && !(await groups?.get(body.groupId))) throw Errors.badRequest('分组不存在')
-          updated = await users.setGroup({ username: target, groupId: body.groupId })
+          const [previous, toGroup] = await Promise.all([
+            users.get(target),
+            body.groupId ? groups?.get(body.groupId) : null,
+          ])
+          const fromGroup = previous?.groupId ? await groups?.get(previous.groupId) : null
+          if (body.groupId && !toGroup) throw Errors.badRequest('分组不存在')
+          updated = await users.setGroup({
+            username: target,
+            groupId: body.groupId,
+            actor: await operator(),
+            fromGroupName: fromGroup?.name || '',
+            toGroupName: toGroup?.name || '',
+          })
           if (!updated) throw Errors.notFound('用户不存在')
         }
         if (!updated) throw Errors.badRequest('没有可更新的字段（disabled / role / newPassword / groupId）')

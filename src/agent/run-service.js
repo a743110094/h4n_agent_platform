@@ -255,6 +255,16 @@ export function createRunService({
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '',
       source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
+      /**
+       * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
+       * 审计页的任务运行视图靠它把一次 run 归到某条任务上（见 src/audit/task-runs.js）。
+       *
+       *   { type: 'scheduled', id, name, triggeredBy }
+       *
+       * 普通对话不传：那时没有任务可归，传一个空壳只会让审计列表里多出一批
+       * 名叫 "" 的行。`type` 是唯一的判据（主表上 `task_type IS NOT NULL`）。
+       */
+      task = null,
     }) {
       const { username } = subject
       const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
@@ -299,7 +309,15 @@ export function createRunService({
         const marketRun = context.agent?.id.startsWith('market_')
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
-        diagnostics?.start({ runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt) })
+        diagnostics?.start({
+          runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt),
+          ...(task ? {
+            taskType: task.type,
+            taskId: task.id,
+            taskName: task.name || '',
+            triggeredBy: task.triggeredBy || '',
+          } : {}),
+        })
         emit('run_start', { runId, sessionKey })
 
         const access = await broker.getLlmAccess(subject)
@@ -610,13 +628,18 @@ export function createRunService({
           }
         }
 
+        /**
+         * 失败原因来自 onFrame 里的 `text_end`：那里只留了 `{ error: 'MODEL_ERROR', … }`
+         * 这个分类，没有原文。分类本身已经写进 errorCode 了，所以这里不传第二参数 ——
+         * 传一句与 code 同义的字符串只会让 error_message 看起来像是"有详细原因"。
+         */
         diagnostics?.finish(runId, modelError)
         return result
       } catch (error) {
         const durationMs = Date.now() - startedAt
         metrics?.recordRun({ username, source, status: error.code || 'ERROR', durationMs })
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
-        diagnostics?.finish(runId, error.code || 'INTERNAL')
+        diagnostics?.finish(runId, error.code || 'INTERNAL', error.message)
         emit('error', { runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable) })
         throw error
       } finally {

@@ -32,6 +32,8 @@ import { createStorage } from './persistence/storage.js'
 import { createRuntimeConfig } from './settings/runtime-config.js'
 import { clearDiscoveryCache } from './identity/oidc.js'
 import { createAuditStore } from './audit/store.js'
+import { createAdminAuditStore } from './audit/operations.js'
+import { createTaskRunAuditStore } from './audit/task-runs.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
@@ -52,6 +54,17 @@ async function main() {
    */
   const storage = await createStorage({ config: defaults, logger })
   const audit = createAuditStore({ client: storage.client })
+  /**
+   * 管理审计的两半：操作台账（写）与任务运行（只读主表）。
+   *
+   * 与上面那个 `audit` 不是一件事：那个记"谁调了哪个接口"，这两个记
+   * "谁的什么东西变成了什么"和"任务跑成什么样"（见各自的文件头）。
+   *
+   * 操作台账同时交给 users / groups —— 它们的变更方法在**成功之后**写一笔，
+   * 因为只有它们同时拿得到改前与改后的值。
+   */
+  const auditOperations = createAdminAuditStore({ client: storage.client, logger })
+  const auditTaskRuns = createTaskRunAuditStore({ client: storage.client })
 
   /** 加载完整运行期配置快照；失败时不启动 HTTP。 */
   const settings = createRuntimeConfig({ client: storage.client, defaults, logger })
@@ -73,7 +86,7 @@ async function main() {
    * 再切 LLM_MODE=db 让它生效 —— 反过来（先切模式，起来发现一个模型都没有，
    * 所有人的对话一起断）是一次没有必要的停机。管理台上会写清当前生不生效。
    */
-  const groups = createGroupStore({ storage, logger })
+  const groups = createGroupStore({ storage, logger, audit: auditOperations })
   const modelStore = createModelStore({ config, storage, logger })
 
   /**
@@ -88,7 +101,9 @@ async function main() {
    * 账号。password 模式才需要 —— dev 模式信任 X-Username，没有"账号"这回事。
    * 首次启动把 CONSOLE_USERS 里的账号播种进去（已存在的不动）。
    */
-  const users = config.auth.mode === 'password' ? createUserStore({ config, storage, groups, logger }) : null
+  const users = config.auth.mode === 'password'
+    ? createUserStore({ config, storage, groups, logger, audit: auditOperations })
+    : null
   if (users) await users.seedFromEnv()
 
   const identity = createIdentityResolver({ config, logger, users })
@@ -209,7 +224,7 @@ async function main() {
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer, settings, audit, menu,
+    mailer, settings, audit, menu, auditOperations, auditTaskRuns,
   })
 
   await app.listen(config.port)

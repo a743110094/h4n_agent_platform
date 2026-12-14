@@ -112,6 +112,14 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
      */
     const requiresCredential = config.llm?.mode === 'platform'
     if (!credential && requiresCredential) {
+      /**
+       * 缺凭据这一次**也是"运行失败"**，要留痕 —— 否则审计页上"这条任务一次都没跑过"
+       * 与"它每天到点都失败"长得一模一样，而后者正是最需要有人去看的那种。
+       *
+       * 这里没有 runId：runService 还没被调用。主表的主键是 runId，所以这一笔
+       * 记不进运行主表 —— 它与其它失败一起留在任务自己的 fireLog 里
+       * （`recordFire` 就在下面），而 fireLog 是任务维度的历史，不是运行维度的。
+       */
       await crons.recordFire({
         username: cron.username,
         id: cron.id,
@@ -140,6 +148,23 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
         sessionKey,
         prompt: renderFireInput(cron),
         source: 'cron',
+        /**
+         * 把这次运行归到**哪条任务**上，以及**谁让它跑起来的**。
+         *
+         * 主表（ap_cloud_task_run）本来就记着每次 run 的状态与起止时间，
+         * 缺的就是这两样 —— 于是审计页的"任务运行"视图直接读主表，不用第二套表
+         * （理由见 src/audit/task-runs.js）。
+         *
+         * triggeredBy 区分两件事：到点自动跑（`schedule`）与人在界面上点了
+         * 「立即执行」（username）。这两种在追责时完全不是一回事 ——
+         * 前者是配置的问题，后者是人的动作。
+         */
+        task: {
+          type: 'scheduled',
+          id: cron.id,
+          name: cron.title,
+          triggeredBy: manual ? cron.username : 'schedule',
+        },
       })
       // 定时任务产生的会话默认归到任务所属项目下，界面上就能跟人工对话分开看
       if (cron.projectId && sessionStore?.patch) {

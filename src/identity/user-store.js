@@ -163,8 +163,15 @@ export function toPublicUser(record) {
  *   做成依赖而不是让每个调用方自己查一次：建账号的入口有三个（管理员创建、
  *   自助注册、CONSOLE_USERS 播种），漏掉任何一个的表现都是"那个人打开对话框
  *   一个模型都没有"，而那个现象完全看不出是在哪儿漏的。
+ * @param {object} [params.audit] 管理操作审计（src/audit/operations.js）。传了的话，
+ *   **每一次真的改变了账号的 setRole / setDisabled / setGroup / clearGroup 都会记一笔**。
+ *   写在这里而不是 HTTP 路由里，是因为只有这里同时拿得到"改之前"和"改之后"，
+ *   而且批量操作（clearGroup）只有这里知道到底动了哪些账号。
+ *   没传（多数单测）时所有审计相关代码都是空操作，行为与从前一致。
  */
-export function createUserStore({ config, storage, groups = null, logger = console, now = () => Date.now() }) {
+export function createUserStore({
+  config, storage, groups = null, logger = console, now = () => Date.now(), audit = null,
+}) {
   /**
    * 注册细则（要不要邮箱、验证码几位、多久过期）。
    * 单测里构造的 config 未必带这一段，所以给一份与 config.js 默认值一致的兜底。
@@ -252,6 +259,42 @@ export function createUserStore({ config, storage, groups = null, logger = conso
   }
 
   /* ═══════════ 注册验证码 ═══════════ */
+
+  /**
+   * 记一笔管理操作审计。
+   *
+   * ── 三件必须做对的事 ────────────────────────────────────────────────
+   *
+   * 1. **只在真的变了之后调用。** 每个调用点都排在写成功之后、且带一个"值确实不同"
+   *    的判断 —— 一次 `PATCH { disabled: false }` 打在本来就启用的账号上不是一次变更，
+   *    记下来只会让审计表里堆满没发生过的事。
+   * 2. **before 从事务里读。** 每个写操作都在 `map.update` 的回调里捕获旧记录，
+   *    而不是"先 get 一次、再改"。后者中间有一个并发窗口，记下来的 before 可能
+   *    不是真的 before —— 而那正是审计要回答的问题。
+   * 3. **不记敏感字段。** 这里只传 `{ role }` / `{ disabled }` / `{ groupId }` 这种
+   *    结构化字段，绝不传整份账号记录（那里面有 passwordHash 与 salt）。
+   *    sanitize 还会再挡一道，但正确的做法是压根不往外拿。
+   *
+   * 缺操作者时**不写**并告警：一条没有操作者的审计记录回答不了它唯一要回答的问题。
+   */
+  async function recordChange({ actor, objectType, objectId, objectName, action, before, after }) {
+    if (!audit) return
+    if (!actor?.id) {
+      logger.warn?.('账号变更缺少操作者，审计记录未写', { objectType, objectId, action })
+      return
+    }
+    const operator = await map.get(actor.id).catch(() => null)
+    await audit.record({
+      operatorId: actor.id,
+      operatorName: operator?.nickname || actor.name || actor.id,
+      objectType,
+      objectId,
+      objectName: objectName || objectId,
+      action,
+      before,
+      after,
+    })
+  }
 
   /**
    * 验证码只存**摘要**，不存原文。
@@ -766,7 +809,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * 禁用/启用。**不删数据** —— 删账号会留下一堆没有主人的会话、作品、分享链接，
      * 而"这个人离职了，别让他再登录"想要的只是关掉入口。
      */
-    async setDisabled({ username, disabled }) {
+    async setDisabled({ username, disabled, actor = null }) {
       const name = assertUsername(username)
       const off = Boolean(disabled)
       /**
@@ -777,19 +820,52 @@ export function createUserStore({ config, storage, groups = null, logger = conso
        * 启用不推：那时并没有什么令牌需要作废，推一格只会顺手把这个人在别的
        * 设备上的登录态一起踢掉，而他什么也没做错。
        */
-      const updated = await map.update(name, (current) => ({
-        ...current,
-        disabled: off,
-        tokenVersion: (Number(current.tokenVersion) || 0) + (off ? 1 : 0),
-        updatedAt: Date.now(),
-      }))
-      return updated ? toPublicUser(updated) : null
+      let before = null
+      const updated = await map.update(name, (current) => {
+        before = Boolean(current.disabled)
+        return {
+          ...current,
+          disabled: off,
+          tokenVersion: (Number(current.tokenVersion) || 0) + (off ? 1 : 0),
+          updatedAt: Date.now(),
+        }
+      })
+      if (!updated) return null
+      if (before !== off) {
+        await recordChange({
+          actor,
+          objectType: 'account_status',
+          objectId: name,
+          objectName: name,
+          action: off ? 'disable' : 'enable',
+          before: { disabled: before },
+          after: { disabled: off },
+        })
+      }
+      return toPublicUser(updated)
     },
 
-    async setRole({ username, role }) {
+    async setRole({ username, role, actor = null }) {
       const name = assertUsername(username)
-      const updated = await map.merge(name, { role: role === 'admin' ? 'admin' : 'user', updatedAt: Date.now() })
-      return updated ? toPublicUser(updated) : null
+      const next = role === 'admin' ? 'admin' : 'user'
+      let before = null
+      const updated = await map.update(name, (current) => {
+        before = current.role || 'user'
+        return { ...current, role: next, updatedAt: Date.now() }
+      })
+      if (!updated) return null
+      if (before !== next) {
+        await recordChange({
+          actor,
+          objectType: 'account_role',
+          objectId: name,
+          objectName: name,
+          action: 'role_change',
+          before: { role: before },
+          after: { role: next },
+        })
+      }
+      return toPublicUser(updated)
     },
 
     /**
@@ -798,11 +874,32 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * **不校验这个分组存不存在** —— 那是 HTTP 层的事，它才知道要回 400 还是 404。
      * 这里校验的话，"分组刚被别的管理员删掉"会让一次正常的改组抛一个存储层的
      * 裸 Error，最后表现成 500。
+     *
+     * `fromGroupName` / `toGroupName` 是**给读的人看的快照**：一个裸 `grp_7f3a…`
+     * 在审计页上说明不了"这次改动是什么意思"。分组后来改名或被删，
+     * 历史记录里的名字不跟着变 —— 那是当时的事实。
      */
-    async setGroup({ username, groupId }) {
+    async setGroup({ username, groupId, actor = null, fromGroupName = '', toGroupName = '' }) {
       const name = assertUsername(username)
-      const updated = await map.merge(name, { groupId: String(groupId || ''), updatedAt: Date.now() })
-      return updated ? toPublicUser(updated) : null
+      const target = String(groupId || '')
+      let before = ''
+      const updated = await map.update(name, (current) => {
+        before = String(current.groupId || '')
+        return { ...current, groupId: target, updatedAt: Date.now() }
+      })
+      if (!updated) return null
+      if (before !== target) {
+        await recordChange({
+          actor,
+          objectType: 'account_group',
+          objectId: name,
+          objectName: name,
+          action: 'group_change',
+          before: { groupId: before, groupName: fromGroupName || '' },
+          after: { groupId: target, groupName: target ? toGroupName || '' : '' },
+        })
+      }
+      return toPublicUser(updated)
     },
 
     /**
@@ -812,7 +909,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * 与无分组的人**碰巧**一样（因为按 id 匹配匹配不上），
      * 但界面上会显示一个空白的分组名，谁也说不清那是什么。
      */
-    async clearGroup(groupId) {
+    async clearGroup(groupId, { actor = null, groupName = '' } = {}) {
       const target = String(groupId || '')
       if (!target) return 0
       let touched = 0
@@ -830,6 +927,21 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           if (record.groupId !== target) continue
           await map.merge(record.username, { groupId: '', updatedAt: Date.now() })
           touched += 1
+          /**
+           * **逐对象记一笔**，不记一条"批量移出 N 人"的汇总。
+           *
+           * 汇总记录回答不了"张三是什么时候被移出分组的" —— 而删掉一个分组之后，
+           * 张三、李四、王五的模型可用范围都变了，他们各自都该有一条自己的记录。
+           */
+          await recordChange({
+            actor,
+            objectType: 'account_group',
+            objectId: record.username,
+            objectName: record.username,
+            action: 'group_change',
+            before: { groupId: target, groupName },
+            after: { groupId: '', groupName: '' },
+          })
         }
         if (!hasMore) return touched
         cursor = nextCursor

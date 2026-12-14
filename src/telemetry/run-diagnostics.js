@@ -1,5 +1,6 @@
 import { sessionMetrics } from './session-metrics.js'
 import { Errors } from '../errors.js'
+import { redactText } from '../audit/sanitize.js'
 
 const knownTools = new Set(['bash', 'read', 'write', 'edit', 'workstation_browser', 'web_search'])
 const codes = new Set(['MODEL_ERROR', 'ABORTED','UNAUTHENTICATED', 'FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'CONFLICT', 'BUSY', 'RATE_LIMITED', 'UPSTREAM', 'TIMEOUT', 'INTERNAL'])
@@ -30,8 +31,25 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
   }
   return {
     start(data) { return enqueue(data.runId, () => client.cloudTaskRun.create({ data: { ...data, status: 'running' } })) },
-    finish(runId, code) {
-      const data = { endedAt: new Date(), status: code ? 'error' : 'ok', errorCode: code ? safeCode(code) : null }
+    /**
+     * 收掉一次运行。
+     *
+     * `message` 是**失败的人能读懂的那句话**（AppError.message），进主表的
+     * `error_message`。从前只有 errorCode，而 "UPSTREAM" 这三个字母回答不了
+     * 用户或管理员真正在问的问题："到底为什么失败"。
+     *
+     * 脱敏 + 截断在写之前做一次（redactText）：上游的错误体经常顺手回显
+     * 请求头或密钥，而这张表会被管理台的审计页原样读出来。
+     * 成功时不写 —— 留一个空串，让"没失败"和"失败但没留原因"分得开。
+     */
+    finish(runId, code, message = '') {
+      const reason = code && message ? redactText(message) : null
+      const data = {
+        endedAt: new Date(),
+        status: code ? 'error' : 'ok',
+        errorCode: code ? safeCode(code) : null,
+        errorMessage: reason,
+      }
       return enqueue(runId, () => client.cloudTaskRun.update({ where: { runId }, data }))
     },
     event(runId, eventType, data = {}) {
