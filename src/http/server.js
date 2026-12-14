@@ -19,6 +19,7 @@ import * as oidcModule from '../identity/oidc.js'
 import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
+import { createAuditRoutes } from './routes/audit.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
@@ -239,6 +240,7 @@ export function createServer({
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
   mcp = null, agents = null, mailer = null, settings = null, audit = null, menu = null,
+  auditOperations = null, auditTaskRuns = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -293,6 +295,12 @@ export function createServer({
    * 成立的（前缀匹配谁先谁后、鉴权在哪一行之后），重排不会报错，
    * 只会让某条路由被别人提前吃掉 —— 而现象是"接口写好了却永远调不通"。
    */
+  /**
+   * 管理审计的查询（操作台账 + 任务运行）。挂在 `/v1/admin/audit/` 下 ——
+   * **必须在 accountRoutes 之前**：那一块收 `/v1/admin/` 整个前缀，
+   * 排在后面的话这两条会被它当成"没有这个接口"回 404。
+   */
+  const auditRoutes = createAuditRoutes({ operations: auditOperations, taskRuns: auditTaskRuns, users })
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config, audit })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
@@ -1037,6 +1045,7 @@ export function createServer({
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
     // The agent router owns /v1/admin/agent-market/featured and checks the stored role.
     if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
+    if (await auditRoutes({ req, res, url, subject, sendJson })) return
     if (await accountRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发

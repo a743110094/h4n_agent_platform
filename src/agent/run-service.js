@@ -255,6 +255,16 @@ export function createRunService({
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '',
       source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
+      /**
+       * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
+       * 审计页的任务运行视图靠它把一次 run 归到某条任务上（见 src/audit/task-runs.js）。
+       *
+       *   { type: 'scheduled', id, name, triggeredBy }
+       *
+       * 普通对话不传：那时没有任务可归，传一个空壳只会让审计列表里多出一批
+       * 名叫 "" 的行。`type` 是唯一的判据（主表上 `task_type IS NOT NULL`）。
+       */
+      task = null,
     }) {
       const { username } = subject
       const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
@@ -293,13 +303,32 @@ export function createRunService({
       }
 
       let modelError = null
+      /**
+       * 模型这条消息 **为什么** 非正常结束（网关原文，`text_end.errorMessage`）。
+       *
+       * 与 `modelError`（分类）分开存：分类进 errorCode，原文进 error_message。
+       * 只留分类的话，审计页上一行 `MODEL_ERROR` 说明不了任何事 ——
+       * 而这一行存在的意义正是"为什么失败"。
+       *
+       * 只留**最后一条**错误消息的原文：一轮里可能有多次重试/多条助手消息，
+       * 真正决定这一轮失败的是最后那次。
+       */
+      let modelErrorMessage = ''
       const startedAt = Date.now()
       try {
         const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy })
         const marketRun = context.agent?.id.startsWith('market_')
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
-        diagnostics?.start({ runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt) })
+        diagnostics?.start({
+          runId, username, sessionKey, source, chatAgentId, traceId, startedAt: new Date(startedAt),
+          ...(task ? {
+            taskType: task.type,
+            taskId: task.id,
+            taskName: task.name || '',
+            triggeredBy: task.triggeredBy || '',
+          } : {}),
+        })
         emit('run_start', { runId, sessionKey })
 
         const access = await broker.getLlmAccess(subject)
@@ -445,7 +474,11 @@ export function createRunService({
           // 截断这类问题在服务端也要留痕：等用户来报"助手变笨了"太晚了，
           // 而且他们没法把 stopReason 描述出来。只记原因，不记任何正文。
           onFrame: (type, data) => {
-            if (type === 'text_end') modelError = ({ error: 'MODEL_ERROR', aborted: 'ABORTED' })[data?.stopReason] || null
+            if (type === 'text_end') {
+              modelError = ({ error: 'MODEL_ERROR', aborted: 'ABORTED' })[data?.stopReason] || null
+              // 只有真的异常结束才留原文；正常结束（stop / toolUse）这里本来就是空串
+              modelErrorMessage = data?.errorMessage || ''
+            }
             if (type === 'text_end' && isAbnormalStop(data?.stopReason)) {
               runLogger.warn('模型输出非正常结束', {
                 stopReason: data.stopReason,
@@ -610,13 +643,20 @@ export function createRunService({
           }
         }
 
-        diagnostics?.finish(runId, modelError)
+        /**
+         * 失败原因来自 onFrame 里的 `text_end.errorMessage`（网关原文）。
+         *
+         * 分类（MODEL_ERROR / ABORTED）进 errorCode，原文进 error_message。
+         * 原文的脱敏与截断在 `finish` 里做（见 telemetry/run-diagnostics.js）——
+         * 网关经常在错误体里回显请求头，这里不该是唯一一道闸，但也不该省。
+         */
+        diagnostics?.finish(runId, modelError, modelErrorMessage)
         return result
       } catch (error) {
         const durationMs = Date.now() - startedAt
         metrics?.recordRun({ username, source, status: error.code || 'ERROR', durationMs })
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
-        diagnostics?.finish(runId, error.code || 'INTERNAL')
+        diagnostics?.finish(runId, error.code || 'INTERNAL', error.message)
         emit('error', { runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable) })
         throw error
       } finally {
