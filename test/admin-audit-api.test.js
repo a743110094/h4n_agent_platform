@@ -16,7 +16,7 @@
  * 所以这里用一个**只实现被用到那几个方法**的假 client —— 与 run-diagnostics.test.js
  * 同一个做法，且 where 的求值逻辑集中在下面一处，不各测各的。
  */
-import { test, describe, beforeEach, after } from 'node:test'
+import { test, describe, beforeEach, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createServer } from '../src/http/server.js'
@@ -26,7 +26,15 @@ import { createGroupStore } from '../src/identity/group-store.js'
 import { createAdminAuditStore } from '../src/audit/operations.js'
 import { createTaskRunAuditStore } from '../src/audit/task-runs.js'
 import { createRunDiagnostics } from '../src/telemetry/run-diagnostics.js'
+import { createCronStore } from '../src/cron/store.js'
+import { createCronCredentialVault } from '../src/cron/credentials.js'
+import { createScheduler } from '../src/cron/scheduler.js'
+import { createRunService } from '../src/agent/run-service.js'
+import { createMemorySessionStore } from './helpers/memory-session-store.js'
+import { buildModel } from '../src/models/model-factory.js'
+import { registerFauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/compat'
 import { redactText, sanitizeFields, REASON_MAX } from '../src/audit/sanitize.js'
+import { normalizePage } from '../src/audit/query.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
 
 const silent = { info() {}, warn() {}, error() {}, debug() {}, child() { return silent } }
@@ -407,6 +415,183 @@ describe('运行主表写入失败原因', () => {
     fake.runs.push(runRow({ runId: 'run_b', status: 'running', endedAt: null }))
     await diagnostics.finish('run_b', null, '')
     assert.equal(fake.runs.find((item) => item.runId === 'run_b').errorMessage, null)
+  })
+})
+
+/* ────────────────────────── 定时任务的两类失败 ────────────────────────── */
+
+/**
+ * 「到点触发但没跑起来」也算一次失败运行。
+ *
+ * 这一类失败比模型报错更隐蔽：任务根本没被交给 runService，于是运行主表里
+ * 一行都没有 —— 审计页上"这条任务从没跑过"与"它每天到点都失败"长得一模一样。
+ */
+describe('定时任务缺凭据的失败运行', () => {
+  let storage
+  let crons
+  let diagnostics
+  let taskRuns
+  let fake
+
+  const config = (llmMode) => ({
+    dataDir: '/tmp/audit-cron',
+    cron: { enabled: true, credentialMode: 'none' },
+    llm: { mode: llmMode },
+  })
+
+  beforeEach(() => {
+    storage = createMemoryStorage()
+    fake = createAuditClient()
+    crons = createCronStore({ storage, config: config('platform'), logger: silent })
+    diagnostics = createRunDiagnostics(fake.client, silent)
+    taskRuns = createTaskRunAuditStore({ client: fake.client })
+  })
+
+  function schedulerFor(llmMode) {
+    return createScheduler({
+      config: config(llmMode),
+      logger: silent,
+      crons,
+      vault: createCronCredentialVault({ storage, config: config(llmMode), logger: silent }),
+      runService: { async execute() { throw new Error('不该走到这里：没有凭据就别开 run') } },
+      diagnostics,
+    })
+  }
+
+  const list = (query) => taskRuns.page({ page: normalizePage({}), ...query })
+
+  test('到点触发失败后，task-runs 能按 taskId 查到一条 failed', async () => {
+    const cron = await crons.create({
+      username: 'zhangsan', title: '每日汇总', task: '汇总', schedule: { cron: '* * * * *', timezone: 'Asia/Shanghai' },
+    })
+    await schedulerFor('platform').tick(Date.now() + 10 * 60 * 1000)
+
+    const { rows, total } = await list({ taskId: cron.id })
+    assert.equal(total, 1, '一次触发就是一次运行，哪怕它没跑起来')
+    const run = rows[0]
+    assert.equal(run.status, 'failed')
+    assert.equal(run.taskId, cron.id)
+    assert.equal(run.taskName, '每日汇总')
+    assert.equal(run.taskType, 'scheduled')
+    assert.equal(run.triggeredBy, 'schedule')
+    // 原因要能让用户自己动手修，而不是一句"失败"
+    assert.match(run.reason, /CRON_CREDENTIAL_MODE/)
+    assert.ok(run.startedAt, '要有开始时间，否则审计页上它连"什么时候"都答不出')
+
+    const detail = await taskRuns.get(run.id)
+    assert.equal(detail.errorCode, 'NEEDS_REAUTH')
+  })
+
+  test('「立即执行」触发时记成是谁点的，且同样留痕', async () => {
+    const cron = await crons.create({
+      username: 'zhangsan', title: '手动试跑', task: '汇总', schedule: { cron: '* * * * *', timezone: 'Asia/Shanghai' },
+    })
+    const outcome = await schedulerFor('platform').runNow({ username: 'zhangsan', id: cron.id })
+    assert.equal(outcome.status, 'needs_reauth')
+
+    const { rows } = await list({ taskId: cron.id })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].triggeredBy, 'zhangsan')
+    assert.equal(rows[0].operatorName, 'zhangsan')
+  })
+
+  test('有凭据（或不需要凭据）时不写这类失败行；fireLog 照旧', async () => {
+    const cron = await crons.create({
+      username: 'zhangsan', title: 'x', task: 'x', schedule: { cron: '* * * * *', timezone: 'Asia/Shanghai' },
+    })
+    // faux 模式不需要用户凭据 → 不会走 needs_reauth 那条分支（runService 会真的被调）
+    const scheduler = createScheduler({
+      config: config('faux'),
+      logger: silent,
+      crons,
+      vault: createCronCredentialVault({ storage, config: config('faux'), logger: silent }),
+      runService: { async execute() { return { runId: 'r1', durationMs: 3, finalText: 'ok' } } },
+      diagnostics,
+    })
+    await scheduler.tick(Date.now() + 10 * 60 * 1000)
+    assert.equal((await list({ taskId: cron.id })).total, 0)
+    const stored = await crons.get({ username: 'zhangsan', id: cron.id })
+    assert.equal(stored.fireLog.at(-1).status, 'ok')
+  })
+})
+
+/**
+ * 模型/网关出错时 pi **不抛异常**，只是结束一条 `stopReason: 'error'` 的消息。
+ * 于是这一轮在 run-service 眼里是"正常返回"，失败只体现在 errorCode 上 ——
+ * 原因必须跟着 `text_end.errorMessage` 一起留下来，否则审计页上只有三个字母。
+ */
+describe('MODEL_ERROR 的失败原因', () => {
+  let faux
+  let model
+  let fake
+  let diagnostics
+  let runService
+
+  before(() => {
+    faux = registerFauxProvider({
+      api: 'openai-completions',
+      provider: 'ap-gateway',
+      models: [{ id: 'test-model', name: 'test', contextWindow: 100000, maxTokens: 2048 }],
+      tokensPerSecond: 100000,
+    })
+    model = buildModel({ model: 'test-model', server: faux.getModel().baseUrl, key: 'k' })
+    model.provider = faux.getModel().provider
+    model.api = faux.getModel().api
+  })
+  after(() => faux?.unregister())
+
+  beforeEach(() => {
+    fake = createAuditClient()
+    diagnostics = createRunDiagnostics(fake.client, silent)
+    runService = createRunService({
+      config: {
+        dataDir: '/tmp/audit-model-error',
+        memory: { enabled: false, capture: false },
+        projects: { enabled: false },
+        agents: { enabled: false },
+        cron: { enabled: false },
+        limits: { maxConcurrentRuns: 8, maxRunsPerUser: 2, runTimeoutMs: 30000 },
+        skills: { dirs: [], libsDir: '' },
+        sandbox: { mode: 'none' },
+        llm: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 1, extraPatterns: [] } },
+      },
+      logger: silent,
+      store: createMemorySessionStore(),
+      sandbox: null,
+      broker: {
+        getLlmAccess: async () => ({ models: [{ model: 'test-model', server: faux.getModel().baseUrl, key: 'k' }], apiKey: 'k' }),
+      },
+      metrics: { recordRun() {} },
+      diagnostics,
+    })
+  })
+
+  test('带 errorMessage 的异常 text_end 收尾后，errorCode 与原因都在，且已脱敏', async () => {
+    const responder = (context) => {
+      faux.appendResponses([responder])
+      // 起标题那次要正常结束，否则整轮的 modelError 会被它污染
+      if (!context.messages.some((m) => m.role === 'user')) return fauxAssistantMessage('标题')
+      return fauxAssistantMessage('', {
+        stopReason: 'error',
+        errorMessage: '502 网关炸了（Authorization: Bearer tok_live_secret）',
+      })
+    }
+    faux.setResponses([responder])
+
+    await runService.execute({
+      subject: { username: 'zhangsan', credential: '' },
+      sessionKey: 'main',
+      prompt: '你好',
+      source: 'web',
+    })
+
+    const run = fake.runs.at(-1)
+    assert.equal(run.status, 'error')
+    assert.equal(run.errorCode, 'MODEL_ERROR')
+    assert.match(run.errorMessage, /502 网关炸了/)
+    assert.ok(!run.errorMessage.includes('tok_live_secret'), '网关原文里的令牌不能跟着落库')
+    // 普通对话不是任务运行，不该被审计页的任务运行列表捞到
+    assert.equal(run.taskType, undefined)
   })
 })
 

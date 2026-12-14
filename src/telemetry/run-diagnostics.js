@@ -3,7 +3,15 @@ import { Errors } from '../errors.js'
 import { redactText } from '../audit/sanitize.js'
 
 const knownTools = new Set(['bash', 'read', 'write', 'edit', 'workstation_browser', 'web_search'])
-const codes = new Set(['MODEL_ERROR', 'ABORTED','UNAUTHENTICATED', 'FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'CONFLICT', 'BUSY', 'RATE_LIMITED', 'UPSTREAM', 'TIMEOUT', 'INTERNAL'])
+/**
+ * 允许落库的错误码。不在这个集合里的码一律收成 INTERNAL ——
+ * 一张"错误码是上游随手拼的字符串"的表没法用来筛。
+ *
+ * `NEEDS_REAUTH` 是定时任务专用：到点触发时拿不到用户登录态，任务根本没跑起来
+ * （见 src/cron/scheduler.js）。它与 UNAUTHENTICATED 的区别是**主语不同** ——
+ * 这个说的是"那条任务缺凭据"，不是"这次请求的人没登录"。
+ */
+const codes = new Set(['MODEL_ERROR', 'ABORTED', 'NEEDS_REAUTH', 'UNAUTHENTICATED', 'FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'CONFLICT', 'BUSY', 'RATE_LIMITED', 'UPSTREAM', 'TIMEOUT', 'INTERNAL'])
 const safeCode = code => codes.has(code) ? code : 'INTERNAL'
 
 function sanitize(type, data) {

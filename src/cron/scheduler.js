@@ -32,6 +32,8 @@
  * 一个永远失败的任务会在每个 tick 上重试一次，把并发预算吃光，日志刷满，
  * 而且用户看到的是同一条报错刷屏。失败记进 fireLog，等下一格正常触发。
  */
+import { randomUUID } from 'node:crypto'
+
 import { describeSchedule } from './schedule.js'
 
 /** 一次 tick 最多点几个，避免一堆任务撞在同一分钟把并发预算吃光 */
@@ -73,7 +75,15 @@ function sessionKeyFor(cron, scheduledAt) {
   return `cron_${cron.id}_${Number(scheduledAt || Date.now()).toString(36)}`
 }
 
-export function createScheduler({ config, logger, crons, vault, runService, sessionStore = null }) {
+/**
+ * @param {object} [params.diagnostics] 运行台账（src/telemetry/run-diagnostics.js）。
+ *   **到点触发但没跑起来**的那一类失败（缺凭据）也要在运行主表里留一行 ——
+ *   否则审计页上"这条任务从没跑过"与"它每天到点都失败"长得一模一样，
+ *   而后者正是最需要有人去看的那种。真正跑起来的那种失败由 runService 自己记。
+ */
+export function createScheduler({
+  config, logger, crons, vault, runService, sessionStore = null, diagnostics = null,
+}) {
   const currentConfig = () => config.runtime?.configSnapshot() ?? config
   const settings = () => currentConfig().cron || {}
   const isEnabled = () => settings().enabled !== false && currentConfig().cron?.scheduler !== false
@@ -112,24 +122,52 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
      */
     const requiresCredential = config.llm?.mode === 'platform'
     if (!credential && requiresCredential) {
+      const note = vault.mode === 'stored'
+        ? '登录态已失效：在网页上重新登录一次，并重新保存这条定时任务即可恢复'
+        : '服务端未开启定时任务凭据留存（CRON_CREDENTIAL_MODE=stored），无人值守时拿不到登录态'
+
       /**
        * 缺凭据这一次**也是"运行失败"**，要留痕 —— 否则审计页上"这条任务一次都没跑过"
        * 与"它每天到点都失败"长得一模一样，而后者正是最需要有人去看的那种。
        *
-       * 这里没有 runId：runService 还没被调用。主表的主键是 runId，所以这一笔
-       * 记不进运行主表 —— 它与其它失败一起留在任务自己的 fireLog 里
-       * （`recordFire` 就在下面），而 fireLog 是任务维度的历史，不是运行维度的。
+       * 主表的主键是 runId，而 runService 还没被调用、也就没人给我们一个 runId。
+       * 所以这里**自己生成一个**：一次触发就是一次运行，它确实发生了（尝试过、
+       * 失败了），只是失败得比模型调用更早。生成规则与 run-service 一致，
+       * 避免两处拼出两种形状的 id。
+       *
+       * 写入走 diagnostics（与真正跑起来的那条路同一个口），于是失败原因同样
+       * 经过脱敏与截断，审计页不必区分"这次是谁记的"。
        */
+      const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
+      if (diagnostics) {
+        /**
+         * start 与 finish **必须按序且都 await**：同一 runId 的写入在 diagnostics
+         * 内部是一条队列，不 await 也不会乱序；但 await 能保证这一行在返回之前
+         * 就已经落库（否则一次「立即执行」的响应发出去时，审计页还查不到它）。
+         */
+        await diagnostics.start({
+          runId,
+          username: cron.username,
+          sessionKey,
+          source: 'cron',
+          taskType: 'scheduled',
+          taskId: cron.id,
+          taskName: cron.title || '',
+          triggeredBy: manual ? cron.username : 'schedule',
+          startedAt: new Date(at),
+        })
+        await diagnostics.finish(runId, 'NEEDS_REAUTH', note)
+      }
+
       await crons.recordFire({
         username: cron.username,
         id: cron.id,
         entry: {
           firedAt: at, scheduledAt, status: 'needs_reauth',
-          note: vault.mode === 'stored'
-            ? '登录态已失效：在网页上重新登录一次，并重新保存这条定时任务即可恢复'
-            : '服务端未开启定时任务凭据留存（CRON_CREDENTIAL_MODE=stored），无人值守时拿不到登录态',
+          note,
         },
       })
+      fireLogger.warn?.('定时任务缺少凭据，已记为失败运行', { runId })
       return { ok: false, status: 'needs_reauth' }
     }
 

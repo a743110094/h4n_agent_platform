@@ -217,7 +217,11 @@ async function main() {
     memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp, audit,
   })
   // 调度器要用 runService，所以只能排在它后面建
-  const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
+  const scheduler = createScheduler({
+    config, logger, crons, vault: cronVault, runService, sessionStore: store,
+    // 缺凭据那种"没跑起来"的失败也要在运行主表里留一行（见 scheduler 的文件头）
+    diagnostics,
+  })
   const app = createServer({
     // llmInfoClient 不传给 HTTP 层 —— 模型清单是经 broker 拿的（见 /v1/models），
     // 它只是 passthrough broker 的内部依赖
