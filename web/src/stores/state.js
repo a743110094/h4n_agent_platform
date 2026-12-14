@@ -300,7 +300,12 @@ export const state = reactive({
   /** 当前展开的那一条，`${mode}:${id}`。空串 = 都收着 */
   adminAuditOpen: '',
   adminAuditDetail: { operations: {}, taskRuns: {} },
-  adminAuditDetailLoading: false,
+  /**
+   * 正在取的那一条，`${mode}:${id}`（空串 = 没有在途请求）。
+   * **不是一个布尔**：详情请求可能跨着一次页签切换回来，布尔会让后到的那条
+   * 把别人那一行的转圈关掉。
+   */
+  adminAuditDetailLoading: '',
   adminAuditDetailError: '',
 
   adminSettings: [],

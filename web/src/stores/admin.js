@@ -515,15 +515,21 @@ export function resetAuditFilters(mode) {
 export async function openAuditDetail(kind, id) {
   const mode = kind === 'taskRuns' ? 'taskRuns' : 'operations'
   const openKey = `${mode}:${id}`
-  if (state.adminAuditOpen === openKey) {
+  /**
+   * 再点同一行：**已经取到详情才收起**。取失败过的那一条再点一次是**重试** ——
+   * 那正是界面上那句「可再点一次详情重试」的意思；点一下只把行收起来的话，
+   * 用户得先收起再展开，而那时错误提示已经不见了。
+   */
+  const cached = Boolean(state.adminAuditDetail[mode][id])
+  if (state.adminAuditOpen === openKey && cached) {
     state.adminAuditOpen = ''
     state.adminAuditDetailError = ''
     return
   }
   state.adminAuditOpen = openKey
   state.adminAuditDetailError = ''
-  if (state.adminAuditDetail[mode][id]) return
-  state.adminAuditDetailLoading = true
+  if (cached) return
+  state.adminAuditDetailLoading = openKey
   try {
     const detail = mode === 'taskRuns'
       ? await api.adminGetAuditTaskRun(id)
@@ -532,7 +538,8 @@ export async function openAuditDetail(kind, id) {
   } catch (error) {
     state.adminAuditDetailError = `详情加载失败：${error.message}`
   } finally {
-    state.adminAuditDetailLoading = false
+    // 只关自己那一条的转圈：中间可能已经展开了另一行
+    if (state.adminAuditDetailLoading === openKey) state.adminAuditDetailLoading = ''
   }
 }
 
@@ -573,7 +580,7 @@ export function resetAuditState() {
   state.adminAuditOpen = ''
   state.adminAuditDetail.operations = {}
   state.adminAuditDetail.taskRuns = {}
-  state.adminAuditDetailLoading = false
+  state.adminAuditDetailLoading = ''
   state.adminAuditDetailError = ''
 }
 

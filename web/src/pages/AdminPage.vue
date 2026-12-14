@@ -129,6 +129,11 @@ function auditIsOpen(mode, id) {
   return state.adminAuditOpen === `${mode}:${id}`
 }
 
+/** 这一行的详情是不是正在取。按条判断 —— 一个全局布尔会在展开另一行时错报 */
+function auditDetailBusy(mode, id) {
+  return state.adminAuditDetailLoading === `${mode}:${id}`
+}
+
 /**
  * 详情里的 before/after 对照。排序与合并键那一套在 lib/audit.js 里（有单测），
  * 这里只负责把值写成人能读的样子。
@@ -958,7 +963,7 @@ function partialNote(row) {
                         <div><dt>对象</dt><dd>{{ auditObjectName(item) }} · {{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</dd></div>
                         <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
                       </dl>
-                      <p v-if="state.adminAuditDetailLoading" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <p v-if="auditDetailBusy('operations', item.id)" role="status" class="note"><span class="spinner" />正在读取详情…</p>
                       <table v-else-if="auditDetail[item.id]" class="users audit-diff">
                         <thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
                         <tbody>
@@ -1006,7 +1011,7 @@ function partialNote(row) {
                 <tr v-if="auditIsOpen('taskRuns', item.id)" class="audit-detail-row">
                   <td :id="`audit-detail-taskRuns-${item.id}`" colspan="7">
                     <div class="audit-detail">
-                      <p v-if="state.adminAuditDetailLoading" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <p v-if="auditDetailBusy('taskRuns', item.id)" role="status" class="note"><span class="spinner" />正在读取详情…</p>
                       <template v-else-if="auditDetail[item.id]">
                         <dl>
                           <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
