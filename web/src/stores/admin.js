@@ -17,6 +17,7 @@
  */
 import { api } from '../lib/api.js'
 import { state } from './state.js'
+import { refreshAdminMenu } from './menu.js'
 
 /* ── 管理员控制台 ── */
 
@@ -397,6 +398,12 @@ export async function setAdminTab(tab) {
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
   if (tab === 'audit') await refreshAudit()
   if (tab === 'settings') await refreshSettings()
+  /**
+   * 菜单页是单一份短清单（没有分页），一次取完就够了。
+   * 每次进来都取也可以（六条记录），但“只第一次取”与其他页一致 —— 不一致的
+   * 行为会让人以为这里有实时性，于是有人开始频繁切页来看它。
+   */
+  if (tab === 'menu' && !state.adminMenu.length) await refreshAdminMenu()
   /**
    * 模型页和分组页**互相需要对方的清单**：模型要按分组勾可用范围，
    * 分组要显示"这个组能用几个模型"。所以进任一页都把两份都备齐，

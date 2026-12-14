@@ -6,7 +6,8 @@ import {
   createProject, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
   startNewSession, state, switchProject,
-  toggleTheme, togglePanel, openLibrary, openMarket, openAgents, openConnectors, openMemory, openCron, openSkills, openAdmin, isAdmin,
+  toggleTheme, togglePanel, isAdmin,
+  openMenuItem, menuBadge, isMenuActive,
 } from '@/stores/app.js'
 import { askConfirm, askText } from '@/lib/dialog.js'
 
@@ -207,95 +208,31 @@ function onDevUsernameChange(event) {
     </nav>
 
     <div class="sidebar-foot">
-      <button
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'skills' }"
-        :aria-current="state.view === 'skills' ? 'page' : undefined"
-        @click="openSkills"
-      >
-        <AppIcon name="puzzle" :size="16" /><span>技能</span>
-        <span class="pill">{{ state.skills.length || '–' }}</span>
-      </button>
-      <button
-        v-if="state.features.memory"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'memory' }"
-        :aria-current="state.view === 'memory' ? 'page' : undefined"
-        @click="openMemory"
-      >
-        <AppIcon name="brain" :size="16" /><span>记忆管理</span>
-        <span class="pill">{{ state.memory.count || 0 }}</span>
-      </button>
-      <button
-        v-if="state.features.cron"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'cron' }"
-        :aria-current="state.view === 'cron' ? 'page' : undefined"
-        @click="openCron"
-      >
-        <AppIcon name="clock" :size="16" /><span>定时任务</span>
-        <span class="pill">{{ state.crons.filter((c) => c.enabled).length || 0 }}</span>
-      </button>
       <!--
-        和上面几个一样**常驻**，哪怕这条会话一份作品都没有。
-        曾经做成"有作品才出现"，结果是：新装好的部署里这个功能没有任何入口，
-        既看不到它存在，也无从确认它有没有生效 —— 一个要靠模型先产出点什么
-        才肯现身的入口，等于没有入口。
+        这些入口**一行都不写死**：画什么、按什么顺序、显不显，全看服务端给的清单
+        （见 src/menu/store.js）。前端只把 `label`/`icon` 画出来，并把手上的那个数字
+        填进 `badge` —— 它既不知道一共有哪几项，也不知道某一项是给谁看的。
+
+        从前这里是一串写死的按钮（每加一个入口要改这个文件），后台另存一份"显示哪几个"，
+        两边只能靠人记住去对齐。
+        漏对齐的两种表现都是用户先发现的：后台开了界面上没有，
+        或者界面上挂着一个谁也藏不掉的入口。
+
+        另一条**没写在这里**的约定：这一块仍然常驻 —— 一项功能不因为"这次打开
+        什么都没有"就不给入口（作品库曾经那样做过：新装的部署里它等于不存在）。
+        显不显示只在后台那一处配。
       -->
       <button
-        v-if="state.features.artifacts"
+        v-for="item in state.menu"
+        :key="item.id"
         type="button"
         class="navrow"
-        :class="{ on: state.view === 'artifacts' }"
-        @click="openLibrary"
+        :class="{ on: isMenuActive(item) }"
+        :aria-current="isMenuActive(item) ? 'page' : undefined"
+        @click="openMenuItem(item)"
       >
-        <AppIcon name="app-window" :size="16" /><span>作品</span>
-        <span class="pill">{{ state.libraryArtifacts.length }}</span>
-      </button>
-      <!--
-        市场紧挨着作品，因为它回答的是同一个问题的另一半：
-        「我做过什么」和「别人做过什么」。中间不插别的东西。
-        不带计数 —— 那个数字是别人发布的结果，跟这个用户没有关系，
-        画在这儿只会让人以为是自己的。
-      -->
-      <button
-        v-if="state.features.artifactMarket"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'market' }"
-        @click="openMarket"
-      >
-        <AppIcon name="store" :size="16" /><span>作品市场</span>
-      </button>
-      <button v-if="state.features.agents" type="button" class="navrow"
-        :class="{ on: state.view === 'agents' }" :aria-current="state.view === 'agents' ? 'page' : undefined" @click="openAgents">
-        <AppIcon name="sparkle" :size="16" /><span>智能体应用</span>
-      </button>
-      <button
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'connectors' }"
-        :aria-current="state.view === 'connectors' ? 'page' : undefined"
-        @click="openConnectors"
-      >
-        <AppIcon name="plug" :size="16" /><span>生态连接器</span>
-      </button>
-      <!--
-        管理员控制台。**只有管理员看得见** —— 但这只是别给人一个点了必然失败的入口，
-        真正的判定在服务端（/v1/admin/* 会自己查一次角色）。
-      -->
-      <button
-        v-if="isAdmin()"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'admin' }"
-        @click="openAdmin"
-      >
-        <AppIcon name="shield" :size="16" /><span>管理员控制台</span>
-        <span class="pill">{{ state.adminUsers.length || '' }}</span>
+        <AppIcon :name="item.icon" :size="16" /><span>{{ item.label }}</span>
+        <span v-if="menuBadge(item) !== null" class="pill">{{ menuBadge(item) }}</span>
       </button>
 
       <div class="identity">

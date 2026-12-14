@@ -9,6 +9,7 @@ import { createLlmInfoClient } from './models/llminfo-client.js'
 import { createPassthroughBroker, createFauxBroker, createDirectBroker, createDbBroker } from './credentials/broker.js'
 import { createModelStore } from './models/model-store.js'
 import { createGroupStore } from './identity/group-store.js'
+import { createMenuStore } from './menu/store.js'
 import { createSessionStore } from './sessions/store.js'
 import { createWorkspaceStore } from './workspace/store.js'
 import { createSkillManager, createDisabledSkillManager } from './workspace/skill-manager.js'
@@ -75,6 +76,14 @@ async function main() {
    */
   const groups = createGroupStore({ storage, logger })
   const modelStore = createModelStore({ config, storage, logger })
+
+  /**
+   * 侧栏菜单的显隐性配置。
+   *
+   * **不分模式地建起来**：它与账号无关 —— 没人登录（dev 模式）时 `/v1/menu`
+   * 照样回一份清单，只是里面没有"只给管理员"的那一项。
+   */
+  const menu = createMenuStore({ storage, logger })
 
   /**
    * 账号。password 模式才需要 —— dev 模式信任 X-Username，没有"账号"这回事。
@@ -204,7 +213,7 @@ async function main() {
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer, settings, audit,
+    mailer, settings, audit, menu,
   })
 
   await app.listen(config.port)

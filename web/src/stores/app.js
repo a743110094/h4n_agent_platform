@@ -224,6 +224,45 @@ export {
 } from './artifacts.js'
 import { refreshArtifacts, openLibrary, openMarket, openArtifact } from './artifacts.js'
 
+/**
+ * 侧栏菜单（显示 / 隐藏、顺序、以及管理台那一页）搬到了 ./menu.js。
+ * 清单本身在服务端（src/menu/store.js），这里只是**再导出**给组件用。
+ */
+export {
+  loadMenu, menuBadge, isMenuActive, refreshAdminMenu, setMenuVisible, moveMenuItem, moveTargetIndex,
+  resetMenu,
+} from './menu.js'
+import { loadMenu } from './menu.js'
+
+/* ═══════════════ 侧栏菜单 ═══════════════ */
+
+/**
+ * 点菜单项。**这里是唯一把 `target` 翻成动作的地方。**
+ *
+ * 侧栏不再写死那几行按钮（见 src/menu/store.js 开头），于是"点下去做什么"
+ * 必须有个落点：服务端只说"去 `memory` 那一页"，由这里分派给对应的 open 函数。
+ * 加一项要同时改服务端清单和这一张表 —— 漏改的表现是点了没反应，
+ * 而那是能一眼看出来的（比两份清单慢慢不一致好查得多）。
+ *
+ * 表里的函数都是**整页**（`state.view`）：侧栏那几项在 develop 上都已经从抽屉
+ * 换成一页了，连技能也是 —— 抽屉现在只给"边聊边看"的东西留着
+ * （项目 / 调试 / 作品详情 / 账号）。
+ */
+const MENU_OPENERS = {
+  skills: () => openSkills(),
+  memory: () => openMemory(),
+  cron: () => openCron(),
+  artifacts: () => openLibrary(),
+  market: () => openMarket(),
+  agents: () => openAgents(),
+  connectors: () => openConnectors(),
+  admin: () => openAdmin(),
+}
+
+export function openMenuItem(item) {
+  return item ? MENU_OPENERS[item.target]?.() : undefined
+}
+
 /* ═══════════════ 模型 / 技能 / 身份 ═══════════════ */
 
 export async function loadModels() {
@@ -776,6 +815,9 @@ async function bootAfterLogin(route = parsePath()) {
   await Promise.all([
     loadModels(),
     loadSkills(),
+    // 侧栏画哪几行由服务端说了算（见 src/menu/store.js）。**跟着这一批取**，
+    // 不另起一个 await：它和别的清单一样只是"首屏要的东西"，多等一下没有好处
+    loadMenu(),
     refreshSessions(),
     // 拿自己的角色。管理员入口画不画靠它 —— 而**判定在服务端**，
     // 这里少判一次只是界面难看，服务端少判一次是越权

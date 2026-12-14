@@ -412,6 +412,19 @@ export const api = {
     request(`/v1/admin/usage/user/${encodeURIComponent(username)}${q({ days, modelId })}`),
   adminModelTrend: (modelId, days) =>
     request(`/v1/admin/usage/model/${encodeURIComponent(modelId)}${q({ days })}`),
+
+  /**
+   * 侧栏菜单。**界面一个菜单项都不写死** —— 加项、藏项、调顺序都在服务端（见 /v1/admin/menu）。
+   *
+   * 回的是已经过滤好的清单：功能没开的、只有管理员能看的，都不在里面。
+   * 前端拿到的每一项只够把自己画出来（label / icon / kind / target / badge），
+   * 不包含任何配置字段。
+   */
+  menu: () => request('/v1/menu'),
+  /** 管理台「菜单」页：完整清单（隐了的、本部署没有的都在），带开关与顺序 */
+  adminListMenu: () => request('/v1/admin/menu'),
+  adminPatchMenu: (items) => request('/v1/admin/menu', { method: 'PATCH', body: { items } }),
+  adminResetMenu: () => request('/v1/admin/menu', { method: 'DELETE' }),
   models: (refresh = false) => request(`/v1/models${refresh ? '?refresh=1' : ''}`),
   skills: () => request('/v1/skills'),
 

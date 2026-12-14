@@ -1,6 +1,6 @@
 /**
  * 账号与管理台的路由：改自己的密码，以及 `/v1/admin/*` 那一整块
- * （管人、管分组、管模型、看用量）。
+ * （管人、管分组、管模型、看用量、配界面菜单）。
  *
  * ── 为什么把它从 server.js 里搬出来 ────────────────────────────────────
  *
@@ -31,7 +31,10 @@ import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, audit = null }) {
+export function createAccountRoutes({
+  config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, audit = null,
+  menu = null, features = () => ({}),
+}) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -517,6 +520,53 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         reqLogger.info('管理员删除分组', { by: subject.username, id: groupId, detachedUsers, detachedModels })
         await record({ action: 'admin.group.delete', target: groupId, metadata: { detachedUsers, detachedModels } })
         return sendJson(res, 200, { ok: true, detachedUsers, detachedModels })
+      }
+
+      throw Errors.notFound('没有这个接口')
+    }
+
+    /* ══════════ 界面菜单 ══════════ */
+
+    /**
+     * 侧栏菜单的配页（显示 / 隐藏 + 先后顺序）。
+     *
+     * 这一块**不是权限**（见 src/menu/store.js 文件头）：藏一项只是不画那个入口，
+     * 接口该拦的照旧自己拦。所以这里只需要"是管理员"，不需要任何更细的东西。
+     *
+     * 清单本身在服务端代码里（MENU_CATALOG），这里只能改它的两个字段；
+     * 加一项/删一项要走代码而不是这个接口 —— 理由同样在那个文件头。
+     */
+    if (url.pathname === '/v1/admin/menu') {
+      if (!menu) throw Errors.notFound('本部署没有启用界面菜单配置')
+
+      if (req.method === 'GET') {
+        return sendJson(res, 200, {
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
+      }
+
+      if (req.method === 'PATCH') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        try {
+          await menu.patch(body.items, { actor: subject.username })
+        } catch (error) {
+          if (error instanceof AppError) throw error
+          throw Errors.badRequest(error.message)
+        }
+        reqLogger.info('管理员修改界面菜单', { by: subject.username })
+        return sendJson(res, 200, {
+          ok: true,
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
+      }
+
+      if (req.method === 'DELETE') {
+        const cleared = await menu.reset({ actor: subject.username })
+        reqLogger.info('管理员重置界面菜单', { by: subject.username, cleared })
+        return sendJson(res, 200, {
+          ok: true,
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
       }
 
       throw Errors.notFound('没有这个接口')

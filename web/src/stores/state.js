@@ -53,6 +53,15 @@ export const state = reactive({
   modelId: '',
   user: null,
 
+  /**
+   * 侧栏菜单：服务端说什么画什么（见 stores/menu.js）。
+   *
+   * 空数组 = 还没有这份清单（或者取失败了）。**不兜一份写死的默认菜单** ——
+   * 那等于把清单又搬回前端一份，而“后台藏了它、界面还在”正是这套东西要消掉的那类问题。
+   */
+  menu: [],
+  menuLoading: false,
+
   skills: [],
   skillsUsable: true,
   skillsNote: '',
@@ -327,6 +336,10 @@ export const state = reactive({
   adminUsageOpen: '',
   adminUsageTrend: null,
   adminUsageTrendLoading: false,
+
+  /** 管理台「菜单」页：完整清单（隐藏的、本部署没有的都在），带开关与顺序 */
+  adminMenu: [],
+  adminMenuLoading: false,
 
   // ── 界面开关 ──
   sidebarCollapsed: false,
