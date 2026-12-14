@@ -724,6 +724,19 @@ describe('审计接口', () => {
     assert.equal((await call('GET', '/v1/admin/audit/operations?startTime=2099-01-01T00:00:00Z')).body.total, 0)
     assert.equal((await call('GET', '/v1/admin/audit/operations?startTime=yesterday')).status, 400)
     assert.equal((await call('GET', '/v1/admin/audit/operations?startTime=2026-12-15T00:00:00Z&endTime=2026-12-14T00:00:00Z')).status, 400)
+
+    // operator 与 object 必须 AND：两个字面筛选项同时给时不能互相覆盖（都当顶层 OR 键会）
+    const combined = await call('GET', '/v1/admin/audit/operations?operator=admin&object=研发')
+    assert.equal(combined.body.total, 1)
+    assert.equal(combined.body.items[0].objectId, 'grp_1')
+
+    // 同一字段内仍然是 OR：operator 的 name 命中照样算
+    const byOperatorName = await call('GET', '/v1/admin/audit/operations?operator=管理员')
+    assert.equal(byOperatorName.body.total, 2)
+    assert.deepEqual(byOperatorName.body.items.map((item) => item.objectId).sort(), ['grp_1', 'zhangsan'])
+
+    // 交叉不命中：operator=lisi 查不到 admin 的变更，不能因为 OR 覆盖而返回全部
+    assert.equal((await call('GET', '/v1/admin/audit/operations?operator=lisi&object=研发')).body.total, 0)
   })
 
   test('枚举值拼错是 400 —— 静默回全部会让人以为"这个人改过这么多东西"', async () => {

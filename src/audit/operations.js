@@ -118,24 +118,32 @@ export function createAdminAuditStore({ client, logger = console }) {
        * 让整个查询炸在 `page.skip` 上是最没必要的一种失败。
        */
       const paging = page || normalizePage({ page, pageSize })
-      const where = {
-        ...(operator ? {
+      // operator 与 object 各自是一个 OR 组，两组之间必须 AND：
+      // 都是顶层 OR 键的话后者会覆盖前者（同一个 key），筛选就悄悄丢了。
+      const and = []
+      if (operator) {
+        and.push({
           OR: [
             { operatorId: { contains: operator, mode: 'insensitive' } },
             { operatorName: { contains: operator, mode: 'insensitive' } },
           ],
-        } : {}),
-        ...(object ? {
+        })
+      }
+      if (object) {
+        and.push({
           OR: [
             { objectId: { contains: object, mode: 'insensitive' } },
             { objectName: { contains: object, mode: 'insensitive' } },
           ],
-        } : {}),
+        })
+      }
+      const where = {
         ...(objectType ? { objectType } : {}),
         ...(action ? { action } : {}),
         ...(start || end ? {
           createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) },
         } : {}),
+        ...(and.length ? { AND: and } : {}),
       }
       /**
        * 计数与取页**并行**：两者用同一个 where，互相不依赖。
