@@ -238,7 +238,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
-  mcp = null, agents = null, mailer = null, settings = null, audit = null,
+  mcp = null, agents = null, mailer = null, settings = null, audit = null, menu = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -271,7 +271,11 @@ export function createServer({
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, audit })
+  const accountRoutes = createAccountRoutes({
+    config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, audit, menu,
+    // 菜单配置页要拿它判断"本部署有没有启用这一项"，与 healthz 宣告的是同一份
+    features: featureFlags,
+  })
 
   /* ── OIDC 一次性 code：回调换 token 用。存进程内 Map，60s TTL，用后即删 ── */
   const oidcStates = new Map()
@@ -286,6 +290,7 @@ export function createServer({
       oidcId: info.oidcId,
       verifiedEmail: info.claims.email_verified === true ? info.email : '', auto: oidcCfg.provisioning === 'auto' })
   }
+
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -330,6 +335,60 @@ export function createServer({
    */
   function registerVerifyEmail() {
     return Boolean(registerPolicy.verifyEmail && mailer?.enabled)
+  }
+
+  /**
+   * 这个部署开了哪些能力。
+   *
+   * 三处在读它：healthz（前端据此决定画不画那些块）、`/v1/menu`（菜单里那些项
+   * 先要"这个部署有没有这个东西"）、以及管理台的菜单配置页（"本部署未启用"）。
+   * **必须只有这一份**：三处各算一次的话，最先对不上的是最后加的那一处 ——
+   * 而表现是界面上有一个谁也点不开的入口，或者菜单里少一项、healthz 却说有这个功能。
+   */
+  function featureFlags() {
+    return {
+      sessionStore: store.driver,
+      // memory 这一层要么整体在、要么整体不在：`file` 之外的驱动也能用，
+      // 因为它落的是 DATA_DIR，与会话驱动无关
+      memory: Boolean(memory?.enabled),
+      projects: Boolean(projects?.enabled),
+      mcp: Boolean(mcp?.enabled),
+      agents: Boolean(agents?.enabled),
+      cron: Boolean(crons?.enabled),
+      cronScheduler: Boolean(scheduler?.enabled),
+      cronCredentialMode: config.cron.credentialMode,
+      artifacts: Boolean(artifacts?.enabled),
+      // 分开两个开关：能不能生成链接、能不能上广场，是两个决定（见 shares.js）
+      artifactShare: Boolean(shares?.enabled),
+      artifactMarket: Boolean(shares?.marketEnabled),
+      // 界面据此决定画不画「注册」「改密」「用户管理」
+      accounts: Boolean(users),
+      // 登录方式：前端据此渲染密码表单和/或「SSO 登录」按钮
+      passwordLogin: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false,
+      oidcLogin: config.auth.mode !== 'dev' && Boolean(config.auth.oidc?.enabled),
+      register: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false && Boolean(users) && Boolean(config.auth.password?.allowRegister),
+      /**
+       * 注册表单要不要画邮箱那一栏、提交之后是不是还有一步验证码。
+       *
+       * 必须由服务端说：前端自己猜的话，两边配置一错位的表现是
+       * "注册完就卡在一个不存在的输入框上"，或者"填完提交才被告知邮箱必填"。
+       *
+       * `registerVerifyEmail` 还要求发信真的可用 —— 开关开着但没配发信账号时，
+       * 界面不该把人领到一个注定收不到信的流程里（配置校验也会拦这种组合，
+       * 见 config.js；这里再判一次是因为 mailer 可以不注入）。
+       */
+      registerEmail: Boolean(registerPolicy.requireEmail || registerPolicy.verifyEmail),
+      registerVerifyEmail: registerVerifyEmail(),
+      // 管理台的「Token 用量」那一页。只有管理员看得到那一页，但这个宣告是公开的：
+      // 它说的是"这个部署记不记账"，不是"谁用了多少"
+      usage: Boolean(usage?.enabled),
+      /**
+       * 断线之后能不能接回还在跑的那一轮。前端据此决定要不要在流断掉时
+       * 去试重连 —— 没有这个宣告的话，它只能盲试一次注定 404 的请求，
+       * 而那次失败会盖掉真正该显示的"连接断了"。
+       */
+      runResume: typeof runService.attach === 'function',
+    }
   }
 
   function rejectRateLimited(res, message, retryAfterMs) {
@@ -392,49 +451,7 @@ export function createServer({
         webUi: config.webUi,
         // 界面据此决定要不要画「项目 / 记忆 / 定时任务」这几块。
         // 没有它，关掉的能力会以"点了没反应"的形式出现，而不是干脆不显示。
-        features: {
-          sessionStore: store.driver,
-          // memory 这一层要么整体在、要么整体不在：`file` 之外的驱动也能用，
-          // 因为它落的是 DATA_DIR，与会话驱动无关
-          memory: Boolean(memory?.enabled),
-          projects: Boolean(projects?.enabled),
-          mcp: Boolean(mcp?.enabled),
-          agents: Boolean(agents?.enabled),
-          cron: Boolean(crons?.enabled),
-          cronScheduler: Boolean(scheduler?.enabled),
-          cronCredentialMode: config.cron.credentialMode,
-          artifacts: Boolean(artifacts?.enabled),
-          // 分开两个开关：能不能生成链接、能不能上广场，是两个决定（见 shares.js）
-          artifactShare: Boolean(shares?.enabled),
-          artifactMarket: Boolean(shares?.marketEnabled),
-          // 界面据此决定画不画「注册」「改密」「用户管理」
-          accounts: Boolean(users),
-          // 登录方式：前端据此渲染密码表单和/或「SSO 登录」按钮
-          passwordLogin: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false,
-          oidcLogin: config.auth.mode !== 'dev' && Boolean(config.auth.oidc?.enabled),
-          register: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false && Boolean(users) && Boolean(config.auth.password?.allowRegister),
-          /**
-           * 注册表单要不要画邮箱那一栏、提交之后是不是还有一步验证码。
-           *
-           * 必须由服务端说：前端自己猜的话，两边配置一错位的表现是
-           * "注册完就卡在一个不存在的输入框上"，或者"填完提交才被告知邮箱必填"。
-           *
-           * `registerVerifyEmail` 还要求发信真的可用 —— 开关开着但没配发信账号时，
-           * 界面不该把人领到一个注定收不到信的流程里（配置校验也会拦这种组合，
-           * 见 config.js；这里再判一次是因为 mailer 可以不注入）。
-           */
-          registerEmail: Boolean(registerPolicy.requireEmail || registerPolicy.verifyEmail),
-          registerVerifyEmail: registerVerifyEmail(),
-          // 管理台的「Token 用量」那一页。只有管理员看得到那一页，但这个宣告是公开的：
-          // 它说的是"这个部署记不记账"，不是"谁用了多少"
-          usage: Boolean(usage?.enabled),
-          /**
-           * 断线之后能不能接回还在跑的那一轮。前端据此决定要不要在流断掉时
-           * 去试重连 —— 没有这个宣告的话，它只能盲试一次注定 404 的请求，
-           * 而那次失败会盖掉真正该显示的"连接断了"。
-           */
-          runResume: typeof runService.attach === 'function',
-        },
+        features: featureFlags(),
         // 只有 postgres 一种，报出来是给运维确认"我确实连着库"
         storage: 'postgres',
       })
@@ -1007,6 +1024,27 @@ export function createServer({
         // 界面据此决定画不画「管理员」那一块。没接账号存储时为 null
         account: users ? await users.get(subject.username) : null,
       })
+    }
+
+    /* ─────────────── 侧栏菜单 ─────────────── */
+    /**
+     * 这个人的侧栏该有哪些入口。**前端一个菜单项都不写死**，全看这份清单：
+     * 加一项、藏一项、调顺序都只在服务端做（见 src/menu/store.js）。
+     *
+     * 过滤（开关 / 功能有没有开 / 是不是只给管理员）已经在这里做完了 ——
+     * 这些判据再在前端写一遍，两边迟早会有一处对不上。
+     *
+     * 没注入 menu store（单测）时回空数组而不是报错：那种部署本来就没有菜单，
+     * 而一条 500 会把"侧栏是空的"变成一个看起来像故障的现象。
+     */
+    if (req.method === 'GET' && url.pathname === '/v1/menu') {
+      if (!menu) return sendJson(res, 200, { items: [] })
+      const me = users ? await users.get(subject.username) : null
+      const items = await menu.visible({
+        features: featureFlags(),
+        isAdmin: me?.role === 'admin',
+      })
+      return sendJson(res, 200, { items })
     }
 
     /* ─────────────── 账号（改密 / 管理）─────────────── */

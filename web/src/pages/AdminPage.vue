@@ -9,9 +9,11 @@ import {
   canManageAgentMarket, useAdminAgentMarket,
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
-  refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings, resetUserPassword, saveSetting, resetSetting, setAdminTab,
+  refreshAdminMenu, refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings,
+  resetUserPassword, saveSetting, resetSetting, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
+  moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
 } from '@/stores/app.js'
 
 /**
@@ -628,6 +630,7 @@ function partialNote(row) {
         <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
         <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
         <button type="button" :class="{ on: state.adminTab === 'settings' }" @click="setAdminTab('settings')">系统设置</button>
+        <button type="button" :class="{ on: state.adminTab === 'menu' }" @click="setAdminTab('menu')">菜单</button>
       </nav>
 
       <!--
@@ -643,6 +646,9 @@ function partialNote(row) {
       </span>
       <span v-else-if="state.adminTab === 'groups'" class="head-count">
         {{ state.adminGroupTotal }} 个分组 · {{ state.adminUngrouped }} 人无分组
+      </span>
+      <span v-else-if="state.adminTab === 'menu'" class="head-count">
+        {{ state.adminMenu.filter((item) => item.enabled).length }} 项显示 · 共 {{ state.adminMenu.length }} 项
       </span>
       <span v-else-if="state.adminTab === 'usage' && state.adminUsage?.enabled" class="head-count">
         合计 {{ formatTokens(state.adminUsage.total.tokens) }} tokens · {{ listedNote }}
@@ -660,7 +666,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="!['groups', 'market', 'settings'].includes(state.adminTab)" class="search">
+        <div v-if="!['groups', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -701,7 +707,8 @@ function partialNote(row) {
           @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit()
-                : state.adminTab === 'settings' ? refreshSettings() : refreshUsers()"
+                : state.adminTab === 'settings' ? refreshSettings()
+                  : state.adminTab === 'menu' ? refreshAdminMenu() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
         </button>
@@ -1473,6 +1480,89 @@ function partialNote(row) {
         </button>
       </template>
 
+      <!-- ══════════ 界面菜单 ══════════ -->
+      <template v-else-if="state.adminTab === 'menu'">
+        <!--
+          这一页改的是**左下角那几行入口**，改完立刻对所有人生效（包括管理员自己）。
+
+          清单不能在这里增删 —— 每一项都对应界面里一段真东西（点下去去哪一页），
+          所以可配的只有“显不显示”和“排第几”（理由见 src/menu/store.js）。
+        -->
+        <p class="hint menu-note">
+          这些开关只管<b>画不画那个入口</b>，不管权限：藏起来不等于拦得住，
+          管理接口依旧每次都查角色。另外，本部署没启用的功能（比如没开长期记忆）
+          在这里也能看见，但它对谁都不显示 —— 标在下面那一行里。
+        </p>
+
+        <div v-if="state.adminMenuLoading && !state.adminMenu.length" class="empty">
+          <span class="spinner" />正在读取…
+        </div>
+
+        <ol v-else class="menu-list">
+          <li v-for="item in state.adminMenu" :key="item.id" class="menu-item" :class="{ off: !item.enabled }">
+            <!--
+              上移 / 下移。两头各自变灰，省得点了一个必然无效的东西。
+              判定走 moveTargetIndex：落点必须是**侧栏上真看得见的那一项** ——
+              本部署没有的功能、以及被关掉的项都不在侧栏里，跟它们换位在界面上
+              等于没动，而"点了没反应"会被当成按钮坏了。
+            -->
+            <div class="menu-order">
+              <button
+                type="button"
+                class="icon-btn"
+                title="上移"
+                :disabled="state.adminBusy || moveTargetIndex(state.adminMenu, item.id, -1) < 0"
+                @click="moveMenuItem(item, -1)"
+              >
+                <AppIcon name="arrow-up" :size="13" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                title="下移"
+                :disabled="state.adminBusy || moveTargetIndex(state.adminMenu, item.id, 1) < 0"
+                @click="moveMenuItem(item, 1)"
+              >
+                <AppIcon name="arrow-down" :size="13" />
+              </button>
+            </div>
+
+            <span class="menu-label"><AppIcon :name="item.icon" :size="15" />{{ item.label }}</span>
+
+            <span class="menu-hint">
+              {{ item.hint }}
+              <!--
+                本部署没启用 / 只有管理员能看：开关仍然画出来但置灰。
+                藏掉它的话，管理员会以为这一项被自己删了，
+                然后去找一个根本不存在的“添加菜单项”。
+              -->
+              <span v-if="!item.available" class="menu-unavailable">
+                {{ item.unavailableReason }}（开关不生效）
+              </span>
+            </span>
+
+            <label
+              class="switch"
+              :title="item.canHide ? '' : '这一项不能隐藏 —— 它是回到这个配置页的入口'"
+            >
+              <input
+                type="checkbox"
+                :checked="item.enabled"
+                :disabled="state.adminBusy || !item.available || !item.canHide"
+                @change="setMenuVisible(item, $event.target.checked)"
+              />
+              <span>{{ item.enabled ? '显示' : '隐藏' }}</span>
+            </label>
+          </li>
+        </ol>
+
+        <div class="menu-foot">
+          <p class="hint">顺序就是侧栏里的顺序。改完立刻生效（刷新页面也一样）。</p>
+          <button type="button" class="ghost-btn" :disabled="state.adminBusy" @click="resetMenu">
+            恢复默认
+          </button>
+        </div>
+      </template>
 
       <!-- ══════════ Token 用量 ══════════ -->
       <template v-else>
@@ -2421,6 +2511,79 @@ function partialNote(row) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ══════════ 界面菜单 ══════════ */
+
+.menu-note {
+  max-width: 720px;
+  margin-bottom: 14px;
+}
+/*
+  一行一个菜单项，不是一张表：这一页改的是"几行入口"，行与行之间要能一眼比出
+  先后（顺序本身就是可改的），而表格的列头在这里只有"开关"一个好写的。
+*/
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 820px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+/* 隐藏的那几行压暗，但**仍然可点**：灰得看不见的话，想把它打开的人会找不到它 */
+.menu-item.off .menu-label,
+.menu-item.off .menu-hint {
+  opacity: 0.5;
+}
+.menu-order {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+.menu-order .icon-btn {
+  height: 15px;
+  padding: 0 2px;
+}
+.menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 148px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.menu-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+/* "开了也不会出现"要单独一行且带颜色：它是这一页唯一一件"开关不生效"的事 */
+.menu-unavailable {
+  display: block;
+  margin-top: 2px;
+  color: var(--warning);
+}
+.menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 820px;
+  margin-top: 14px;
 }
 
 @media (max-width: 860px) {
