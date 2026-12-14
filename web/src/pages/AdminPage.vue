@@ -106,6 +106,7 @@ const me = computed(() => state.account?.username || '')
 const AUDIT_MODES = [
   { key: 'operations', label: '管理操作' },
   { key: 'taskRuns', label: '任务运行' },
+  { key: 'settings', label: '系统配置' },
 ]
 const AUDIT_OBJECT_TYPES = {
   account: '账号',
@@ -124,13 +125,34 @@ const AUDIT_OPERATION_ACTIONS = {
 const AUDIT_TASK_TYPES = { scheduled: '定时', cloud: '云端' }
 const AUDIT_RUN_STATUS = { success: '成功', failed: '失败' }
 
+/**
+ * 系统配置变更（`admin.settings.*`，来自 PR #22 的写入点）。
+ *
+ * 这些事件走的是 ap_audit_event（"谁调了哪个接口"），不是台账那两张表 ——
+ * 所以它们的 action 是 `admin.settings.write` 这种**接口式**名字，
+ * 与 operations 的 `role_change` 不是同一套词表，两张映射表不能合并。
+ *
+ * 键名带 `admin.settings.` 前缀是服务端写入时的原值（见
+ * src/http/routes/accounts.js 里 `/v1/admin/settings*` 那几条 record）。
+ * 少写一个键的后果是界面显示原始字符串 —— 那是刻意的回退，不是漏配。
+ */
+const AUDIT_SETTINGS_ACTIONS = {
+  'admin.settings.write': '修改配置项',
+  'admin.settings.reset': '恢复配置默认值',
+  'admin.settings.clear': '清除敏感配置',
+  'admin.settings.refresh': '刷新配置缓存',
+  'admin.settings.test_email': '发送测试邮件',
+}
+/** 结果列：ap_audit_event 的 result 取值比台账多一种 denied */
+const AUDIT_RESULTS = { success: '成功', failure: '失败', denied: '拒绝', error: '出错' }
+
 /** 未知值回退原始字符串（空值给 —）。四张表共用这一条口径 */
 function auditLabel(map, value) {
   if (!value) return '—'
   return map[value] || value
 }
 
-const auditMode = computed(() => (state.adminAuditMode === 'taskRuns' ? 'taskRuns' : 'operations'))
+const auditMode = computed(() => (['operations', 'taskRuns', 'settings'].includes(state.adminAuditMode) ? state.adminAuditMode : 'operations'))
 const auditFilters = computed(() => state.adminAuditFilters[auditMode.value])
 const auditItems = computed(() => state.adminAuditItems[auditMode.value] || [])
 const auditTotal = computed(() => state.adminAuditTotal[auditMode.value] || 0)
@@ -138,8 +160,15 @@ const auditPage = computed(() => state.adminAuditPage[auditMode.value] || 1)
 const auditLoading = computed(() => Boolean(state.adminAuditLoading[auditMode.value]))
 const auditNote = computed(() => state.adminAuditNote[auditMode.value])
 const auditNoteWarn = computed(() => Boolean(state.adminAuditNoteWarn[auditMode.value]))
-const auditPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / (state.adminAuditPageSize || 20))))
 const auditDetail = computed(() => state.adminAuditDetail[auditMode.value] || {})
+/**
+ * 系统配置模式的"下一页"靠哨兵条数推断（旧接口没有 total），
+ * 另两种靠 total 算总页数。两种口径都收在这一对计算属性里，模板只读它们。
+ */
+const auditHasNext = computed(() => (auditMode.value === 'settings'
+  ? Boolean(state.adminAuditHasNext.settings)
+  : auditPage.value < auditPages.value))
+const auditPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / (state.adminAuditPageSize || 20))))
 
 function auditIsOpen(mode, id) {
   return state.adminAuditOpen === `${mode}:${id}`
@@ -177,6 +206,18 @@ function auditObjectName(item) {
 /** 触发者：优先记下的人名，没有就用触发方式（定时 / 手动 / 云端调度） */
 function auditTrigger(item) {
   return item?.operatorName || item?.triggeredBy || '—'
+}
+
+/**
+ * 系统配置事件的 `metadata` → 逐字段行。
+ *
+ * 排序固定按字段名，同一份记录两次展开不会因为对象键顺序不同而跳。
+ * `metadata` 可能不是对象（老记录 / 别的写入点塞了字符串），那时当作没有。
+ */
+function auditMetaRows(item) {
+  const meta = item?.metadata
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return []
+  return Object.keys(meta).sort().map(field => ({ field, value: meta[field] }))
 }
 
 function auditPageJump(delta) {
@@ -904,7 +945,7 @@ function partialNote(row) {
         </template>
 
         <!-- ── 任务运行 ── -->
-        <template v-else>
+        <template v-else-if="auditMode === 'taskRuns'">
           <form class="audit-filters" role="search" aria-label="任务运行筛选" @submit.prevent="submitAuditFilters('taskRuns')">
             <input
               :value="auditFilters.taskId"
@@ -935,6 +976,40 @@ function partialNote(row) {
             <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
             <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('taskRuns')">重置</button>
           </form>
+        </template>
+
+        <!-- ── 系统配置 ── -->
+        <template v-else>
+          <!--
+            这一种模式读的是旧 `/v1/admin/audit`（ap_audit_event），筛选键是
+            actor / action / from / to —— 与上面两套的 operator / startTime 不同名，
+            因为它们本来就不是同一条接口。硬套成一样的名字只会让人以为后端改了契约。
+          -->
+          <form class="audit-filters" role="search" aria-label="系统配置筛选" @submit.prevent="submitAuditFilters('settings')">
+            <input
+              :value="auditFilters.actor"
+              type="search" aria-label="操作者" placeholder="操作者账号"
+              @input="onAuditFilter('actor', $event.target.value)"
+            />
+            <select :value="auditFilters.action" aria-label="操作类型" @change="onAuditFilter('action', $event.target.value)">
+              <option value="">全部操作类型</option>
+              <option v-for="(label, value) in AUDIT_SETTINGS_ACTIONS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.from" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('from', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.to" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('to', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('settings')">重置</button>
+          </form>
+          <p class="note muted">
+            记录的是管理接口调用（谁改了哪一项配置），不是配置项的前后值 ——
+            前后值只有账号 / 分组变更才落台账。
+          </p>
         </template>
 
         <p v-if="auditLoading && !auditItems.length" role="status" class="note"><span class="spinner" />加载中…</p>
@@ -1001,7 +1076,7 @@ function partialNote(row) {
             </tbody>
           </table>
 
-          <table v-else class="users audit-table">
+          <table v-else-if="auditMode === 'taskRuns'" class="users audit-table">
             <thead><tr><th>开始时间</th><th>任务</th><th>状态</th><th>触发者</th><th>耗时</th><th>失败原因</th><th class="acts-col">详情</th></tr></thead>
             <tbody>
               <template v-for="item in auditItems" :key="item.id">
@@ -1051,6 +1126,61 @@ function partialNote(row) {
               </template>
             </tbody>
           </table>
+
+          <!--
+            系统配置：ap_audit_event 的一行。没有 before / after，也**没有详情接口** ——
+            旧接口一次就把整条记录回来了，展开只是把 metadata / ipAddress / requestId
+            这些列表里放不下的字段摊开，不发请求（见 stores/admin.js:openAuditDetail）。
+          -->
+          <table v-else class="users audit-table">
+            <thead><tr><th>时间</th><th>操作者</th><th>操作类型</th><th>对象</th><th>结果</th><th>IP 地址</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
+                  <td>{{ item.actor || '—' }}</td>
+                  <td :title="item.action">{{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</td>
+                  <td class="mono">{{ item.target || '—' }}</td>
+                  <td :class="{ warnnum: item.result && item.result !== 'success' }">{{ auditLabel(AUDIT_RESULTS, item.result) }}</td>
+                  <td class="mono">{{ item.ipAddress || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('settings', item.id)"
+                      :aria-controls="`audit-detail-settings-${item.id}`"
+                      @click="openAuditDetail('settings', item.id)"
+                    >{{ auditIsOpen('settings', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('settings', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-settings-${item.id}`" colspan="7">
+                    <div class="audit-detail">
+                      <dl>
+                        <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                        <div><dt>操作者</dt><dd>{{ item.actor || '—' }}</dd></div>
+                        <div><dt>操作类型</dt><dd><span class="mono">{{ item.action }}</span> · {{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</dd></div>
+                        <div><dt>对象</dt><dd class="mono">{{ item.target || '—' }}</dd></div>
+                        <div><dt>结果</dt><dd>{{ auditLabel(AUDIT_RESULTS, item.result) }}</dd></div>
+                        <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
+                        <div><dt>IP 地址</dt><dd class="mono">{{ item.ipAddress || '—' }}</dd></div>
+                        <div><dt>Request ID</dt><dd class="mono">{{ item.requestId || '—' }}</dd></div>
+                      </dl>
+                      <table v-if="auditMetaRows(item).length" class="users audit-diff">
+                        <thead><tr><th>字段</th><th>值</th></tr></thead>
+                        <tbody>
+                          <tr v-for="row in auditMetaRows(item)" :key="row.field">
+                            <td class="mono">{{ row.field }}</td>
+                            <td class="mono">{{ auditValue(row.value) }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <p v-else class="note muted">这条记录没有附加字段。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
         </template>
         <p v-else-if="!auditLoading && !auditNoteWarn" class="empty">没有符合条件的记录。</p>
 
@@ -1063,8 +1193,13 @@ function partialNote(row) {
         -->
         <div v-if="state.adminAuditLoaded[auditMode]" class="audit-pager">
           <button type="button" class="ghost-btn" :disabled="auditLoading || auditPage <= 1" @click="auditPageJump(-1)">上一页</button>
-          <span class="muted">第 {{ auditPage }} / {{ auditPages }} 页 · 共 {{ auditTotal }} 条</span>
-          <button type="button" class="ghost-btn" :disabled="auditLoading || auditPage >= auditPages" @click="auditPageJump(1)">下一页</button>
+          <!--
+            系统配置那一种没有 total（旧接口是游标分页），所以只说"第 x 页"，
+            不编一个"共 N 条" —— 那会是一个下界，而读者会当成精确值。
+          -->
+          <span v-if="auditMode === 'settings'" class="muted">第 {{ auditPage }} 页</span>
+          <span v-else class="muted">第 {{ auditPage }} / {{ auditPages }} 页 · 共 {{ auditTotal }} 条</span>
+          <button type="button" class="ghost-btn" :disabled="auditLoading || !auditHasNext" @click="auditPageJump(1)">下一页</button>
         </div>
       </template>
       <template v-else-if="state.adminTab === 'settings'">

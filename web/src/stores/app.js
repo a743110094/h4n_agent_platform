@@ -418,7 +418,8 @@ export {
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
   setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
   refreshSettings, saveSetting, clearSetting, resetSetting, testSettingsEmail,
-  refreshAudit, refreshAuditOperations, refreshAuditTaskRuns, setAuditMode, setAuditPage,
+  refreshAudit, refreshAuditOperations, refreshAuditTaskRuns, refreshAuditSettings,
+  setAuditMode, setAuditPage,
   setAuditFilter, submitAuditFilters, resetAuditFilters, openAuditDetail, closeAuditDetail,
 } from './admin.js'
 import { openAdmin, resetAuditState, setAdminTab } from './admin.js'

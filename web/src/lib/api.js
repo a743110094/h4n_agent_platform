@@ -358,8 +358,15 @@ export const api = {
    * 但**真正的判定在服务端** —— 这里少判一次只是界面难看，服务端少判一次是越权。
    */
   /**
-   * 审计台账。**两套端点、各自分页**（页码从 1 起，回 `{ items, total, page, pageSize }`），
-   * 与旧的 `/v1/admin/audit` 游标接口是两份东西 —— 旧的那条前端已经不再调用。
+   * 审计台账。**三套端点**，回答三个不同的问题：
+   *
+   *   /v1/admin/audit/operations  「谁把谁的什么改成了什么」—— 账号 / 分组变更，页码分页
+   *   /v1/admin/audit/task-runs   「那次任务运行为什么失败」—— 运行主表，页码分页
+   *   /v1/admin/audit             「谁调了哪个管理接口」—— ap_audit_event，**游标分页**
+   *
+   * 第三条是旧接口，审计页的「系统配置」子页签用它：系统配置的变更只落在
+   * ap_audit_event，前两套的写入点没有覆盖配置项。它与前两套的响应形状也不同
+   * （`{ events }`、没有 total / page），所以由 store 里单独一条路径处理。
    *
    * 时间参数是 ISO8601 UTC 字符串；筛选一律在服务端做，前端只负责把条件原样递过去。
    */
@@ -367,6 +374,7 @@ export const api = {
   adminGetAuditOperation: (id) => request(`/v1/admin/audit/operations/${encodeURIComponent(id)}`),
   adminListAuditTaskRuns: (params = {}) => request(`/v1/admin/audit/task-runs${q(params)}`),
   adminGetAuditTaskRun: (id) => request(`/v1/admin/audit/task-runs/${encodeURIComponent(id)}`),
+  adminListAudit: (params = {}) => request(`/v1/admin/audit${q(params)}`),
   /**
    * 账号清单，**分页**（与会话列表同一套：回 `{ items, hasMore, nextCursor }`
    * 形状的东西，界面画「加载更多」）。

@@ -14,6 +14,9 @@
 - [x] 3.3 两张表格（列按需求）+ 行内详情展开（before/after 对照、task run 字段）。
 - [x] 3.4 分页栏：上一页/下一页、第 x/y 页、共 N 条；loading 时禁用。
 - [x] 3.5 加载/空/错误状态与可访问性（aria-label、aria-expanded、role=status/alert）。
+- [x] 3.6 新增「系统配置」子页签：`admin.settings.*` 事件（PR #22 的写入点）读取旧
+      `/v1/admin/audit`，`actor`/`action`/`from`/`to` 筛选，`limit = page × pageSize + 1`
+      前缀切片翻页（`lib/audit.js:pageAuditEvents`），展开详情只摊开已取回字段、不发请求。
 
 ## 4. 验证
 - [x] 4.1 `node --test web/test/audit.test.js` 与 `web/test` 现有测试。

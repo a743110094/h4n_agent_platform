@@ -276,30 +276,41 @@ export const state = reactive({
    * "那次定时任务为什么失败"之间来回看，而每切一次就丢一次筛选条件的话，
    * 他会以为是自己记错了。
    *
-   *   adminAuditMode          'operations' | 'taskRuns'
-   *   adminAuditFilters       { operations: {...}, taskRuns: {...} } 界面上的原值
+   *   adminAuditMode          'operations' | 'taskRuns' | 'settings'
+   *   adminAuditFilters       { operations: {...}, taskRuns: {...}, settings: {...} } 界面上的原值
    *   adminAuditItems/total/page  服务端回的当前页
    *   adminAuditLoaded        这一种模式是否已经取过数 —— 首次进入才请求
    *   adminAuditDetail        id → 详情。**同一时刻只展开一行**，但缓存按条留着，
    *                           收起再点开不再打一次接口
+   *
+   * `settings` 是第三种模式：系统配置变更。它读的是旧 `/v1/admin/audit` 的
+   * ap_audit_event（台账写入点没覆盖配置项），所以它的 total / hasNext 语义
+   * 与另外两种不同（见 stores/admin.js:loadSettingsEvents）。状态槽的形状保持
+   * 一致，界面那几张计算属性就不用分叉。
    */
   adminAuditMode: 'operations',
   adminAuditFilters: {
     operations: { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' },
     taskRuns: { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' },
+    settings: { actor: '', action: '', from: '', to: '' },
   },
-  adminAuditItems: { operations: [], taskRuns: [] },
-  adminAuditTotal: { operations: 0, taskRuns: 0 },
-  adminAuditPage: { operations: 1, taskRuns: 1 },
-  /** 契约默认值，也是需求给定的一页条数。两种模式共用 */
+  adminAuditItems: { operations: [], taskRuns: [], settings: [] },
+  adminAuditTotal: { operations: 0, taskRuns: 0, settings: 0 },
+  adminAuditPage: { operations: 1, taskRuns: 1, settings: 1 },
+  /** 契约默认值，也是需求给定的一页条数。三种模式共用 */
   adminAuditPageSize: 20,
-  adminAuditLoaded: { operations: false, taskRuns: false },
-  adminAuditLoading: { operations: false, taskRuns: false },
-  adminAuditNote: { operations: '', taskRuns: '' },
-  adminAuditNoteWarn: { operations: false, taskRuns: false },
+  adminAuditLoaded: { operations: false, taskRuns: false, settings: false },
+  adminAuditLoading: { operations: false, taskRuns: false, settings: false },
+  adminAuditNote: { operations: '', taskRuns: '', settings: '' },
+  adminAuditNoteWarn: { operations: false, taskRuns: false, settings: false },
   /** 当前展开的那一条，`${mode}:${id}`。空串 = 都收着 */
   adminAuditOpen: '',
-  adminAuditDetail: { operations: {}, taskRuns: {} },
+  adminAuditDetail: { operations: {}, taskRuns: {}, settings: {} },
+  /**
+   * 系统配置模式有没有下一页（旧接口是游标分页，没有 total，只能靠"取回的数量
+   * 超过本页所需"推断）。只给 settings 用，另外两种靠 total 算页数。
+   */
+  adminAuditHasNext: { settings: false },
   /**
    * 正在取的那一条，`${mode}:${id}`（空串 = 没有在途请求）。
    * **不是一个布尔**：详情请求可能跨着一次页签切换回来，布尔会让后到的那条

@@ -9,13 +9,21 @@
  * 就又变成"只能起一个浏览器才验得了"的东西了。
  */
 
-/** 两种模式各自的筛选键。拼参只认这份白名单：多带一个键就是多一个服务端要防的输入 */
+/**
+ * 三种模式各自的筛选键。拼参只认这份白名单：多带一个键就是多一个服务端要防的输入。
+ *
+ * `settings` 读的是旧 `/v1/admin/audit`（ap_audit_event，"谁调了哪个接口"），
+ * 与另外两种读 `ap_admin_audit_operation` / `ap_cloud_task_run` 的表不是一回事 ——
+ * 系统配置的变更只落在前者，台账写入点没有覆盖它。所以它的筛选键是
+ * actor / action / from / to，时间窗用 from / to 而不是 startTime / endTime。
+ */
 const FILTER_KEYS = {
   operations: ['operator', 'objectType', 'object', 'action', 'startTime', 'endTime'],
   taskRuns: ['taskId', 'taskType', 'status', 'operator', 'startTime', 'endTime'],
+  settings: ['actor', 'action', 'from', 'to'],
 }
 
-const TIME_KEYS = new Set(['startTime', 'endTime'])
+const TIME_KEYS = new Set(['startTime', 'endTime', 'from', 'to'])
 
 /**
  * `datetime-local` 的值（`2026-12-14T08:30`，浏览器本地时间、没有时区）→ ISO8601 UTC。
@@ -36,7 +44,7 @@ function toIsoUtc(value) {
  * 时间转 ISO UTC；`page` / `pageSize` 永远显式带上 —— 服务端有默认值，但界面靠回显的
  * `page` 判断"被夹到第几页"，不传就少一个可以对齐的字段。
  */
-export function auditFilterParams(mode, filters, { page = 1, pageSize = 20 } = {}) {
+export function auditFilterParams(mode, filters, { page = 1, pageSize = 20, limit } = {}) {
   const params = {}
   for (const key of FILTER_KEYS[mode] || FILTER_KEYS.operations) {
     const raw = filters?.[key]
@@ -48,9 +56,35 @@ export function auditFilterParams(mode, filters, { page = 1, pageSize = 20 } = {
     const text = String(raw ?? '').trim()
     if (text) params[key] = text
   }
-  params.page = page
-  params.pageSize = pageSize
+  /**
+   * `settings` 走旧接口，它只认 `limit`（游标分页，没有 page / pageSize）。
+   * 发 `page=3&pageSize=20` 过去不会报错，只会被静默忽略 —— 然后界面以为
+   * 自己翻到了第 3 页，而服务端每次都回第一页。所以这里分开写。
+   */
+  if (mode === 'settings') {
+    params.limit = Math.max(1, Math.floor(Number(limit ?? pageSize) || pageSize))
+  } else {
+    params.page = page
+    params.pageSize = pageSize
+  }
   return params
+}
+
+/**
+ * 旧 `/v1/admin/audit` 回 `{ events }`（游标，没有 total / page）。系统配置台账
+ * 把这一批事件按 `pageSize` 在**前端**切片：拿一个整页 + 探测有没有下一条来判断
+ * "下一页"是否可用。切片是纯函数，`node:test` 直接跑，不必起浏览器。
+ *
+ * @param {Array} events 服务端回的整批事件（本页，外加最多一条用于探测）
+ * @param {number} page  当前页码，从 1 起
+ * @param {number} pageSize 每页条数
+ * @returns {{ items: Array, hasNext: boolean }}
+ */
+export function pageAuditEvents(events, page, pageSize) {
+  const size = Math.max(1, Math.floor(Number(pageSize) || 20))
+  const start = (Math.max(1, Math.floor(Number(page) || 1)) - 1) * size
+  const list = Array.isArray(events) ? events : []
+  return { items: list.slice(start, start + size), hasNext: list.length > start + size }
 }
 
 /**

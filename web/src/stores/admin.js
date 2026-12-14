@@ -16,7 +16,7 @@
  * 组件的 import，而那与本次拆分要解决的问题无关。
  */
 import { api } from '../lib/api.js'
-import { auditFilterParams } from '../lib/audit.js'
+import { auditFilterParams, pageAuditEvents } from '../lib/audit.js'
 import { state } from './state.js'
 import { refreshAdminMenu } from './menu.js'
 
@@ -388,20 +388,28 @@ export function setUserGroup(username, groupId) {
  * 把另一种模式看到一半的东西冲掉（见 state.js 里 adminAudit* 那一段）。
  */
 
-const auditSeq = { operations: 0, taskRuns: 0 }
+const auditSeq = { operations: 0, taskRuns: 0, settings: 0 }
 /** 文本筛选的防抖计时器，也是按模式分的：切页签不该取消另一种模式正在等的输入 */
-const auditTimers = { operations: 0, taskRuns: 0 }
-/** 只有这三个键是"一边打一边筛"的；下拉与时间一改就该立刻出结果 */
-const AUDIT_TEXT_KEYS = new Set(['operator', 'object', 'taskId'])
+const auditTimers = { operations: 0, taskRuns: 0, settings: 0 }
+/** 只有这几个键是"一边打一边筛"的；下拉与时间一改就该立刻出结果 */
+const AUDIT_TEXT_KEYS = new Set(['operator', 'object', 'taskId', 'actor'])
+/** 三种模式的合法取值。写成一个函数，是因为下面每一处都要把外来值收口 */
+const AUDIT_MODES = new Set(['operations', 'taskRuns', 'settings'])
 
 function auditMode() {
-  return state.adminAuditMode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const mode = state.adminAuditMode
+  return AUDIT_MODES.has(mode) ? mode : 'operations'
 }
 
-function auditParams(mode) {
+/**
+ * @param {object} [extra] 额外分页参数。`settings` 只用它传 `limit`（旧接口是
+ *   游标分页，不认 page / pageSize —— 见 lib/audit.js:auditFilterParams）
+ */
+function auditParams(mode, extra = {}) {
   return auditFilterParams(mode, state.adminAuditFilters[mode], {
     page: state.adminAuditPage[mode],
     pageSize: state.adminAuditPageSize,
+    ...extra,
   })
 }
 
@@ -411,6 +419,33 @@ async function loadAudit(mode) {
   state.adminAuditNote[mode] = ''
   state.adminAuditNoteWarn[mode] = false
   try {
+    if (mode === 'settings') {
+      /**
+       * 系统配置走旧 `/v1/admin/audit`：**游标分页、回 `{ events }`、没有 total**。
+       *
+       * 翻页不维护游标栈：一次把"到当前页为止"的前缀取回来（`page * pageSize + 1`，
+       * 多要一条当哨兵），再在前端切片。代价是翻到第 3 页会重取前 40 条 ——
+       * 而配置变更是低频操作，这个代价远小于为"上一页"维护一整叠游标
+       * （还得处理筛选变化时的失效）。服务端把 limit 压在 200，
+       * 所以第 10 页之后取不满前缀，那时 hasNext 会算成 false，翻页自然停住。
+       *
+       * 切片是 lib/audit.js:pageAuditEvents，纯函数、有单测。
+       */
+      const page = state.adminAuditPage[mode]
+      const wanted = page * state.adminAuditPageSize + 1
+      const data = await api.adminListAudit(auditParams('settings', { limit: Math.min(wanted, 200) }))
+      if (seq !== auditSeq[mode]) return
+      const { items, hasNext } = pageAuditEvents(data?.events, page, state.adminAuditPageSize)
+      state.adminAuditItems[mode] = items
+      state.adminAuditHasNext.settings = hasNext
+      /**
+       * 没有 total。只能给一个下界（前面的页 × 每页条数 + 本页条数），
+       * 界面在 settings 模式下不画"共 N 条" —— 编一个精确数字比不画更糟。
+       */
+      state.adminAuditTotal[mode] = (page - 1) * state.adminAuditPageSize + items.length
+      state.adminAuditLoaded[mode] = true
+      return
+    }
     const data = mode === 'taskRuns'
       ? await api.adminListAuditTaskRuns(auditParams(mode))
       : await api.adminListAuditOperations(auditParams(mode))
@@ -443,6 +478,11 @@ export function refreshAuditTaskRuns() {
   return loadAudit('taskRuns')
 }
 
+/** 系统配置变更（读旧 /v1/admin/audit 的 ap_audit_event） */
+export function refreshAuditSettings() {
+  return loadAudit('settings')
+}
+
 /** 刷新当前模式。顶栏那个刷新按钮用它 —— 与"切页签"不同，它总是重新取一次 */
 export function refreshAudit() {
   return loadAudit(auditMode())
@@ -453,7 +493,7 @@ export function refreshAudit() {
  * 尤其是管理员正在两张表之间对照着看的时候。
  */
 export async function setAuditMode(mode) {
-  const next = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const next = AUDIT_MODES.has(mode) ? mode : 'operations'
   state.adminAuditMode = next
   state.adminAuditOpen = ''
   state.adminAuditDetailError = ''
@@ -477,7 +517,7 @@ export async function setAuditPage(page) {
  * 文本输入压 250ms（与 setUserSearch 同一个节奏），下拉与时间立即请求。
  */
 export async function setAuditFilter(mode, key, value) {
-  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
   state.adminAuditFilters[target][key] = value
   state.adminAuditPage[target] = 1
   clearTimeout(auditTimers[target])
@@ -490,17 +530,19 @@ export async function setAuditFilter(mode, key, value) {
 
 /** 查询/重置：不走防抖，把当前筛选立刻发出去（重置也用它，因为空筛选就是"全部"） */
 export function submitAuditFilters(mode) {
-  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
   clearTimeout(auditTimers[target])
   state.adminAuditPage[target] = 1
   return loadAudit(target)
 }
 
 export function resetAuditFilters(mode) {
-  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
   const blank = target === 'taskRuns'
     ? { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
-    : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+    : target === 'settings'
+      ? { actor: '', action: '', from: '', to: '' }
+      : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
   for (const key of Object.keys(blank)) state.adminAuditFilters[target][key] = blank[key]
   return submitAuditFilters(target)
 }
@@ -513,7 +555,20 @@ export function resetAuditFilters(mode) {
  * 而暂时取不到，那不是一条该被记住的"空详情"。
  */
 export async function openAuditDetail(kind, id) {
-  const mode = kind === 'taskRuns' ? 'taskRuns' : 'operations'
+  const mode = AUDIT_MODES.has(kind) ? kind : 'operations'
+  /**
+   * 系统配置行**没有详情接口**：旧 `/v1/admin/audit` 一次就把整条记录（含
+   * `metadata` / `ipAddress` / `requestId`）回来了，没有第二段要取的东西。
+   * 所以这一种模式只做展开/收起，不发请求 —— 发出去会打到
+   * `/v1/admin/audit/operations/{id}` 上，把一条 ap_audit_event 的 id
+   * 当成台账主键去查，结果是一个莫名其妙的 404。
+   */
+  if (mode === 'settings') {
+    const openKey = `${mode}:${id}`
+    state.adminAuditDetailError = ''
+    state.adminAuditOpen = state.adminAuditOpen === openKey ? '' : openKey
+    return
+  }
   const openKey = `${mode}:${id}`
   /**
    * 再点同一行：**已经取到详情才收起**。取失败过的那一条再点一次是**重试** ——
@@ -556,30 +611,26 @@ export function closeAuditDetail() {
  * 更不该看到详情缓存里带着的字段值。模式回到默认的「管理操作」。
  */
 export function resetAuditState() {
-  clearTimeout(auditTimers.operations)
-  clearTimeout(auditTimers.taskRuns)
-  auditSeq.operations = 0
-  auditSeq.taskRuns = 0
+  for (const mode of AUDIT_MODES) {
+    clearTimeout(auditTimers[mode])
+    auditSeq[mode] = 0
+    state.adminAuditFilters[mode] = mode === 'taskRuns'
+      ? { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
+      : mode === 'settings'
+        ? { actor: '', action: '', from: '', to: '' }
+        : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+    state.adminAuditItems[mode] = []
+    state.adminAuditTotal[mode] = 0
+    state.adminAuditPage[mode] = 1
+    state.adminAuditLoaded[mode] = false
+    state.adminAuditLoading[mode] = false
+    state.adminAuditNote[mode] = ''
+    state.adminAuditNoteWarn[mode] = false
+    state.adminAuditDetail[mode] = {}
+  }
+  state.adminAuditHasNext.settings = false
   state.adminAuditMode = 'operations'
-  state.adminAuditFilters.operations = { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
-  state.adminAuditFilters.taskRuns = { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
-  state.adminAuditItems.operations = []
-  state.adminAuditItems.taskRuns = []
-  state.adminAuditTotal.operations = 0
-  state.adminAuditTotal.taskRuns = 0
-  state.adminAuditPage.operations = 1
-  state.adminAuditPage.taskRuns = 1
-  state.adminAuditLoaded.operations = false
-  state.adminAuditLoaded.taskRuns = false
-  state.adminAuditLoading.operations = false
-  state.adminAuditLoading.taskRuns = false
-  state.adminAuditNote.operations = ''
-  state.adminAuditNote.taskRuns = ''
-  state.adminAuditNoteWarn.operations = false
-  state.adminAuditNoteWarn.taskRuns = false
   state.adminAuditOpen = ''
-  state.adminAuditDetail.operations = {}
-  state.adminAuditDetail.taskRuns = {}
   state.adminAuditDetailLoading = ''
   state.adminAuditDetailError = ''
 }
@@ -588,8 +639,8 @@ export async function setAdminTab(tab) {
   state.adminTab = tab
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
   /**
-   * 审计页：进来先看当前模式那一份。另一种模式等切过去时才取
-   * （见 setAuditMode），所以这里不能再把两种都打一遍。
+   * 审计页：进来先看当前模式那一份。另两种模式等切过去时才取
+   * （见 setAuditMode），所以这里不能把三种都打一遍。
    */
   if (tab === 'audit' && !state.adminAuditLoaded[auditMode()]) await refreshAudit()
   if (tab === 'settings') await refreshSettings()

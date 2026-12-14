@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { auditFilterParams, diffBeforeAfter, formatAuditDuration } from '../src/lib/audit.js'
+import { auditFilterParams, diffBeforeAfter, formatAuditDuration, pageAuditEvents } from '../src/lib/audit.js'
 
 // Run with: node --test web/test/audit.test.js
 
@@ -75,6 +75,45 @@ test('diff keeps explicit nulls and tolerates both sides null', () => {
 test('diff renders object values without losing them', () => {
   const [row] = diffBeforeAfter({ scope: ['a'] }, { scope: ['a', 'b'] })
   assert.deepEqual(row, { field: 'scope', before: ['a'], after: ['a', 'b'] })
+})
+
+test('settings mode sends limit, never page/pageSize', () => {
+  // 旧 /v1/admin/audit 只认 limit。带上 page/pageSize 不会报错，只会被静默忽略 ——
+  // 于是界面以为自己翻到了第 3 页，而服务端每次都回第一页。
+  const params = auditFilterParams('settings', { actor: ' lrx ', action: 'admin.settings.write', from: '', to: '' }, { limit: 21 })
+  assert.deepEqual(params, { actor: 'lrx', action: 'admin.settings.write', limit: 21 })
+  assert.equal('page' in params, false)
+  assert.equal('pageSize' in params, false)
+})
+
+test('settings mode converts from/to to ISO UTC and keeps its own key names', () => {
+  const params = auditFilterParams('settings', {
+    actor: '', action: '', from: '2026-12-14T08:30', to: '2026-12-14T09:00',
+  }, { limit: 21 })
+  assert.equal(params.from, new Date('2026-12-14T08:30').toISOString())
+  assert.equal(params.to, new Date('2026-12-14T09:00').toISOString())
+  // 不该把 operations 的键名带出去：服务端对未知参数只会静默忽略，筛不出来
+  assert.equal('startTime' in params, false)
+  assert.equal('endTime' in params, false)
+})
+
+test('settings paging slices a cursor prefix and detects a next page', () => {
+  const events = Array.from({ length: 21 }, (_, i) => ({ id: String(21 - i) }))
+  const first = pageAuditEvents(events, 1, 20)
+  assert.equal(first.items.length, 20)
+  assert.equal(first.items[0].id, '21')
+  assert.equal(first.hasNext, true)
+
+  // 最后一页：只剩 1 条，哨兵不存在 → 不能再往后翻
+  const second = pageAuditEvents(events, 2, 20)
+  assert.deepEqual(second.items.map(item => item.id), ['1'])
+  assert.equal(second.hasNext, false)
+})
+
+test('settings paging tolerates a missing event list', () => {
+  // 服务端没有 events 字段（部署未启用审计存储）时不能抛：界面该显示空态
+  assert.deepEqual(pageAuditEvents(undefined, 1, 20), { items: [], hasNext: false })
+  assert.deepEqual(pageAuditEvents(null, 3, 20), { items: [], hasNext: false })
 })
 
 test('duration formatting', () => {
