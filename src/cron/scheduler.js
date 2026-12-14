@@ -74,13 +74,26 @@ function sessionKeyFor(cron, scheduledAt) {
 }
 
 export function createScheduler({ config, logger, crons, vault, runService, sessionStore = null }) {
-  const settings = config.cron || {}
-  const enabled = settings.enabled !== false && settings.scheduler !== false
-  const tickMs = settings.tickMs || 30000
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const settings = () => currentConfig().cron || {}
+  const isEnabled = () => settings().enabled !== false && currentConfig().cron?.scheduler !== false
+  const tickInterval = () => settings().tickMs || 30000
 
   /** 同一时刻只允许一个 tick 在跑：上一轮还没结束就再来一轮，会重复点同一批任务 */
   let ticking = false
   let timer = null
+  let started = false
+  let unsubscribe = null
+
+  function restartTimer() {
+    if (timer) clearInterval(timer)
+    timer = null
+    if (!started || !isEnabled()) return
+    const tickMs = tickInterval()
+    timer = setInterval(() => { void tick() }, tickMs)
+    timer.unref?.()
+    logger.info?.('定时任务调度已启动', { tickMs, 凭据模式: vault.mode })
+  }
 
   async function fire(cron, { scheduledAt, manual = false }) {
     const at = Date.now()
@@ -176,12 +189,14 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
   }
 
   async function tick(now = Date.now()) {
+    if (!isEnabled()) return { skipped: true, disabled: true }
     if (ticking) return { skipped: true }
     ticking = true
     let fired = 0
     try {
       const due = await crons.due(now)
       for (const cron of due.slice(0, MAX_FIRES_PER_TICK)) {
+        if (!isEnabled()) break
         const claimed = await crons.claimSlot({ username: cron.username, id: cron.id, scheduledAt: cron.scheduledAt, at: now })
         if (!claimed) continue
         fired += 1
@@ -201,8 +216,8 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
   }
 
   return {
-    enabled,
-    tickMs,
+    get enabled() { return isEnabled() },
+    get tickMs() { return tickInterval() },
 
     tick,
 
@@ -214,19 +229,25 @@ export function createScheduler({ config, logger, crons, vault, runService, sess
     },
 
     start() {
-      if (!enabled || timer) return false
-      timer = setInterval(() => { void tick() }, tickMs)
-      // 调度器不该拖着进程不让退出：优雅停机时它自己就该停
-      timer.unref?.()
-      // 键名刻意不叫 credentialMode：logger 会把带 credential 的键整个脱敏成
-      // 指纹，于是日志里显示的是 fp_xxx 而不是 none/stored —— 一个纯粹的运维困惑
-      logger.info?.('定时任务调度已启动', { tickMs, 凭据模式: vault.mode })
-      return true
+      if (started) return false
+      started = true
+      if (config.runtime?.subscribe) {
+        unsubscribe = config.runtime.subscribe(({ previous, current }) => {
+          const changed = previous?.values?.['cron.enabled'] !== current?.values?.['cron.enabled']
+            || previous?.values?.['cron.tick_ms'] !== current?.values?.['cron.tick_ms']
+          if (changed) restartTimer()
+        })
+      }
+      restartTimer()
+      return Boolean(timer)
     },
 
     stop() {
-      if (timer) clearInterval(timer)
+      started = false
+      clearInterval(timer)
       timer = null
+      unsubscribe?.()
+      unsubscribe = null
     },
   }
 }

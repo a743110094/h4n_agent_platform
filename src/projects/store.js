@@ -71,7 +71,8 @@ function toPublic(project) {
  */
 export function createProjectStore({ config, storage, logger = console }) {
   requireStorage(storage, 'createProjectStore')
-  const enabled = config.projects?.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().projects?.enabled !== false
 
   function mapFor(username) {
     assertSegment(username, 'username')
@@ -79,7 +80,7 @@ export function createProjectStore({ config, storage, logger = console }) {
   }
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     async create({ username, name, description = '', instructions = '' }) {
       const clean = cleanName(name)

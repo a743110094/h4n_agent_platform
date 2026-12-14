@@ -58,10 +58,11 @@ export function createCronStore({ config, storage, logger = console }) {
     for: (username) => storage.mapFor('cron', username),
     usernames: () => storage.usernames('cron'),
   }
-  const enabled = config.cron?.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().cron?.enabled !== false
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     async create({ username, title, task, schedule, sessionMode = 'new', projectId = '', enabled: on = true }) {
       const cleanTask = String(task || '').trim().slice(0, TASK_MAX)
@@ -198,6 +199,7 @@ export function createCronStore({ config, storage, logger = console }) {
      * 只是"谁能调用它"收窄到了调度器一个地方。
      */
     async due(now) {
+      if (!isEnabled()) return []
       const out = []
       for (const username of await maps.usernames()) {
         let crons
