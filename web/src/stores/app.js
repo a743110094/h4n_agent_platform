@@ -418,8 +418,11 @@ export {
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
   setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
   refreshSettings, saveSetting, clearSetting, resetSetting, testSettingsEmail,
+  refreshAudit, refreshAuditOperations, refreshAuditTaskRuns, refreshAuditSettings,
+  setAuditMode, setAuditPage,
+  setAuditFilter, submitAuditFilters, resetAuditFilters, openAuditDetail, closeAuditDetail,
 } from './admin.js'
-import { openAdmin, setAdminTab } from './admin.js'
+import { openAdmin, resetAuditState, setAdminTab } from './admin.js'
 
 
 export async function login(username, password) {
@@ -520,6 +523,12 @@ export function logout() {
   state.adminUsageOpen = ''
   state.adminUsageTrend = null
   state.adminUsageGroup = 'user'
+  /**
+   * 审计台账也归零：筛选条件、页码、列表和详情缓存**全都要清**。
+   * 不清的话，换个人登录进来会先看到上一个人筛过的那一屏记录 ——
+   * 而详情里可能就带着上一个人改过的字段值。
+   */
+  resetAuditState()
   state.adminTab = 'users'
   state.view = 'chat'
   state.sessions = []
