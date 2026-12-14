@@ -124,7 +124,7 @@ export function createRunService({
    * 整段都包在 try 里：记忆读不出来不该让对话跑不起来。降级的表现是"这轮它不记得
    * 我是谁"，比"发不出消息"轻得多。
    */
-  async function buildContext({ username, sessionKey, requestedProjectId, requestedAgentId = '' }) {
+  async function buildContext({ username, sessionKey, requestedProjectId, requestedAgentId = '', policy }) {
     const prompts = []
     let projectId = ''
     // 起标题只在会话的第一轮做一次。判据就在这儿：这次跑之前存储里还没有它。
@@ -139,14 +139,14 @@ export function createRunService({
     projectId = existing ? String(existing.projectId || '') : String(requestedProjectId || '')
     const agentId = existing ? String(existing.agentId || '') : String(requestedAgentId || '')
     pinnedVersion = existing?.agentVersion || 0
-    if (agents?.enabled) agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
+    if ((policy.agents?.enabled ?? agents?.enabled) && agents) agent = await agents.resolveForRun({ username, agentId, version: pinnedVersion })
     if (agentId.startsWith('market_') && (!agent || (existing && !pinnedVersion))) {
       throw Errors.notFound('市场智能体或会话版本不可用')
     }
 
     try {
       let project = null
-      if (projectId && projects?.enabled) {
+      if (projectId && projects && (policy.projects?.enabled ?? projects.enabled)) {
         project = await projects.get({ username, projectId })
         // 项目被删了：会话上的 projectId 成了悬空引用，当作没有项目处理
         if (!project) projectId = ''
@@ -156,7 +156,7 @@ export function createRunService({
         }
       }
 
-      if (memory?.enabled) {
+      if (memory && (policy.memory?.enabled ?? memory.enabled)) {
         const personal = await memory.recall({ username })
         const projectMemory = projectId ? await memory.recall({ username, projectId }) : ''
         // 会话记忆只属于这一条对话；没有 sessionKey 的调用（定时任务等）就没有这一份
@@ -170,7 +170,7 @@ export function createRunService({
            * 没开自动抓取（默认）时，把"这份记忆归你管"讲给模型听。
            * 不讲的话关掉自动抓取就等于把记忆写入整个关掉了 —— 模型不会主动调。
            */
-          curator: !memoryCapture?.enabled,
+          curator: !(policy.memory?.capture ?? memoryCapture?.enabled),
         })
         if (block) prompts.push(block)
       }
@@ -189,12 +189,12 @@ export function createRunService({
     }
   }
 
-  function acquire(username) {
-    if (active.size >= config.limits.maxConcurrentRuns) {
-      throw Errors.busy(`本副本并发已满（${active.size}/${config.limits.maxConcurrentRuns}），请稍后重试`)
+  function acquire(username, limits) {
+    if (active.size >= limits.maxConcurrentRuns) {
+      throw Errors.busy(`本副本并发已满（${active.size}/${limits.maxConcurrentRuns}），请稍后重试`)
     }
     const used = perUser.get(username) || 0
-    if (used >= config.limits.maxRunsPerUser) {
+    if (used >= limits.maxRunsPerUser) {
       throw Errors.busy(`你已有 ${used} 个进行中的任务，请等其中一个结束`)
     }
     perUser.set(username, used + 1)
@@ -259,6 +259,7 @@ export function createRunService({
       const { username } = subject
       const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
       const runLogger = logger.child({ runId, username, source })
+      const policy = config.runtime?.configSnapshot() ?? config
 
       /**
        * Token 额度（分组上配的那两个，见 telemetry/quota.js）。
@@ -271,9 +272,9 @@ export function createRunService({
        * 也排在 emit('run_start') 之前：这一轮压根没开始，不该在界面上
        * 先冒出一个空的回答气泡再变成错误。
        */
-      if (quota?.enabled) await quota.assert(username)
+      if (quota?.enabled) await quota.assert(username, { timezone: policy.limits.quotaTimezone })
 
-      acquire(username)
+      acquire(username, policy.limits)
       active.set(runId, { username, abort: () => {}, startedAt: Date.now(), source })
       runRegistry?.open({ runId, username, sessionKey })
 
@@ -294,7 +295,7 @@ export function createRunService({
       let modelError = null
       const startedAt = Date.now()
       try {
-        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
+        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy })
         const marketRun = context.agent?.id.startsWith('market_')
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
@@ -318,13 +319,13 @@ export function createRunService({
           )
         }
         const model = buildModel(llm, {
-          imageCapableModels: config.llm?.imageCapableModels || [],
+          imageCapableModels: policy.llm?.imageCapableModels || [],
           /**
            * 单条记录上的设置**盖过全局的那个环境变量**：db 模式下一个部署可以同时
            * 接好几个上游，而 max_tokens / max_completion_tokens 这件事恰恰是**按上游
            * 不同**的（老 schema 的只认前者）。全局开关在那种部署里必然有一半是错的。
            */
-          maxTokensField: llm.maxTokensField || config.llm?.maxTokensField || '',
+          maxTokensField: llm.maxTokensField || policy.llm?.maxTokensField || '',
         })
         emit('model', { id: model.id, baseUrl: model.baseUrl, contextWindow: model.contextWindow, stale: access.stale })
 
@@ -353,7 +354,7 @@ export function createRunService({
             webSearch: config.webSearch,
             // 预览 iframe 允许的外部源。工具描述要照着它告诉模型"能不能用 CDN"，
             // 说错了模型会产出一个在预览里必然白屏的页面
-            artifacts: { allowedOrigins: config.artifacts?.allowedOrigins || [] },
+            artifacts: { allowedOrigins: policy.artifacts?.allowedOrigins || [] },
           },
         })
         if (skipped.length) runLogger.debug('部分 AP 工具未启用', { skipped })
@@ -378,7 +379,7 @@ export function createRunService({
          *
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
-        const titling = context.isNew && config.sessions?.autoTitle !== false && config.llm?.mode !== 'faux'
+        const titling = context.isNew && policy.sessions?.autoTitle !== false && config.llm?.mode !== 'faux'
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 
@@ -389,8 +390,8 @@ export function createRunService({
          * 必须降级成"不挂 MCP"**，不能让一次库抖动把整轮对话变成 500。
          */
         const ids = context.agent?.mcpServerIds
-        const mcpServers = mcp && Array.isArray(ids) && ids.length
-          ? await mcp.loadForRun({ username, ids }).catch((error) => {
+        const mcpServers = policy.mcp?.enabled !== false && mcp && Array.isArray(ids) && ids.length
+          ? await mcp.loadForRun({ username, ids }, policy.mcp).catch((error) => {
             runLogger.warn('MCP 配置读取失败，本轮不挂 MCP', { err: error?.message })
             return {}
           })
@@ -432,14 +433,14 @@ export function createRunService({
            * 驻留是为交互式会话设计的，判据里必须有这一条。
            */
           parkPolicy: source === 'cron' ? 'off' : (config.sandbox?.park || 'off'),
-          timeoutMs: config.limits.runTimeoutMs,
+          timeoutMs: policy.limits.runTimeoutMs,
           mcpServers,
-          mcpAllowedUrls: config.mcp?.enabled === true ? Object.values(mcpServers ?? {}).map(entry => entry.url) : [],
-          mcpStartupWaitMs: config.mcp?.startupWaitMs,
+          mcpAllowedUrls: policy.mcp?.enabled === true ? Object.values(mcpServers ?? {}).map(entry => entry.url) : [],
+          mcpStartupWaitMs: policy.mcp?.startupWaitMs,
           // `?.` 不是防御性冗余：测试里的 config 是手搭的局部对象，没有 llm 段。
           // 缺了就走 runTurn 签名上的默认值（与 config.js 的默认值一致）。
-          retry: config.llm?.retry,
-          compaction: config.llm?.compaction,
+          retry: policy.llm?.retry,
+          compaction: policy.llm?.compaction,
           logger: runLogger,
           // 截断这类问题在服务端也要留痕：等用户来报"助手变笨了"太晚了，
           // 而且他们没法把 stopReason 描述出来。只记原因，不记任何正文。
@@ -594,7 +595,7 @@ export function createRunService({
          * 一整次模型调用，实测让界面在模型答完之后又转 4.3 秒，还白占着
          * 这个用户的并发名额（release 在下面的 finally 里）。
          */
-        if (memoryCapture?.enabled) {
+        if (memoryCapture && (policy.memory?.capture ?? memoryCapture.enabled)) {
           try {
             memoryCapture.onTurnEnd({
               username,
@@ -650,9 +651,11 @@ export function createRunService({
     async compact({ subject, sessionKey = 'main', modelId = '', instructions = '' }) {
       const { username } = subject
       const compactLogger = logger.child({ username, sessionKey, op: 'compact' })
+      const policy = config.runtime?.configSnapshot() ?? config
+      if (policy.llm?.compaction?.enabled === false) throw Errors.badRequest('上下文压缩已关闭')
 
-      if (quota?.enabled) await quota.assert(username)
-      acquire(username)
+      if (quota?.enabled) await quota.assert(username, { timezone: policy.limits.quotaTimezone })
+      acquire(username, policy.limits)
       const holdId = `compact_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
       active.set(holdId, { username, abort: () => {}, startedAt: Date.now(), source: 'compact' })
       try {
@@ -660,8 +663,8 @@ export function createRunService({
         const llm = pickModel(access.models, modelId)
         if (!llm) throw Errors.badRequest('没有可用的模型，压缩需要调用模型来写摘要')
         const model = buildModel(llm, {
-          imageCapableModels: config.llm?.imageCapableModels || [],
-          maxTokensField: llm.maxTokensField || config.llm?.maxTokensField || '',
+          imageCapableModels: policy.llm?.imageCapableModels || [],
+          maxTokensField: llm.maxTokensField || policy.llm?.maxTokensField || '',
         })
         return await compactSession({
           username,
@@ -670,7 +673,7 @@ export function createRunService({
           apiKey: llm.key || access.apiKey,
           store,
           instructions,
-          compaction: config.llm?.compaction || {},
+          compaction: policy.llm?.compaction || {},
           logger: compactLogger,
         })
       } finally {

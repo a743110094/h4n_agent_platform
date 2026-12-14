@@ -507,10 +507,13 @@ export const api = {
   /** OIDC 一次性 code 兑换内部 JWT（code 来自回调 URL，浏览器重定向后由前端 POST） */
   oidcExchange: (code) => request('/v1/auth/oidc/exchange', { method: 'POST', body: { code } }),
 
-  /** 系统配置：按模块读、更新、恢复默认（仅管理员） */
+  /** 系统配置：读取、刷新运行时配置、更新、恢复默认及邮件连通性检查（仅管理员） */
   adminListSettings: (module = '') => request(`/v1/admin/settings${module ? '?module=' + encodeURIComponent(module) : ''}`),
+  adminRefreshSettings: () => request('/v1/admin/settings/refresh', { method: 'POST' }),
   adminSetSetting: (code, value) => request('/v1/admin/settings', { method: 'POST', body: { code, value } }),
+  adminClearSetting: (code) => request('/v1/admin/settings', { method: 'POST', body: { code, clear: true } }),
   adminResetSetting: (code) => request('/v1/admin/settings', { method: 'POST', body: { code, reset: true } }),
+  adminTestEmail: (to) => request('/v1/admin/settings/test-email', { method: 'POST', body: { to } }),
 }
 
 /** 免登录的那几条。单独一个对象，免得哪天有人顺手把它们挪进上面那个带身份的封装里 */

@@ -249,30 +249,25 @@ export function createServer({
    * `enabled=false` 时建成 null 而不是建一个"额度无限"的限流器：后者仍然会为
    * 每个 key 在 Map 里留一条，关掉限流反而多出一片可以被灌的内存。
    */
-  const rateLimitConfig = config.auth.password?.rateLimit
-  const loginLimits = rateLimitConfig?.enabled
-    ? {
-      ip: createRateLimiter({
-        windowMs: rateLimitConfig.ipWindowMs,
-        max: rateLimitConfig.ipMax,
-        baseBlockMs: rateLimitConfig.baseBlockMs,
-        maxBlockMs: rateLimitConfig.maxBlockMs,
-      }),
-      user: createRateLimiter({
-        windowMs: rateLimitConfig.userWindowMs,
-        max: rateLimitConfig.userMax,
-        baseBlockMs: rateLimitConfig.baseBlockMs,
-        maxBlockMs: rateLimitConfig.maxBlockMs,
-      }),
+  let limiterPolicy, limiters
+  function currentLoginLimits() {
+    const policy = config.auth.password?.rateLimit
+    if (policy !== limiterPolicy && (!limiterPolicy || !policy || Object.keys(policy).some(key => policy[key] !== limiterPolicy[key]))) {
+      limiters = policy?.enabled ? {
+        ip: createRateLimiter({ ...policy, windowMs: policy.ipWindowMs, max: policy.ipMax }),
+        user: createRateLimiter({ ...policy, windowMs: policy.userWindowMs, max: policy.userMax }),
+      } : null
     }
-    : null
+    limiterPolicy = policy
+    return limiters
+  }
 
   /**
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
   const accountRoutes = createAccountRoutes({
-    config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, audit, menu,
+    config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, mailer, audit, menu,
     // 菜单配置页要拿它判断"本部署有没有启用这一项"，与 healthz 宣告的是同一份
     features: featureFlags,
   })
@@ -316,26 +311,8 @@ export function createServer({
    * 注册细则。单测构造的 config 未必带这一段，给一份与 config.js 默认值一致的兜底 ——
    * 少了它，`config.auth.password.register.verifyEmail` 会在老用例里读到 undefined 上的属性。
    */
-  const registerPolicy = {
-    requireEmail: false,
-    verifyEmail: false,
-    codeTtlMinutes: 15,
-    resendIntervalSeconds: 60,
-    emailDomains: [],
-    ...(config.auth.password?.register || {}),
-  }
-
-  /**
-   * 这个部署到底走不走"验证码激活"这条路。
-   *
-   * 开关开着但没有发信能力时**退回不验证**，而不是让注册整个失败：
-   * 后者意味着一次发信配置疏忽会把注册页面变成一个只会报 500 的按钮。
-   * 生产上这个组合已经在配置校验那里被拦掉了（见 config.js），
-   * 所以这条退路只会在开发和单测里被走到。
-   */
-  function registerVerifyEmail() {
-    return Boolean(registerPolicy.verifyEmail && mailer?.enabled)
-  }
+  const registerPolicy = () => config.auth.password?.register || {}
+  const registerVerifyEmail = () => Boolean(registerPolicy().verifyEmail && (config.runtime || mailer?.enabled))
 
   /**
    * 这个部署开了哪些能力。
@@ -377,7 +354,7 @@ export function createServer({
        * 界面不该把人领到一个注定收不到信的流程里（配置校验也会拦这种组合，
        * 见 config.js；这里再判一次是因为 mailer 可以不注入）。
        */
-      registerEmail: Boolean(registerPolicy.requireEmail || registerPolicy.verifyEmail),
+      registerEmail: Boolean(registerPolicy().requireEmail || registerPolicy().verifyEmail),
       registerVerifyEmail: registerVerifyEmail(),
       // 管理台的「Token 用量」那一页。只有管理员看得到那一页，但这个宣告是公开的：
       // 它说的是"这个部署记不记账"，不是"谁用了多少"
@@ -454,6 +431,7 @@ export function createServer({
         features: featureFlags(),
         // 只有 postgres 一种，报出来是给运维确认"我确实连着库"
         storage: 'postgres',
+        ...(settings ? { configuration: settings.status() } : {}),
       })
     }
     if (url.pathname === '/metrics.json') {
@@ -584,6 +562,7 @@ export function createServer({
        * （见 rate-limit.js 文件头），放到校验之后再限流，等于每个被拒的请求
        * 也已经把那份代价付掉了，闸门形同虚设。
        */
+      const loginLimits = currentLoginLimits()
       if (loginLimits) {
         const ip = clientIp(req, { trustProxy: config.trustProxy })
         const gate = loginLimits.ip.consume(`${ip}|${url.pathname}`)
@@ -601,7 +580,7 @@ export function createServer({
         return { body: body || {}, username }
       }
 
-      const ttlSec = config.auth.password.sessionTtlHours * 3600
+      const ttlSec = () => config.auth.password.sessionTtlHours * 3600
 
       if (req.method === 'POST' && url.pathname === '/v1/auth/login') {
         const { body, username } = await readCredentials()
@@ -700,7 +679,7 @@ export function createServer({
         // 令牌里要带上当前代数，之后每个请求据此判断它还算不算数
         // （见 src/identity/index.js）。没接账号存储时是 0，行为与从前一致。
         const version = users ? (await users.authState(username))?.tokenVersion || 0 : 0
-        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
         reqLogger.info('密码登录成功', { username })
         await audit?.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: username, action: 'auth.login', target: username, result: 'success' }).catch((error) => reqLogger.error('认证审计写入失败', { err: error?.message }))
         return sendJson(res, 200, { ok: true, token, expiresAt, username })
@@ -765,7 +744,7 @@ export function createServer({
         const verifying = registerVerifyEmail()
         const email = typeof body.email === 'string' ? body.email.trim() : ''
         // 要验证码就必然要邮箱 —— 没有邮箱就没有地方发信
-        if ((registerPolicy.requireEmail || verifying) && !email) throw Errors.badRequest('邮箱必填')
+        if ((registerPolicy().requireEmail || verifying) && !email) throw Errors.badRequest('邮箱必填')
 
         try {
           // 第一个注册进来的人是管理员：全新部署里总得有人能管别人，
@@ -802,7 +781,7 @@ export function createServer({
           // 新账号的代数就是 0，但还是从存储里取 —— 免得将来 create 改了初值，
           // 这里签出一张一进门就对不上号的令牌
           const version = (await users.authState(username))?.tokenVersion || 0
-          const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+          const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
           reqLogger.info('注册成功', { username, role: user.role })
           return sendJson(res, 201, { ok: true, user, token, expiresAt, username })
         } catch (error) {
@@ -853,7 +832,7 @@ export function createServer({
         }
 
         const version = (await users.authState(username))?.tokenVersion || 0
-        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
         reqLogger.info('账号激活成功', { username, role: result.user.role })
         return sendJson(res, 200, { ok: true, user: result.user, token, expiresAt, username })
       }

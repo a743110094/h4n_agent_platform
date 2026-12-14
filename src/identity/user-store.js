@@ -169,14 +169,8 @@ export function createUserStore({ config, storage, groups = null, logger = conso
    * 注册细则（要不要邮箱、验证码几位、多久过期）。
    * 单测里构造的 config 未必带这一段，所以给一份与 config.js 默认值一致的兜底。
    */
-  const registerPolicy = {
-    codeLength: 6,
-    codeTtlMinutes: 15,
-    maxAttempts: 5,
-    resendIntervalSeconds: 60,
-    emailDomains: [],
-    ...(config.auth?.password?.register || {}),
-  }
+  const defaults = { codeLength: 6, codeTtlMinutes: 15, maxAttempts: 5, resendIntervalSeconds: 60, emailDomains: [] }
+  const registerPolicy = () => config.runtime ? config.auth.password.register : { ...defaults, ...config.auth?.password?.register }
   /**
    * 集合名是 `accounts` 而不是 `users`。
    *
@@ -329,7 +323,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
     const name = assertUsername(username)
     const secret = enforcePolicy ? assertPassword(password) : String(password ?? '')
     if (!secret) throw new Error('密码不能为空')
-    const mail = email ? assertEmail(email, registerPolicy.emailDomains) : ''
+    const mail = email ? assertEmail(email, registerPolicy().emailDomains) : ''
 
     // Validate and derive before taking the short cross-worker email guard.
 
@@ -546,6 +540,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * @returns {Promise<{ok: boolean, reason?: string, code?: string, expiresAt?: number, retryAfterMs?: number}>}
      */
     async issueActivationCode({ username }) {
+      const policy = registerPolicy()
       const name = String(username || '')
       if (!USERNAME_RE.test(name)) return { ok: false, reason: 'no-such-user' }
       const record = await map.get(name)
@@ -558,14 +553,14 @@ export function createUserStore({ config, storage, groups = null, logger = conso
        * 两次发信之间要隔一会儿。挡的不是注册的人，是拿我们的发信账号去轰炸
        * 别人邮箱的人 —— 没有这道闸，一个 `/resend` 循环就是一台免费的发信机。
        */
-      const interval = registerPolicy.resendIntervalSeconds * 1000
+      const interval = policy.resendIntervalSeconds * 1000
       const sentAt = Number(record.activation?.sentAt) || 0
       if (sentAt && at - sentAt < interval) {
         return { ok: false, reason: 'too-soon', retryAfterMs: interval - (at - sentAt) }
       }
 
-      const code = generateCode(registerPolicy.codeLength)
-      const expiresAt = at + registerPolicy.codeTtlMinutes * 60 * 1000
+      const code = generateCode(policy.codeLength)
+      const expiresAt = at + policy.codeTtlMinutes * 60 * 1000
       const updated = await map.merge(name, {
         // 整份换掉而不是改字段：重发要把试错次数一起清零，
         // 否则前一份码被试满之后，重发出来的新码一进门就是"次数已用尽"
@@ -573,7 +568,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         updatedAt: at,
       })
       if (!updated) return { ok: false, reason: 'no-such-user' }
-      return { ok: true, code, expiresAt, email: record.email, ttlMinutes: registerPolicy.codeTtlMinutes }
+      return { ok: true, code, expiresAt, email: record.email, ttlMinutes: policy.codeTtlMinutes }
     },
 
     /**
@@ -587,6 +582,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      *   reason: no-such-user | already-active | no-code | expired | too-many-attempts | bad-code
      */
     async verifyActivationCode({ username, code }) {
+      const policy = registerPolicy()
       const name = String(username || '')
       if (!USERNAME_RE.test(name)) return { ok: false, reason: 'no-such-user' }
 
@@ -608,13 +604,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           return { ...current, activation: undefined, updatedAt: at }
         }
         const attempts = Number(activation.attempts) || 0
-        if (attempts >= registerPolicy.maxAttempts) {
+        if (attempts >= policy.maxAttempts) {
           outcome = { ok: false, reason: 'too-many-attempts' }
           return { ...current, activation: undefined, updatedAt: at }
         }
         if (!sameHash(activation.codeHash, hashCode(name, String(code ?? '')))) {
           const used = attempts + 1
-          const left = registerPolicy.maxAttempts - used
+          const left = policy.maxAttempts - used
           outcome = { ok: false, reason: left > 0 ? 'bad-code' : 'too-many-attempts', attemptsLeft: Math.max(0, left) }
           /**
            * 试满就把这份码作废（必须重发）。

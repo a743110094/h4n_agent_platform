@@ -19,8 +19,8 @@
  */
 import { AppError, Errors } from '../../errors.js'
 import { signToken } from '../../identity/password-auth.js'
-import { clearDiscoveryCache } from '../../identity/oidc.js'
-import { applyAuthSettings } from '../../settings/store.js'
+import { assertEmail } from '../../identity/user-store.js'
+import { BY_CODE } from '../../settings/store.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
@@ -32,7 +32,7 @@ import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
  *   以及 server.js 里那两个响应辅助函数
  */
 export function createAccountRoutes({
-  config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, audit = null,
+  config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, mailer = null, audit = null,
   menu = null, features = () => ({}),
 }) {
   /**
@@ -128,24 +128,51 @@ export function createAccountRoutes({
     if (url.pathname === '/v1/admin/connector-allowed-urls') return handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody })
     if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({ req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username, mcp, config, sendJson, readJsonBody })
 
-    /** 系统配置（登录方式开关 + OIDC 参数）。敏感项读取只回掩码；写入后即时生效。 */
     if (url.pathname === '/v1/admin/settings') {
       if (!settings) throw Errors.notFound('本部署未启用系统配置')
-      if (req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, items: settings.listForAdmin(url.searchParams.get('module') || '') })
-      }
+      const payload = (module = '') => ({ ok: true, items: settings.listForAdmin(module), meta: settings.status() })
+      if (req.method === 'GET') return sendJson(res, 200, payload(url.searchParams.get('module') || ''))
       if (req.method === 'POST') {
         const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const code = String(body?.code || '')
+        const event = { action: body?.clear ? 'admin.settings.clear' : body?.reset ? 'admin.settings.reset' : 'admin.settings.write' }
+        if (BY_CODE.has(code)) event.target = code
         try {
-          if (body?.reset) await settings.resetToDefault(String(body.code || ''))
-          else await settings.set(String(body.code || ''), body.value)
-          applyAuthSettings(config, settings)
-          clearDiscoveryCache()
-          return sendJson(res, 200, { ok: true, items: settings.listForAdmin('') })
+          if (body?.clear) await settings.clear(code)
+          else if (body?.reset) await settings.resetToDefault(code)
+          else await settings.set(code, body?.value)
         } catch (error) {
+          await record({ ...event, result: 'denied' })
           throw Errors.badRequest(error.message)
         }
+        await record(event)
+        return sendJson(res, 200, payload())
       }
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/admin/settings/refresh') {
+      if (!settings) throw Errors.notFound('本部署未启用系统配置')
+      try { await settings.refresh() } catch {
+        await record({ action: 'admin.settings.refresh', result: 'error' })
+        return sendJson(res, 503, { ok: false, error: 'SETTINGS_REFRESH_FAILED', message: '配置刷新失败，仍在使用上一次有效配置', meta: settings.status() })
+      }
+      await record({ action: 'admin.settings.refresh' })
+      return sendJson(res, 200, { ok: true, meta: settings.status() })
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/admin/settings/test-email') {
+      if (!mailer?.enabled) throw Errors.badRequest('请先配置 SMTP 主机及发件人')
+      const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+      let to
+      try { to = assertEmail(body?.to) } catch (error) { throw Errors.badRequest(error.message) }
+      try {
+        const sent = await mailer.send({ to, subject: 'AgentPod 测试邮件', text: '如果你收到了这封邮件，AgentPod 的 SMTP 配置可用。' })
+        if (sent?.logged) throw Errors.badRequest('当前为日志传输，未实际发送邮件')
+      } catch (error) {
+        await record({ action: 'admin.settings.test_email', result: 'error' })
+        if (error instanceof AppError) throw error
+        throw Errors.upstream('测试邮件发送失败，请检查 SMTP 主机、端口、TLS 和发信凭据')
+      }
+      await record({ action: 'admin.settings.test_email' })
+      return sendJson(res, 200, { ok: true })
     }
 
     /**

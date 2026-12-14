@@ -122,7 +122,8 @@ function sessionScope(sessionKey) {
  */
 export function createMemoryStore({ config, storage }) {
   requireStorage(storage, 'createMemoryStore')
-  const enabled = config.memory?.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().memory?.enabled !== false
 
   /**
    * 调用方的 `{ username, projectId, sessionKey }` → 后端的 `{ username, scope }`。
@@ -143,11 +144,11 @@ export function createMemoryStore({ config, storage }) {
   const removeRaw = (scope) => storage.docs.remove(scopeOf(scope))
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     /** 带进系统提示的那一份（截到上限，留最近的） */
     async recall(scope) {
-      if (!enabled) return ''
+      if (!isEnabled()) return ''
       const body = (await readRaw(scope)).trim()
       return body ? capTail(body, RECALL_MAX_CHARS) : ''
     },
@@ -159,7 +160,7 @@ export function createMemoryStore({ config, storage }) {
      * "抓到 3 条但全是重复"和"抓到 3 条全是新的"是完全不同的两件事。
      */
     async capture(scope, facts, at = Date.now()) {
-      if (!enabled) return 0
+      if (!isEnabled()) return 0
       const existing = await readRaw(scope)
       const { body, added } = foldCapture(existing, facts, at)
       if (!added) return 0
@@ -168,13 +169,13 @@ export function createMemoryStore({ config, storage }) {
     },
 
     async query(scope, keyword, limit = 20) {
-      if (!enabled) return []
+      if (!isEnabled()) return []
       return queryBullets(await readRaw(scope), keyword, limit)
     },
 
     /** 原文 + revision。界面编辑与模型改写都必须先拿它，回写时带上 */
     async read(scope) {
-      const content = enabled ? await readRaw(scope) : ''
+      const content = isEnabled() ? await readRaw(scope) : ''
       return { content, revision: revisionOf(content), bytes: Buffer.byteLength(content), count: bullets(content).length }
     },
 
@@ -183,7 +184,7 @@ export function createMemoryStore({ config, storage }) {
      * 传空串表示"清空"，此时直接删文件，别留一个空文件让 recall 每次白读一遍。
      */
     async replace(scope, content, revision) {
-      if (!enabled) return false
+      if (!isEnabled()) return false
       const current = await readRaw(scope)
       if (revision !== undefined && revisionOf(current) !== revision) return false
       const next = normalizeReplace(content)
@@ -202,7 +203,7 @@ export function createMemoryStore({ config, storage }) {
      * 让模型整段重写只为删一行，是在拿全部记忆赌它这次抄得全对。
      */
     async forget(scope, text) {
-      if (!enabled) return 0
+      if (!isEnabled()) return 0
       const current = await readRaw(scope)
       if (!current) return 0
       const target = normalize(text)
@@ -230,7 +231,7 @@ export function createMemoryStore({ config, storage }) {
      * 会话记忆 → 个人 / 项目，项目记忆 → 个人。目标去重后没有新增的，`move` 也不会删源。
      */
     async promote({ from, to, items, move = false }) {
-      if (!enabled) return { added: 0, moved: 0 }
+      if (!isEnabled()) return { added: 0, moved: 0 }
       const chosen = new Set((items || []).map(normalize).filter(Boolean))
       if (!chosen.size) return { added: 0, moved: 0 }
       const source = await readRaw(from)
@@ -256,7 +257,7 @@ export function createMemoryStore({ config, storage }) {
 
     /** 会话删了，它那份会话记忆跟着走（否则是一份谁也访问不到的孤儿） */
     async dropSession({ username, sessionKey }) {
-      if (!enabled || !sessionKey) return
+      if (!isEnabled() || !sessionKey) return
       await storage.docs.dropScope({ username, scope: sessionScope(sessionKey) })
     },
 

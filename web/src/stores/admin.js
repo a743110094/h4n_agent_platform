@@ -617,22 +617,39 @@ function settingsPending() {
 function applySettings(data) {
   if (!Array.isArray(data?.items)) throw new Error('服务端未返回配置清单')
   state.adminSettings = data.items
+  state.adminSettingsMeta = data.meta || null
 }
 
-export async function refreshSettings() {
+export async function refreshSettings({ reloadCache = false } = {}) {
   if (settingsPending()) return
   state.adminSettingsLoading = true
   state.adminSettingsNote = ''
   state.adminSettingsNoteWarn = false
   try {
-    const data = await api.adminListSettings()
-    applySettings(data)
+    if (reloadCache) await api.adminRefreshSettings()
+    applySettings(await api.adminListSettings())
+    if (reloadCache) {
+      await refreshSettingsFeatures()
+      state.adminSettingsNote = '配置已刷新并应用'
+    }
   } catch (error) {
-    state.adminSettingsNote = `系统设置加载失败：${error.message}`
+    if (error.payload?.meta) state.adminSettingsMeta = error.payload.meta
+    state.adminSettingsNote = `系统设置${reloadCache ? '刷新' : '加载'}失败：${error.message}`
     state.adminSettingsNoteWarn = true
   } finally {
     state.adminSettingsLoading = false
   }
+}
+
+async function refreshSettingsFeatures() {
+  try {
+    const health = await api.health()
+    state.health = health
+    state.features = health.features || {}
+  } catch (error) {
+    return ` · 更新导航失败：${error.message}`
+  }
+  return ''
 }
 
 export async function saveSetting(code, value) {
@@ -643,10 +660,47 @@ export async function saveSetting(code, value) {
   try {
     const data = await api.adminSetSetting(code, value)
     applySettings(data)
-    state.adminSettingsNote = '已保存'
+    state.adminSettingsNote = '已保存' + await refreshSettingsFeatures()
     return true
   } catch (error) {
     state.adminSettingsNote = `保存失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
+}
+
+export async function clearSetting(code) {
+  if (settingsPending()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    const data = await api.adminClearSetting(code)
+    applySettings(data)
+    state.adminSettingsNote = '已清除配置'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `清除失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
+}
+
+export async function testSettingsEmail(to) {
+  if (settingsPending() || !to.trim()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    await api.adminTestEmail(to.trim())
+    state.adminSettingsNote = '测试邮件已发送'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `测试邮件发送失败：${error.message}`
     state.adminSettingsNoteWarn = true
     return false
   } finally {
@@ -662,7 +716,7 @@ export async function resetSetting(code) {
   try {
     const data = await api.adminResetSetting(code)
     applySettings(data)
-    state.adminSettingsNote = '已恢复默认值'
+    state.adminSettingsNote = '已恢复默认值' + await refreshSettingsFeatures()
     return true
   } catch (error) {
     state.adminSettingsNote = `恢复失败：${error.message}`

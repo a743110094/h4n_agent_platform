@@ -309,6 +309,7 @@ export const state = reactive({
   adminAuditDetailError: '',
 
   adminSettings: [],
+  adminSettingsMeta: null,
   adminSettingsLoading: false,
   adminSettingsBusy: false,
   adminSettingsNote: '',

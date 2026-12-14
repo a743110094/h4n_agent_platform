@@ -49,22 +49,23 @@ async function db(operation) {
 export function createMcpStore({ config = {}, storage, logger = console } = {}) {
   const client = storage?.client
   if (!client) throw new Error('createMcpStore requires storage.client')
-  const enabled = config.mcp?.enabled === true
-  async function loadPolicy() {
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().mcp?.enabled === true
+  async function loadPolicy(policy = currentConfig().mcp) {
     const rows = await db(() => client.connectorAllowedUrl.findMany({ select: { url: true } }))
-    return { maxServers: config.mcp?.maxServers || 10, allowedUrls: rows.map(row => row.url) }
+    return { maxServers: policy?.maxServers ?? 10, allowedUrls: rows.map(row => row.url) }
   }
 
-  async function available(username, selected) {
+  async function available(username, selected, configPolicy = currentConfig().mcp) {
     identity(username)
-    if (!enabled) return []
+    if (configPolicy?.enabled !== true) return []
     const entries = []
     const rows = await db(() => client.mcpServer.findMany({ select: selected ? allFields : publicFields,
       where: { ...(selected && { id: { in: selected } }), AND: [
         { OR: [{ visibility: 'public' }, { visibility: 'private', ownerId: username }] },
         { OR: [{ enabled: true }, { enabled: null }] },
       ] }, orderBy: byCode }))
-    const policy = await loadPolicy()
+    const policy = await loadPolicy(configPolicy)
     for (const row of rows) {
       const { code, id, visibility, name } = row
       try {
@@ -74,7 +75,7 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
     return entries
   }
   return {
-    enabled,
+    get enabled() { return isEnabled() },
     async listGrants() { return (await loadPolicy()).allowedUrls.sort() },
     async addGrant(url) { await db(() => client.connectorAllowedUrl.createMany({ data: [{ url }], skipDuplicates: true })) },
     async removeGrant(url) { await db(() => client.connectorAllowedUrl.deleteMany({ where: { url } })) },
@@ -86,12 +87,13 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
       }, { isolationLevel: 'RepeatableRead' }))
     },
     async listAvailable({ username } = {}) { return (await available(username)).map(({ entry, ...summary }) => ({ ...summary, description: entry.description ?? '' })) },
-    async loadForRun({ username, ids } = {}) {
+    async loadForRun({ username, ids } = {}, configPolicy = currentConfig().mcp) {
       identity(username)
+      if (configPolicy?.enabled !== true) return {}
       if (!Array.isArray(ids) || !ids.length) return {}
       const selected = [...new Set(ids.filter(id => typeof id === 'string' && uuid.test(id)))]
       if (!selected.length) return {}
-      return Object.fromEntries((await available(username, selected)).map(({ code, entry }) => [code, entry]))
+      return Object.fromEntries((await available(username, selected, configPolicy)).map(({ code, entry }) => [code, entry]))
     },
     async put({ username, version, mcpServers }) {
       identity(username)

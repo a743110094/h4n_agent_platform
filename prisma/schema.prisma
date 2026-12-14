@@ -226,3 +226,11 @@ model SystemSetting {
   @@unique([module, code], map: "uk_module_code")
   @@map("system_settings")
 }
+
+/// 单例版本，同事务随 system_settings 变更递增。
+model SystemSettingRevision {
+  id      Int    @id @default(1)
+  version BigInt @default(0)
+
+  @@map("system_settings_revision")
+}
