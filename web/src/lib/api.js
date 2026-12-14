@@ -358,13 +358,22 @@ export const api = {
    * 但**真正的判定在服务端** —— 这里少判一次只是界面难看，服务端少判一次是越权。
    */
   /**
+   * 审计台账。**两套端点、各自分页**（页码从 1 起，回 `{ items, total, page, pageSize }`），
+   * 与旧的 `/v1/admin/audit` 游标接口是两份东西 —— 旧的那条前端已经不再调用。
+   *
+   * 时间参数是 ISO8601 UTC 字符串；筛选一律在服务端做，前端只负责把条件原样递过去。
+   */
+  adminListAuditOperations: (params = {}) => request(`/v1/admin/audit/operations${q(params)}`),
+  adminGetAuditOperation: (id) => request(`/v1/admin/audit/operations/${encodeURIComponent(id)}`),
+  adminListAuditTaskRuns: (params = {}) => request(`/v1/admin/audit/task-runs${q(params)}`),
+  adminGetAuditTaskRun: (id) => request(`/v1/admin/audit/task-runs/${encodeURIComponent(id)}`),
+  /**
    * 账号清单，**分页**（与会话列表同一套：回 `{ items, hasMore, nextCursor }`
    * 形状的东西，界面画「加载更多」）。
    *
    * `q` 的筛选**在服务端做**。从前是前端在已加载的清单上 filter —— 分页之后
    * 那等于"只搜当前这一页"，而搜不到的人看起来就像不存在。
    */
-  adminListAudit: (params = {}) => request(`/v1/admin/audit${q(params)}`),
   adminListUsers: ({ cursor = '', limit = 0, q: keyword = '' } = {}) =>
     // 空值传 undefined 而不是空串：`q()` 会如实写出空串（那对别的接口是有意义的取值），
     // 而这里一串 `?cursor=&limit=0&q=` 只会让日志和地址栏难读

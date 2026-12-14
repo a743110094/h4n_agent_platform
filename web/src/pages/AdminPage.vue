@@ -1,9 +1,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { refreshAudit } from '@/stores/admin.js'
 import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
+import { diffBeforeAfter, formatAuditDuration } from '@/lib/audit.js'
 import { askConfirm } from '@/lib/dialog.js'
 import {
   canManageAgentMarket, useAdminAgentMarket,
@@ -14,6 +14,8 @@ import {
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
   moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
+  refreshAudit, setAuditMode, setAuditPage, setAuditFilter, submitAuditFilters, resetAuditFilters,
+  openAuditDetail,
 } from '@/stores/app.js'
 
 /**
@@ -76,29 +78,93 @@ const lookup = ref('')
 const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
 
-const AUDIT_ACTION_LABELS = {
-  'auth.login': '登录',
-  'auth.password_change': '修改密码',
-  'admin.user.create': '创建用户',
-  'admin.model.create': '创建模型',
-  'admin.model.update': '修改模型',
-  'admin.model.delete': '删除模型',
-  'admin.group.create': '创建分组',
-  'admin.group.update': '修改分组',
-  'admin.group.delete': '删除分组',
-  'artifact.share': '分享作品',
-  'artifact.share_update': '修改作品分享设置',
-  'artifact.unshare': '撤销作品分享',
-  'artifact.delete': '删除作品',
-  'cron.create': '创建定时任务',
-  'cron.update': '修改定时任务',
-  'cron.delete': '删除定时任务',
-  'cron.run': '手动运行定时任务',
-  'agent.tool_call': '调用工具',
+/* ═══════════════ 审计台账 ═══════════════ */
+
+/**
+ * 审计页的两个子页签、以及四种映射表（对象类型 / 操作类型 / 任务类型 / 运行状态）。
+ *
+ * 「未知值回退原始字符串」是**有意的**：后端以后加一个 objectType，界面上应该显示
+ * `agent_role` 这种原始值，好让人一眼看出是多了一个新类型；
+ * 显示成「未知」的话，那件事看起来就像是一个前端 bug。
+ */
+const AUDIT_MODES = [
+  { key: 'operations', label: '管理操作' },
+  { key: 'taskRuns', label: '任务运行' },
+]
+const AUDIT_OBJECT_TYPES = {
+  account: '账号',
+  account_role: '账号角色',
+  account_status: '账号状态',
+  account_group: '账号分组',
+  group_quota: '分组额度',
+}
+const AUDIT_OPERATION_ACTIONS = {
+  role_change: '改角色',
+  disable: '禁用',
+  enable: '启用',
+  group_change: '改分组',
+  quota_change: '改额度',
+}
+const AUDIT_TASK_TYPES = { scheduled: '定时', cloud: '云端' }
+const AUDIT_RUN_STATUS = { success: '成功', failed: '失败' }
+
+/** 未知值回退原始字符串（空值给 —）。四张表共用这一条口径 */
+function auditLabel(map, value) {
+  if (!value) return '—'
+  return map[value] || value
 }
 
-function auditActionLabel(action) {
-  return AUDIT_ACTION_LABELS[action] || action || '—'
+const auditMode = computed(() => (state.adminAuditMode === 'taskRuns' ? 'taskRuns' : 'operations'))
+const auditFilters = computed(() => state.adminAuditFilters[auditMode.value])
+const auditItems = computed(() => state.adminAuditItems[auditMode.value] || [])
+const auditTotal = computed(() => state.adminAuditTotal[auditMode.value] || 0)
+const auditPage = computed(() => state.adminAuditPage[auditMode.value] || 1)
+const auditLoading = computed(() => Boolean(state.adminAuditLoading[auditMode.value]))
+const auditNote = computed(() => state.adminAuditNote[auditMode.value])
+const auditNoteWarn = computed(() => Boolean(state.adminAuditNoteWarn[auditMode.value]))
+const auditPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / (state.adminAuditPageSize || 20))))
+const auditDetail = computed(() => state.adminAuditDetail[auditMode.value] || {})
+
+function auditIsOpen(mode, id) {
+  return state.adminAuditOpen === `${mode}:${id}`
+}
+
+/**
+ * 详情里的 before/after 对照。排序与合并键那一套在 lib/audit.js 里（有单测），
+ * 这里只负责把值写成人能读的样子。
+ */
+function auditDiff(detail) {
+  return diffBeforeAfter(detail?.before, detail?.after)
+}
+
+/**
+ * 一个值怎么显示：`null` / 缺省是 `—`（接口用它表示"不适用"），
+ * 对象与数组走 JSON —— 直接插值会得到 `[object Object]`，那等于没显示。
+ */
+function auditValue(value) {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  if (value === '') return '—'
+  return String(value)
+}
+
+/** 对象列：有名字用名字，没有就退回 id（两者都可能空） */
+function auditObjectName(item) {
+  return item?.objectName || item?.objectId || '—'
+}
+
+/** 触发者：优先记下的人名，没有就用触发方式（定时 / 手动 / 云端调度） */
+function auditTrigger(item) {
+  return item?.operatorName || item?.triggeredBy || '—'
+}
+
+function auditPageJump(delta) {
+  return setAuditPage(auditPage.value + delta)
+}
+
+/** 筛选控件统一走这里：文本按键（250ms 防抖在 store 里），下拉与时间立即请求 */
+function onAuditFilter(key, value) {
+  return setAuditFilter(auditMode.value, key, value)
 }
 
 /**
@@ -666,7 +732,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="!['groups', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search">
+        <div v-if="!['groups', 'audit', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -756,20 +822,229 @@ function partialNote(row) {
         </template>
       </template>
       <template v-else-if="state.adminTab === 'audit'">
-        <div class="audit-filters">
-          <input v-model="state.adminAuditFilters.actor" aria-label="操作者" placeholder="操作者" @change="refreshAudit" />
-          <input v-model="state.adminAuditFilters.action" aria-label="动作" placeholder="动作类型" @change="refreshAudit" />
-          <input v-model="state.adminAuditFilters.from" aria-label="开始时间" type="datetime-local" @change="refreshAudit" />
-          <input v-model="state.adminAuditFilters.to" aria-label="结束时间" type="datetime-local" @change="refreshAudit" />
+        <!--
+          两种台账而不是一张更宽的表：管理操作问的是"谁在什么时候改了什么"，
+          任务运行问的是"那一次定时/云端运行为什么失败"。筛选维度几乎不重叠
+          （一个按对象与操作类型，一个按任务与运行状态），硬合成一张表的话
+          两边的筛选项会互相变成噪声。
+        -->
+        <div class="ranges audit-modes" role="tablist" aria-label="审计台账类型">
+          <button
+            v-for="mode in AUDIT_MODES"
+            :key="mode.key"
+            type="button"
+            role="tab"
+            :class="{ on: auditMode === mode.key }"
+            :aria-selected="auditMode === mode.key"
+            @click="setAuditMode(mode.key)"
+          >{{ mode.label }}</button>
         </div>
-        <p v-if="state.adminAuditLoading" role="status">加载中…</p>
-        <table v-else-if="state.adminAuditEvents.length" class="users">
-          <thead><tr><th>时间</th><th>操作者</th><th>动作说明</th><th>目标</th><th>结果</th><th>IP 地址</th></tr></thead>
-          <tbody><tr v-for="event in state.adminAuditEvents" :key="event.id">
-            <td>{{ formatDateTime(event.createdAt) }}</td><td>{{ event.actor || '—' }}</td><td :title="event.action">{{ auditActionLabel(event.action) }}</td><td>{{ event.target || '—' }}</td><td>{{ event.result }}</td><td>{{ event.ipAddress || '—' }}</td>
-          </tr></tbody>
-        </table>
-        <p v-else class="note">暂无审计事件</p>
+
+        <p
+          v-if="auditNote"
+          :role="auditNoteWarn ? 'alert' : 'status'"
+          class="note"
+          :class="{ warn: auditNoteWarn }"
+        >{{ auditNote }}</p>
+        <p v-if="state.adminAuditDetailError" role="alert" class="note warn">{{ state.adminAuditDetailError }}</p>
+
+        <!-- ── 管理操作 ── -->
+        <template v-if="auditMode === 'operations'">
+          <form class="audit-filters" role="search" aria-label="管理操作筛选" @submit.prevent="submitAuditFilters('operations')">
+            <input
+              :value="auditFilters.operator"
+              type="search" aria-label="操作者" placeholder="操作者账号 / 姓名"
+              @input="onAuditFilter('operator', $event.target.value)"
+            />
+            <select :value="auditFilters.objectType" aria-label="对象类型" @change="onAuditFilter('objectType', $event.target.value)">
+              <option value="">全部对象类型</option>
+              <option v-for="(label, value) in AUDIT_OBJECT_TYPES" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <input
+              :value="auditFilters.object"
+              type="search" aria-label="对象" placeholder="对象 id 或名称"
+              @input="onAuditFilter('object', $event.target.value)"
+            />
+            <select :value="auditFilters.action" aria-label="操作类型" @change="onAuditFilter('action', $event.target.value)">
+              <option value="">全部操作类型</option>
+              <option v-for="(label, value) in AUDIT_OPERATION_ACTIONS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.startTime" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('startTime', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.endTime" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('endTime', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('operations')">重置</button>
+          </form>
+        </template>
+
+        <!-- ── 任务运行 ── -->
+        <template v-else>
+          <form class="audit-filters" role="search" aria-label="任务运行筛选" @submit.prevent="submitAuditFilters('taskRuns')">
+            <input
+              :value="auditFilters.taskId"
+              type="search" aria-label="任务 ID" placeholder="任务 ID"
+              @input="onAuditFilter('taskId', $event.target.value)"
+            />
+            <select :value="auditFilters.taskType" aria-label="任务类型" @change="onAuditFilter('taskType', $event.target.value)">
+              <option value="">全部任务类型</option>
+              <option v-for="(label, value) in AUDIT_TASK_TYPES" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <select :value="auditFilters.status" aria-label="运行状态" @change="onAuditFilter('status', $event.target.value)">
+              <option value="">全部状态</option>
+              <option v-for="(label, value) in AUDIT_RUN_STATUS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <input
+              :value="auditFilters.operator"
+              type="search" aria-label="操作者" placeholder="操作者账号 / 姓名"
+              @input="onAuditFilter('operator', $event.target.value)"
+            />
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.startTime" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('startTime', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.endTime" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('endTime', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('taskRuns')">重置</button>
+          </form>
+        </template>
+
+        <p v-if="auditLoading && !auditItems.length" role="status" class="note"><span class="spinner" />加载中…</p>
+        <!--
+          失败时**不画"没有符合条件的记录"**：列表可能只是被清空过一次，
+          画出来就等于告诉管理员"这段时间真的什么都没发生"，而那是另一件事。
+          分页同理 —— 0 条的时候「第 1/1 页 · 共 0 条」看起来像一份取到的空结果。
+        -->
+        <template v-else-if="auditItems.length">
+          <!--
+            两套表共用一个 `<table>` 的样式，列按模式分开写：列头就是这一页要回答的问题，
+            共用一套的话「对象」那一列在任务运行里没有对应的东西。
+          -->
+          <table v-if="auditMode === 'operations'" class="users audit-table">
+            <thead><tr><th>时间</th><th>操作者</th><th>对象</th><th>操作类型</th><th>结果</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
+                  <td>{{ item.operatorName || item.operatorId || '—' }}</td>
+                  <td>
+                    <span class="name">{{ auditObjectName(item) }}</span>
+                    <span v-if="item.objectType" class="tag">{{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</span>
+                  </td>
+                  <td :title="item.action">{{ auditLabel(AUDIT_OPERATION_ACTIONS, item.action) }}</td>
+                  <td>{{ item.result || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('operations', item.id)"
+                      :aria-controls="`audit-detail-operations-${item.id}`"
+                      @click="openAuditDetail('operations', item.id)"
+                    >{{ auditIsOpen('operations', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('operations', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-operations-${item.id}`" colspan="6">
+                    <div class="audit-detail">
+                      <dl>
+                        <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                        <div><dt>操作者</dt><dd>{{ item.operatorName || '—' }}<span v-if="item.operatorId" class="muted">（{{ item.operatorId }}）</span></dd></div>
+                        <div><dt>对象</dt><dd>{{ auditObjectName(item) }} · {{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</dd></div>
+                        <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
+                      </dl>
+                      <p v-if="state.adminAuditDetailLoading" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <table v-else-if="auditDetail[item.id]" class="users audit-diff">
+                        <thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
+                        <tbody>
+                          <tr v-for="row in auditDiff(auditDetail[item.id])" :key="row.field" :class="{ changed: row.before !== row.after }">
+                            <td class="mono">{{ row.field }}</td>
+                            <td class="mono">{{ auditValue(row.before) }}</td>
+                            <td class="mono">{{ auditValue(row.after) }}</td>
+                          </tr>
+                          <tr v-if="!auditDiff(auditDetail[item.id]).length">
+                            <td colspan="3" class="muted">这次操作没有可对照的字段值</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <p v-else class="note muted">详情尚未取到{{ state.adminAuditDetailError ? '，可再点一次「详情」重试' : '' }}。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+
+          <table v-else class="users audit-table">
+            <thead><tr><th>开始时间</th><th>任务</th><th>状态</th><th>触发者</th><th>耗时</th><th>失败原因</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.startedAt) || '—' }}</td>
+                  <td>
+                    <span class="name">{{ item.taskName || item.taskId || '—' }}</span>
+                    <span class="tag">{{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</span>
+                  </td>
+                  <td :class="{ warnnum: item.status === 'failed' }">{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</td>
+                  <td>{{ auditTrigger(item) }}</td>
+                  <td class="time">{{ formatAuditDuration(item.durationMs) }}</td>
+                  <td class="audit-reason" :title="item.reason || ''">{{ item.reason || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('taskRuns', item.id)"
+                      :aria-controls="`audit-detail-taskRuns-${item.id}`"
+                      @click="openAuditDetail('taskRuns', item.id)"
+                    >{{ auditIsOpen('taskRuns', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('taskRuns', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-taskRuns-${item.id}`" colspan="7">
+                    <div class="audit-detail">
+                      <p v-if="state.adminAuditDetailLoading" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <template v-else-if="auditDetail[item.id]">
+                        <dl>
+                          <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                          <div><dt>任务 ID</dt><dd class="mono">{{ item.taskId || '—' }}</dd></div>
+                          <div><dt>运行 ID</dt><dd class="mono">{{ auditDetail[item.id].runId || item.runId || '—' }}</dd></div>
+                          <div><dt>任务名称</dt><dd>{{ item.taskName || '—' }} · {{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</dd></div>
+                          <div><dt>状态</dt><dd>{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</dd></div>
+                          <div><dt>触发者</dt><dd>{{ auditTrigger(item) }}</dd></div>
+                          <div><dt>错误码</dt><dd class="mono">{{ auditDetail[item.id].errorCode || '—' }}</dd></div>
+                          <div><dt>Trace ID</dt><dd class="mono">{{ auditDetail[item.id].traceId || '—' }}</dd></div>
+                          <div><dt>开始</dt><dd>{{ formatDateTime(item.startedAt) || '—' }}</dd></div>
+                          <div><dt>结束</dt><dd>{{ formatDateTime(item.finishedAt) || '—' }}</dd></div>
+                          <div><dt>耗时</dt><dd>{{ formatAuditDuration(item.durationMs) }}</dd></div>
+                        </dl>
+                        <p class="audit-reason-full">{{ auditDetail[item.id].reason || item.reason || '无失败原因记录' }}</p>
+                      </template>
+                      <p v-else class="note muted">详情尚未取到{{ state.adminAuditDetailError ? '，可再点一次「详情」重试' : '' }}。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </template>
+        <p v-else-if="!auditLoading && !auditNoteWarn" class="empty">没有符合条件的记录。</p>
+
+        <!--
+          页码而不是游标：这两个接口是页码分页，所以「共 N 条」和「第 x/y 页」都是
+          服务端给的数，不是数当前这一页。加载中禁用翻页 —— 连点两下会跳过一页。
+
+          一次都没取到过（`auditLoaded` 为假）时不画它：那时候的 0 与 1/1 是状态初值，
+          不是服务端说的话。
+        -->
+        <div v-if="state.adminAuditLoaded[auditMode]" class="audit-pager">
+          <button type="button" class="ghost-btn" :disabled="auditLoading || auditPage <= 1" @click="auditPageJump(-1)">上一页</button>
+          <span class="muted">第 {{ auditPage }} / {{ auditPages }} 页 · 共 {{ auditTotal }} 条</span>
+          <button type="button" class="ghost-btn" :disabled="auditLoading || auditPage >= auditPages" @click="auditPageJump(1)">下一页</button>
+        </div>
       </template>
       <template v-else-if="state.adminTab === 'settings'">
         <div v-if="state.adminSettingsLoading" role="status">加载中…</div>
@@ -2251,6 +2526,147 @@ function partialNote(row) {
 }
 .empty.small {
   padding: 16px 0;
+  font-size: 12.5px;
+}
+
+/* ══════════ 审计台账 ══════════ */
+
+/* 子页签与用量页的时间窗同一个形状：也是"这一组里选一个" */
+.audit-modes {
+  align-self: flex-start;
+}
+
+/*
+  筛选条是一行能换行的表单，不是一排固定列：两个 datetime-local 天生就宽，
+  固定列在窄屏上会把它们挤成只看得见日期看不见时间。
+*/
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.audit-filters input,
+.audit-filters select {
+  height: 30px;
+  min-width: 150px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+.audit-filters input:focus,
+.audit-filters select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--brand-accent) 50%, var(--border));
+}
+.audit-filters .primary-btn,
+.audit-filters .ghost-btn {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+/* 「开始 / 结束」两字要留在控件上方：datetime-local 的占位是浏览器语言，不可靠 */
+.audit-time {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.audit-time input {
+  min-width: 190px;
+}
+
+/* 对象列里名字和类型标签并排，与账号表里"用户名 + 徽标"一致 */
+.audit-table .name {
+  display: inline;
+  margin-right: 6px;
+}
+
+/* 失败原因在列表里只占一行：全文在 title 和详情里 —— 一列被撑到十行的表格没法横向比较 */
+.audit-reason {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 展开的那一行不画上下边框：它属于上面那一行，中间断一道线看起来像另一条记录 */
+.audit-detail-row td {
+  padding: 0 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.audit-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 28%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--brand-accent) 4%, var(--background));
+}
+.audit-detail dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 6px 16px;
+  margin: 0;
+}
+.audit-detail dl > div {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.audit-detail dt {
+  flex: 0 0 76px;
+  color: var(--muted-foreground);
+}
+.audit-detail dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-detail .note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+/* 前后值对照：变了的那一行加粗，没变的照常 —— 一次改三个字段时，先看见的是那三个 */
+.audit-diff td {
+  max-width: 360px;
+  overflow-wrap: anywhere;
+}
+.audit-diff tr.changed td {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.audit-reason-full {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warning) 6%, var(--background));
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 翻页：与 .load-more 同一类低调控件，但两头各一个按钮，中间那句数在正中 */
+.audit-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px 0 2px;
+  font-size: 12.5px;
+}
+.audit-pager .ghost-btn {
+  padding: 5px 12px;
   font-size: 12.5px;
 }
 

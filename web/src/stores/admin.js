@@ -16,6 +16,7 @@
  * 组件的 import，而那与本次拆分要解决的问题无关。
  */
 import { api } from '../lib/api.js'
+import { auditFilterParams } from '../lib/audit.js'
 import { state } from './state.js'
 import { refreshAdminMenu } from './menu.js'
 
@@ -379,24 +380,211 @@ export function setUserGroup(username, groupId) {
   )
 }
 
-/** 切页。每一页第一次进来才取数，来回切不重复请求 */
-export async function refreshAudit() {
-  state.adminAuditLoading = true
+/* ── 审计台账 ── */
+
+/**
+ * 两种模式的取数入口。**共用同一条路径**，只有模式不同：
+ * 筛选参数、页码、列表写入都必须落在自己那一个槽里，否则切一次页签就会
+ * 把另一种模式看到一半的东西冲掉（见 state.js 里 adminAudit* 那一段）。
+ */
+
+const auditSeq = { operations: 0, taskRuns: 0 }
+/** 文本筛选的防抖计时器，也是按模式分的：切页签不该取消另一种模式正在等的输入 */
+const auditTimers = { operations: 0, taskRuns: 0 }
+/** 只有这三个键是"一边打一边筛"的；下拉与时间一改就该立刻出结果 */
+const AUDIT_TEXT_KEYS = new Set(['operator', 'object', 'taskId'])
+
+function auditMode() {
+  return state.adminAuditMode === 'taskRuns' ? 'taskRuns' : 'operations'
+}
+
+function auditParams(mode) {
+  return auditFilterParams(mode, state.adminAuditFilters[mode], {
+    page: state.adminAuditPage[mode],
+    pageSize: state.adminAuditPageSize,
+  })
+}
+
+async function loadAudit(mode) {
+  const seq = ++auditSeq[mode]
+  state.adminAuditLoading[mode] = true
+  state.adminAuditNote[mode] = ''
+  state.adminAuditNoteWarn[mode] = false
   try {
-    const data = await api.adminListAudit(state.adminAuditFilters)
-    state.adminAuditEvents = data.events || []
+    const data = mode === 'taskRuns'
+      ? await api.adminListAuditTaskRuns(auditParams(mode))
+      : await api.adminListAuditOperations(auditParams(mode))
+    // 连点筛选时后发的请求可能先回来：序号对不上就把这一份丢掉，
+    // 否则界面会停在"上一次筛选"的结果上，而输入框里写的是新的条件
+    if (seq !== auditSeq[mode]) return
+    state.adminAuditItems[mode] = data?.items || []
+    state.adminAuditTotal[mode] = Number(data?.total) || 0
+    // 服务端会把自己的页码回来（第一页与越界夹取）：以它为准，界面上的"第 x/y 页"才和表一致
+    if (Number.isFinite(Number(data?.page)) && Number(data.page) > 0) state.adminAuditPage[mode] = Number(data.page)
+    state.adminAuditLoaded[mode] = true
   } catch (error) {
-    state.adminNote = `审计记录加载失败：${error.message}`
-    state.adminNoteWarn = true
+    if (seq !== auditSeq[mode]) return
+    /**
+     * 失败**不清列表**：把已经看到的几行抹掉，界面就变成"这段时间没有记录"，
+     * 而那和"查询失败了"是完全不同的两件事。
+     */
+    state.adminAuditNote[mode] = `审计记录加载失败：${error.message}`
+    state.adminAuditNoteWarn[mode] = true
   } finally {
-    state.adminAuditLoading = false
+    if (seq === auditSeq[mode]) state.adminAuditLoading[mode] = false
   }
+}
+
+export function refreshAuditOperations() {
+  return loadAudit('operations')
+}
+
+export function refreshAuditTaskRuns() {
+  return loadAudit('taskRuns')
+}
+
+/** 刷新当前模式。顶栏那个刷新按钮用它 —— 与"切页签"不同，它总是重新取一次 */
+export function refreshAudit() {
+  return loadAudit(auditMode())
+}
+
+/**
+ * 切子页签。**只在第一次进入时请求** —— 来回切不该重复打接口，
+ * 尤其是管理员正在两张表之间对照着看的时候。
+ */
+export async function setAuditMode(mode) {
+  const next = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  state.adminAuditMode = next
+  state.adminAuditOpen = ''
+  state.adminAuditDetailError = ''
+  if (!state.adminAuditLoaded[next]) await loadAudit(next)
+}
+
+/** 翻页。加载中不重复发，越界（<1）直接忽略 */
+export async function setAuditPage(page) {
+  const mode = auditMode()
+  if (state.adminAuditLoading[mode]) return
+  const next = Math.floor(Number(page) || 0)
+  if (next < 1 || next === state.adminAuditPage[mode]) return
+  state.adminAuditPage[mode] = next
+  await loadAudit(mode)
+}
+
+/**
+ * 改一个筛选条件。**页码一律回到 1** —— 停在第 3 页上换筛选条件，
+ * 换出来的结果常常不足 3 页，那时页面会显得像"没有记录"。
+ *
+ * 文本输入压 250ms（与 setUserSearch 同一个节奏），下拉与时间立即请求。
+ */
+export async function setAuditFilter(mode, key, value) {
+  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  state.adminAuditFilters[target][key] = value
+  state.adminAuditPage[target] = 1
+  clearTimeout(auditTimers[target])
+  if (AUDIT_TEXT_KEYS.has(key)) {
+    auditTimers[target] = setTimeout(() => { loadAudit(target) }, 250)
+    return
+  }
+  await loadAudit(target)
+}
+
+/** 查询/重置：不走防抖，把当前筛选立刻发出去（重置也用它，因为空筛选就是"全部"） */
+export function submitAuditFilters(mode) {
+  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  clearTimeout(auditTimers[target])
+  state.adminAuditPage[target] = 1
+  return loadAudit(target)
+}
+
+export function resetAuditFilters(mode) {
+  const target = mode === 'taskRuns' ? 'taskRuns' : 'operations'
+  const blank = target === 'taskRuns'
+    ? { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
+    : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+  for (const key of Object.keys(blank)) state.adminAuditFilters[target][key] = blank[key]
+  return submitAuditFilters(target)
+}
+
+/**
+ * 展开一条详情。`kind` 就是模式名（operations / taskRuns）。
+ *
+ * 点已展开的那一行 = 收起。命中缓存直接显示；没有才请求。
+ * 失败**不写缓存**，所以再点一次就是重试 —— 详情可能因为后端还没部署那条路由
+ * 而暂时取不到，那不是一条该被记住的"空详情"。
+ */
+export async function openAuditDetail(kind, id) {
+  const mode = kind === 'taskRuns' ? 'taskRuns' : 'operations'
+  const openKey = `${mode}:${id}`
+  if (state.adminAuditOpen === openKey) {
+    state.adminAuditOpen = ''
+    state.adminAuditDetailError = ''
+    return
+  }
+  state.adminAuditOpen = openKey
+  state.adminAuditDetailError = ''
+  if (state.adminAuditDetail[mode][id]) return
+  state.adminAuditDetailLoading = true
+  try {
+    const detail = mode === 'taskRuns'
+      ? await api.adminGetAuditTaskRun(id)
+      : await api.adminGetAuditOperation(id)
+    state.adminAuditDetail[mode][id] = detail || {}
+  } catch (error) {
+    state.adminAuditDetailError = `详情加载失败：${error.message}`
+  } finally {
+    state.adminAuditDetailLoading = false
+  }
+}
+
+/** 收起详情。清展开态与错误；**缓存留着**（再点开不用重取） */
+export function closeAuditDetail() {
+  state.adminAuditOpen = ''
+  state.adminAuditDetailError = ''
+}
+
+/**
+ * 登出时把审计台账整个归零。
+ *
+ * 与账号清单同一个理由：换一个账号登录进来，不该先看到上一个人筛出来的那一屏，
+ * 更不该看到详情缓存里带着的字段值。模式回到默认的「管理操作」。
+ */
+export function resetAuditState() {
+  clearTimeout(auditTimers.operations)
+  clearTimeout(auditTimers.taskRuns)
+  auditSeq.operations = 0
+  auditSeq.taskRuns = 0
+  state.adminAuditMode = 'operations'
+  state.adminAuditFilters.operations = { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+  state.adminAuditFilters.taskRuns = { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
+  state.adminAuditItems.operations = []
+  state.adminAuditItems.taskRuns = []
+  state.adminAuditTotal.operations = 0
+  state.adminAuditTotal.taskRuns = 0
+  state.adminAuditPage.operations = 1
+  state.adminAuditPage.taskRuns = 1
+  state.adminAuditLoaded.operations = false
+  state.adminAuditLoaded.taskRuns = false
+  state.adminAuditLoading.operations = false
+  state.adminAuditLoading.taskRuns = false
+  state.adminAuditNote.operations = ''
+  state.adminAuditNote.taskRuns = ''
+  state.adminAuditNoteWarn.operations = false
+  state.adminAuditNoteWarn.taskRuns = false
+  state.adminAuditOpen = ''
+  state.adminAuditDetail.operations = {}
+  state.adminAuditDetail.taskRuns = {}
+  state.adminAuditDetailLoading = false
+  state.adminAuditDetailError = ''
 }
 
 export async function setAdminTab(tab) {
   state.adminTab = tab
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
-  if (tab === 'audit') await refreshAudit()
+  /**
+   * 审计页：进来先看当前模式那一份。另一种模式等切过去时才取
+   * （见 setAuditMode），所以这里不能再把两种都打一遍。
+   */
+  if (tab === 'audit' && !state.adminAuditLoaded[auditMode()]) await refreshAudit()
   if (tab === 'settings') await refreshSettings()
   /**
    * 菜单页是单一份短清单（没有分页），一次取完就够了。

@@ -268,9 +268,40 @@ export const state = reactive({
    *   usage   token 用量
    */
   adminTab: 'users',
-  adminAuditEvents: [],
-  adminAuditLoading: false,
-  adminAuditFilters: { actor: '', action: '', from: '', to: '' },
+
+  /**
+   * 审计台账。**按模式分槽**：两种模式的筛选、页码、列表互不相干。
+   *
+   * 切到另一个页签时不能把这边冲掉 —— 管理员常在"这个人做了什么操作"和
+   * "那次定时任务为什么失败"之间来回看，而每切一次就丢一次筛选条件的话，
+   * 他会以为是自己记错了。
+   *
+   *   adminAuditMode          'operations' | 'taskRuns'
+   *   adminAuditFilters       { operations: {...}, taskRuns: {...} } 界面上的原值
+   *   adminAuditItems/total/page  服务端回的当前页
+   *   adminAuditLoaded        这一种模式是否已经取过数 —— 首次进入才请求
+   *   adminAuditDetail        id → 详情。**同一时刻只展开一行**，但缓存按条留着，
+   *                           收起再点开不再打一次接口
+   */
+  adminAuditMode: 'operations',
+  adminAuditFilters: {
+    operations: { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' },
+    taskRuns: { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' },
+  },
+  adminAuditItems: { operations: [], taskRuns: [] },
+  adminAuditTotal: { operations: 0, taskRuns: 0 },
+  adminAuditPage: { operations: 1, taskRuns: 1 },
+  /** 契约默认值，也是需求给定的一页条数。两种模式共用 */
+  adminAuditPageSize: 20,
+  adminAuditLoaded: { operations: false, taskRuns: false },
+  adminAuditLoading: { operations: false, taskRuns: false },
+  adminAuditNote: { operations: '', taskRuns: '' },
+  adminAuditNoteWarn: { operations: false, taskRuns: false },
+  /** 当前展开的那一条，`${mode}:${id}`。空串 = 都收着 */
+  adminAuditOpen: '',
+  adminAuditDetail: { operations: {}, taskRuns: {} },
+  adminAuditDetailLoading: false,
+  adminAuditDetailError: '',
 
   adminSettings: [],
   adminSettingsLoading: false,
