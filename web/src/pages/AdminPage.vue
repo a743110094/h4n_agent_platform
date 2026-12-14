@@ -10,7 +10,7 @@ import {
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
   refreshAdminMenu, refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings,
-  resetUserPassword, saveSetting, resetSetting, setAdminTab,
+  resetUserPassword, saveSetting, clearSetting, resetSetting, testSettingsEmail, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
   moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
@@ -47,6 +47,7 @@ import {
 
 const { market, refresh: refreshMarket } = useAdminAgentMarket()
 const settingDrafts = ref({})
+const settingTestEmail = ref('')
 watch(() => state.adminTab, () => { settingDrafts.value = {} })
 const settingGroups = computed(() => {
   const groups = new Map()
@@ -62,10 +63,25 @@ function canSave(item) {
   const draft = settingDrafts.value[item.code]
   return draft !== undefined && draft !== String(item.value) && (!item.secret || Boolean(draft.trim()))
 }
+function settingInputProps(item) {
+  return {
+    min: item.min ?? undefined,
+    max: item.max ?? undefined,
+    maxlength: item.maxLength ?? undefined,
+    placeholder: item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : undefined,
+  }
+}
+async function submitClear(item) {
+  const ok = await askConfirm({ title: `清除 ${item.code}`, message: '将清除已保存的配置值。', confirmText: '清除', danger: true })
+  if (ok && await clearSetting(item.code)) delete settingDrafts.value[item.code]
+}
+async function submitTestEmail() {
+  if (await testSettingsEmail(settingTestEmail.value)) settingTestEmail.value = ''
+}
 async function submitSetting(item) {
   if (!canSave(item) || settingsLocked.value) return
   const draft = settingDrafts.value[item.code]
-  if (await saveSetting(item.code, item.type === 'bool' ? draft === 'true' : draft)) delete settingDrafts.value[item.code]
+  if (await saveSetting(item.code, draft)) delete settingDrafts.value[item.code]
 }
 async function confirmResetSetting(item) {
   const ok = await askConfirm({ title: `恢复 ${item.code}`, message: '当前配置将替换为默认值。', confirmText: '恢复默认', danger: true })
@@ -80,6 +96,11 @@ const AUDIT_ACTION_LABELS = {
   'auth.login': '登录',
   'auth.password_change': '修改密码',
   'admin.user.create': '创建用户',
+  'admin.settings.write': '修改系统配置',
+  'admin.settings.reset': '恢复系统配置默认值',
+  'admin.settings.clear': '清除敏感配置',
+  'admin.settings.refresh': '刷新配置缓存',
+  'admin.settings.test_email': '发送测试邮件',
   'admin.model.create': '创建模型',
   'admin.model.update': '修改模型',
   'admin.model.delete': '删除模型',
@@ -707,7 +728,7 @@ function partialNote(row) {
           @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit()
-                : state.adminTab === 'settings' ? refreshSettings()
+                : state.adminTab === 'settings' ? refreshSettings({ reloadCache: true })
                   : state.adminTab === 'menu' ? refreshAdminMenu() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
@@ -774,6 +795,13 @@ function partialNote(row) {
       <template v-else-if="state.adminTab === 'settings'">
         <div v-if="state.adminSettingsLoading" role="status">加载中…</div>
         <p v-if="state.adminSettingsNote" :role="state.adminSettingsNoteWarn ? 'alert' : 'status'" class="note" :class="{ warn: state.adminSettingsNoteWarn }">{{ state.adminSettingsNote }}</p>
+        <section v-if="state.adminSettingsMeta" class="settings-meta" aria-label="配置状态">
+          <span>修订 {{ state.adminSettingsMeta.revision || '—' }}</span>
+          <span>加载时间 {{ state.adminSettingsMeta.loadedAt ? formatDateTime(state.adminSettingsMeta.loadedAt) : '—' }}</span>
+          <span>刷新间隔 {{ state.adminSettingsMeta.refreshIntervalMs ?? '—' }} ms</span>
+          <span :class="{ warn: state.adminSettingsMeta.stale }">{{ state.adminSettingsMeta.stale ? '配置已过期' : '配置正常' }}</span>
+          <span v-if="state.adminSettingsMeta.lastError" class="warn">{{ state.adminSettingsMeta.lastError }}</span>
+        </section>
         <div v-if="!settingsLocked && !state.adminSettingsNoteWarn && !state.adminSettings.length" class="note">暂无系统配置</div>
         <fieldset v-for="[moduleName, items] in settingGroups" :key="moduleName" :disabled="settingsLocked" class="settings-grid">
           <legend>{{ moduleName }}</legend>
@@ -781,17 +809,24 @@ function partialNote(row) {
             <label class="settings-label" :for="`setting-${item.code}`">
               <strong>{{ item.code }}</strong>
               <span class="muted">{{ item.description || '' }}</span>
+              <span class="muted">来源：{{ item.source === 'db' ? '数据库' : item.source === 'env' ? '环境变量' : '默认值' }}</span>
             </label>
             <div class="settings-value">
               <select v-if="item.type === 'bool' || item.type === 'enum'" :id="`setting-${item.code}`" :value="draftValue(item)" @change="settingDrafts[item.code] = $event.target.value">
-                <option v-for="v in item.type === 'bool' ? ['true', 'false'] : item.values" :key="v" :value="v">{{ item.type === 'bool' ? (v === 'true' ? '开' : '关') : v }}</option>
+                <option v-for="v in item.type === 'bool' ? ['true', 'false'] : item.values" :key="v" :value="v">{{ item.type === 'bool' ? (v === 'true' ? '开' : '关') : v || '自动' }}</option>
               </select>
-              <input v-else :id="`setting-${item.code}`" :value="draftValue(item)" :type="item.secret ? 'password' : 'text'" :autocomplete="item.secret ? 'new-password' : 'off'" :placeholder="item.secret && item.value ? '已配置，输入新值以替换' : ''" @input="settingDrafts[item.code] = $event.target.value" />
+              <input v-else :id="`setting-${item.code}`" v-bind="settingInputProps(item)" :value="draftValue(item)" :type="item.secret ? 'password' : item.type === 'int' ? 'number' : 'text'" :autocomplete="item.secret ? 'new-password' : 'off'" :placeholder="item.secret && item.value ? '已配置，输入新值以替换' : item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : ''" @input="settingDrafts[item.code] = $event.target.value" />
               <button type="submit" class="ghost-btn" :aria-label="`保存 ${item.code}`" :disabled="!canSave(item)">保存</button>
+              <button v-if="item.secret" type="button" class="ghost-btn" :aria-label="`清除 ${item.code}`" @click="submitClear(item)">清除</button>
               <button type="button" class="ghost-btn" :aria-label="`恢复 ${item.code} 默认值`" @click="confirmResetSetting(item)">恢复默认</button>
             </div>
           </form>
         </fieldset>
+        <form class="settings-email" @submit.prevent="submitTestEmail">
+          <label for="settings-test-email">测试邮件收件地址</label>
+          <input id="settings-test-email" v-model="settingTestEmail" type="email" autocomplete="email" required placeholder="name@example.com" />
+          <button type="submit" class="primary-btn" :disabled="settingsLocked || !settingTestEmail.trim()">发送测试邮件</button>
+        </form>
       </template>
       <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
@@ -2587,6 +2622,20 @@ function partialNote(row) {
 }
 
 @media (max-width: 860px) {
+  .settings-row {
+    flex-direction: column;
+  }
+  .settings-label {
+    flex-basis: auto;
+  }
+  .settings-value {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .settings-email {
+    align-items: stretch;
+    flex-direction: column;
+  }
   .acts {
     flex-wrap: wrap;
   }
@@ -2628,6 +2677,34 @@ function partialNote(row) {
 }
 
 /* ── 系统设置 ── */
+.settings-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.settings-meta .warn,
+.settings-label .warn {
+  color: var(--danger, #b91c1c);
+}
+.settings-email {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-email label {
+  font-size: 13px;
+}
+.settings-email input {
+  flex: 1;
+  min-width: 0;
+}
 .settings-grid {
   display: flex;
   flex-direction: column;

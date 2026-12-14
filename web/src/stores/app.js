@@ -417,7 +417,7 @@ export {
   refreshModels, loadMoreModels, createModel, updateModel, setModelEnabled, deleteModel,
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
   setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
-  refreshSettings, saveSetting, resetSetting,
+  refreshSettings, saveSetting, clearSetting, resetSetting, testSettingsEmail,
 } from './admin.js'
 import { openAdmin, setAdminTab } from './admin.js'
 

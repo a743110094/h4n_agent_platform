@@ -273,6 +273,7 @@ export const state = reactive({
   adminAuditFilters: { actor: '', action: '', from: '', to: '' },
 
   adminSettings: [],
+  adminSettingsMeta: null,
   adminSettingsLoading: false,
   adminSettingsBusy: false,
   adminSettingsNote: '',

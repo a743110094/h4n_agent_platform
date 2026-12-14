@@ -84,11 +84,10 @@ function clip(text, max) {
  * @param {object} params.config  需要 config.memory
  */
 export function createMemoryCapture({ memory, config, logger = console }) {
-  const settings = config.memory || {}
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const settings = () => currentConfig().memory || {}
   // 默认**关**：写记忆走 memory 工具，由模型自己决定。见 config.js 那段说明。
-  const enabled = memory.enabled && settings.capture === true
-  const quietMs = Number.isFinite(settings.captureQuietMs) ? settings.captureQuietMs : 180_000
-  const maxTurns = Number.isFinite(settings.captureMaxTurns) ? settings.captureMaxTurns : 10
+  const isEnabled = () => memory.enabled && settings().capture === true
 
   /**
    * 攒批缓冲：`username + projectId` → 这段时间里累积的几轮对话。
@@ -121,7 +120,6 @@ export function createMemoryCapture({ memory, config, logger = console }) {
       // 每轮都换成最新的凭据：攒批期间用户可能刚续过票
       pending.model = ctx.model
       pending.apiKey = ctx.apiKey
-      clearTimeout(pending.timer)
       return pending
     }
     const burst = {
@@ -136,6 +134,43 @@ export function createMemoryCapture({ memory, config, logger = console }) {
     return burst
   }
 
+  function schedule(key, burst, quietMs) {
+    clearTimeout(burst.timer)
+    burst.timer = setTimeout(() => {
+      if (bursts.get(key) !== burst) return
+      bursts.delete(key)
+      if (isEnabled()) flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username: burst.username, err: error?.message }))
+    }, quietMs)
+    burst.timer.unref?.()
+  }
+
+  function flushPending(key, burst) {
+    if (bursts.get(key) !== burst) return
+    bursts.delete(key)
+    clearTimeout(burst.timer)
+    if (isEnabled()) flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username: burst.username, err: error?.message }))
+  }
+
+  const unsubscribe = config.runtime?.subscribe?.(({ previous, current }) => {
+    const before = previous?.values || {}
+    const after = current?.values || {}
+    const changed = ['memory.enabled', 'memory.capture', 'memory.capture_quiet_ms', 'memory.capture_max_turns']
+      .some((code) => before[code] !== after[code])
+    if (!changed) return
+    if (!isEnabled()) {
+      for (const burst of bursts.values()) clearTimeout(burst.timer)
+      bursts.clear()
+      return
+    }
+    const { captureQuietMs, captureMaxTurns } = settings()
+    const quietMs = Number.isFinite(captureQuietMs) ? captureQuietMs : 180_000
+    const maxTurns = Number.isFinite(captureMaxTurns) ? captureMaxTurns : 10
+    for (const [key, burst] of bursts) {
+      if (quietMs <= 0 || burst.turns.length >= maxTurns) flushPending(key, burst)
+      else schedule(key, burst, quietMs)
+    }
+  })
+
   /** 真正去抓。**不抛异常** —— 它跑在请求之外，没人接得住 */
   async function flush(burst) {
     const { username, projectId, model, apiKey, turns } = burst
@@ -148,7 +183,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
   }
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     /**
      * 一轮结束后调用。
@@ -167,7 +202,10 @@ export function createMemoryCapture({ memory, config, logger = console }) {
      * @param {string} ctx.apiKey
      */
     onTurnEnd({ username, projectId = '', input, reply, model, apiKey }) {
-      if (!enabled || !username || !model) return { queued: false, skipped: 'disabled' }
+      if (!isEnabled() || !username || !model) return { queued: false, skipped: 'disabled' }
+      const { captureQuietMs, captureMaxTurns } = settings()
+      const quietMs = Number.isFinite(captureQuietMs) ? captureQuietMs : 180_000
+      const maxTurns = Number.isFinite(captureMaxTurns) ? captureMaxTurns : 10
       if (String(input || '').trim().length < MIN_INPUT_CHARS) return { queued: false, skipped: 'too-short' }
 
       const key = `${username}\u0000${projectId}`
@@ -175,9 +213,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
 
       // 不攒批（quietMs<=0）或者已经攒够了 —— 立刻抓，但仍然不等它
       if (quietMs <= 0 || burst.turns.length >= maxTurns) {
-        clearTimeout(burst.timer)
-        bursts.delete(key)
-        flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username, err: error?.message }))
+        flushPending(key, burst)
         return { queued: true, flushed: true, turns: burst.turns.length }
       }
 
@@ -186,11 +222,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
        * 优雅停机要多等最多 3 分钟。代价是停机时那一批就丢了 —— 抓记忆是尽力而为，
        * 拿它去换"停不下来的服务"不值得。
        */
-      burst.timer = setTimeout(() => {
-        bursts.delete(key)
-        flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username, err: error?.message }))
-      }, quietMs)
-      burst.timer.unref?.()
+      schedule(key, burst, quietMs)
       return { queued: true, flushed: false, turns: burst.turns.length }
     },
 
@@ -199,8 +231,14 @@ export function createMemoryCapture({ memory, config, logger = console }) {
       const pending = [...bursts.values()]
       bursts.clear()
       for (const burst of pending) clearTimeout(burst.timer)
+      if (!isEnabled()) return pending.length
       await Promise.all(pending.map((burst) => flush(burst).catch(() => {})))
       return pending.length
+    },
+    stop() {
+      unsubscribe?.()
+      for (const burst of bursts.values()) clearTimeout(burst.timer)
+      bursts.clear()
     },
   }
 

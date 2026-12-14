@@ -87,7 +87,7 @@ function localTime(date, timezone) {
  * @param {object} params.users    查这个人在哪个分组。dev 鉴权模式下是 null → 整块关掉
  * @param {object} params.groups   查那个分组配了多少额度
  */
-export function createQuotaGuard({ storage = null, users = null, groups = null, timezone = DEFAULT_TIMEZONE, logger = console } = {}) {
+export function createQuotaGuard({ storage = null, users = null, groups = null, timezone = DEFAULT_TIMEZONE, runtime = null, logger = console } = {}) {
   /**
    * 三个依赖缺一不可，缺了就是"这个部署不做额度"：
    * 没台账 = 不知道用了多少，没账号库 = 不知道谁属于哪个组，没分组 = 没地方配。
@@ -112,7 +112,8 @@ export function createQuotaGuard({ storage = null, users = null, groups = null, 
    * 一条"本月已用 82%"的进度条，用的就是这里回的 used/limit，
    * 不必再写一份口径可能对不上的计算。
    */
-  async function check(username, { now = Date.now() } = {}) {
+  const currentZone = () => runtime?.string('limits.quota_timezone') ?? zone
+  async function check(username, { now = Date.now(), timezone: zone = currentZone() } = {}) {
     const idle = { ok: true, limited: false }
     if (!enabled || !username) return idle
 
@@ -177,13 +178,14 @@ export function createQuotaGuard({ storage = null, users = null, groups = null, 
 
   return {
     enabled,
-    timezone: zone,
+    get timezone() { return currentZone() },
     check,
 
     /** 超了就抛。run 开始前调它（见 agent/run-service.js） */
     async assert(username, options = {}) {
       const now = options.now ?? Date.now()
-      const verdict = await check(username, { ...options, now })
+      const zone = options.timezone ?? currentZone()
+      const verdict = await check(username, { now, timezone: zone })
       if (verdict.ok) return verdict
 
       const scale = `${fmt(verdict.used)} / ${fmt(verdict.limit)} tokens`

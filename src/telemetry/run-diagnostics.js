@@ -88,7 +88,7 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
         client.cloudSessionEntry.findMany({ where: { username, sessionKey }, orderBy: { seq: 'asc' }, select: { payload: true } }),
       ], { isolationLevel: 'RepeatableRead' })
       const runs = rows.slice(0, limit), last = runs.at(-1)
-      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), currency), runs, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
+      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), typeof currency === 'function' ? currency() : currency), runs, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
     },
     async page(runId, username, params) {
       const cursor = params.get('afterSeq') ?? params.get('cursor'), limit = Number(params.get('limit') ?? 50)

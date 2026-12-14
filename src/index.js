@@ -29,7 +29,8 @@ import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
-import { createSettingsStore, applyAuthSettings } from './settings/store.js'
+import { createRuntimeConfig } from './settings/runtime-config.js'
+import { clearDiscoveryCache } from './identity/oidc.js'
 import { createAuditStore } from './audit/store.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
@@ -39,10 +40,8 @@ import { createScheduler } from './cron/scheduler.js'
 
 
 async function main() {
-  const config = loadConfig({ deferAuthSettings: true })
-  const logger = createLogger({ level: config.logLevel })
-
-  const platform = createPlatformClient({ config, logger })
+  const defaults = loadConfig({ deferAuthSettings: true })
+  const logger = createLogger({ level: defaults.logLevel })
 
   /**
    * 结构化存储的后端。**先于所有 store 建起来**，因为它们全都从它拿能力。
@@ -51,18 +50,18 @@ async function main() {
    * 那是有意的：起来了但第一次写数据才报错，用户看到的是一条业务失败，
    * 而运维在部署日志里什么都看不到。
    */
-  const storage = await createStorage({ config, logger })
+  const storage = await createStorage({ config: defaults, logger })
   const audit = createAuditStore({ client: storage.client })
 
-  /**
-   * 系统配置：登录方式开关与 OIDC 参数存在这里（不是环境变量）。
-   * 启动时读进内存，然后把值**覆盖**到 config 上 —— 之后所有代码读的都是
-   * config.auth.*，与从前一致，不必到处改成读 settings。
-   */
-  const settings = createSettingsStore({ client: storage.client, configSecret: config.llm.configSecret, logger })
-  await settings.load()
-  applyAuthSettings(config, settings)
+  /** 加载完整运行期配置快照；失败时不启动 HTTP。 */
+  const settings = createRuntimeConfig({ client: storage.client, defaults, logger })
+  await settings.loadInitial()
+  const config = settings.bind()
   validate(config)
+  settings.subscribe(({ previous, current }) => {
+    if (['issuer', 'client_id', 'client_secret'].some(key => previous.values[`auth.oidc.${key}`] !== current.values[`auth.oidc.${key}`])) clearDiscoveryCache()
+  })
+  const platform = createPlatformClient({ config, logger })
 
   // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
   const store = await createSessionStore({ config, logger, client: storage.client || null })
@@ -98,9 +97,6 @@ async function main() {
    * HTTP 层据此决定注册要不要走验证码那一步（见 server.js 的 registerVerifyEmail）。
    */
   const mailer = createMailer({ config, logger })
-  if (config.auth.password.register.verifyEmail && !mailer.enabled) {
-    logger.warn('REGISTER_VERIFY_EMAIL=1 但没有可用的发信账号，注册将退回"不验证邮箱"')
-  }
   const workspace = createWorkspaceStore({ config, logger })
   // 技能管理面（改/删/停用）。没有用户工作空间时它整体是关的 —— 与 canCreate 同一个前提
   const skillManager = workspace.enabled
@@ -112,7 +108,7 @@ async function main() {
    * Token 用量台账。与 metrics 并存不是重复：metrics 是进程内的、看这一刻的健康度，
    * 这张台账落库、跨重启跨副本，回答的是"这个月谁烧了多少"（见文件头）。
    */
-  const diagnostics = createRunDiagnostics(storage.client, logger, modelStore, config.limits.usageCurrency)
+  const diagnostics = createRunDiagnostics(storage.client, logger, modelStore, () => config.limits.usageCurrency)
   const pruneDiagnostics = () => diagnostics.cleanup().catch(() => logger.warn('Run diagnostics cleanup failed'))
   pruneDiagnostics()
   const diagnosticsTimer = setInterval(pruneDiagnostics, 86400000).unref()
@@ -198,7 +194,7 @@ async function main() {
    * 哪个组"这回事，也就无从限起。
    */
   const quota = createQuotaGuard({
-    storage, users, groups, timezone: config.limits.quotaTimezone, logger,
+    storage, users, groups, timezone: config.limits.quotaTimezone, runtime: settings, logger,
   })
 
   const runService = createRunService({
@@ -218,12 +214,14 @@ async function main() {
 
   await app.listen(config.port)
   scheduler.start()
+  settings.start()
 
   logger.info('云端 Agent 已启动', {
     port: config.port,
     nodeEnv: config.nodeEnv,
     // 只有路径和条数 —— 这个文件里有 SANDBOX_MANAGER_CODE / DATABASE_URL
     envFile: config.envFile.path ? `${config.envFile.path}（${config.envFile.keys} 项）` : '未使用（全靠环境变量）',
+    configuration: settings.status(),
     authMode: config.auth.mode,
     loginMethods: config.auth.mode === 'dev' ? 'dev' : {
       source: 'system_settings（未设置的项使用默认值）',
@@ -297,6 +295,8 @@ async function main() {
     logger.info('收到停机信号，开始优雅停机', { signal })
     // 先停调度：停机窗口里不该再点新任务，否则 app.close() 等的是自己刚放进去的活
     scheduler.stop()
+    memoryCapture.stop?.()
+    await settings.stop()
     await app.close()
     await store.close?.()
     // 连接池最后关：上面那些 close 还可能在写最后几笔
