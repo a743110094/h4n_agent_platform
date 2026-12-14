@@ -283,10 +283,14 @@ export function createUserStore({
       logger.warn?.('账号变更缺少操作者，审计记录未写', { objectType, objectId, action })
       return
     }
-    const operator = await map.get(actor.id).catch(() => null)
+    /**
+     * 显示名由调用方（路由）查好传进来，**不在这里再读一次账号**：
+     * 路由已经为这次请求读过一遍，这里再读一次等于每次变更多一次库往返，
+     * 而拿到的仍然是同一个昵称。
+     */
     await audit.record({
       operatorId: actor.id,
-      operatorName: operator?.nickname || actor.name || actor.id,
+      operatorName: actor.name || actor.id,
       objectType,
       objectId,
       objectName: objectName || objectId,

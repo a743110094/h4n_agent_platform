@@ -62,11 +62,18 @@ export function createAccountRoutes({
    * store 认不出人（它没有请求上下文），所以操作者由这一层传进去。
    *
    * `name` 是显示名快照：账号后来改了昵称或被删，审计记录仍应显示当时那个名字。
+   *
+   * 只查一次：一次 PATCH 可能同时改 role 与 groupId，两处都要操作者，
+   * 而这个人这一整条请求里不会变。`nickname` 为空时退回 username ——
+   * 界面那一栏空着与"数据缺失"长得一样。
    */
-  const operator = async () => ({
-    id: subject.username,
-    name: (await users.get(subject.username).catch(() => null))?.nickname || subject.username,
-  })
+  let operatorMemo = null
+  async function operator() {
+    if (operatorMemo) return operatorMemo
+    const me = await users.get(subject.username).catch(() => null)
+    operatorMemo = { id: subject.username, name: me?.nickname || subject.username }
+    return operatorMemo
+  }
   /* ─────────────── 账号（改密 / 管理）─────────────── */
 
   /**

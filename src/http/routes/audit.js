@@ -40,6 +40,12 @@ export function createAuditRoutes({ operations = null, taskRuns = null, users = 
      */
     if (!url.pathname.startsWith('/v1/admin/audit/')) return false
     if (req.method !== 'GET') throw Errors.notFound('没有这个接口')
+    /**
+     * dev 鉴权模式没有账号表 —— 那时没有"管理员"这回事，也就没有人能查审计。
+     * 不判的话，`users.get` 会在 null 上抛，表现成 500 而不是一句说得清的话。
+     * 与 accounts.js 里其余 `/v1/admin/*` 同一句提示。
+     */
+    if (!users) throw Errors.notFound('本部署未启用账号存储（AUTH_MODE 不是 password）')
 
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
