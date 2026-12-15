@@ -164,7 +164,7 @@ describe('run 事件缓冲', () => {
 function buildConfig() {
   return {
     auth: { mode: 'dev', password: {} },
-    llm: { mode: 'faux' },
+    llm: { mode: 'db' },
     sandbox: { mode: 'none' },
     limits: { bodyLimitBytes: 256 * 1024, chatBodyLimitBytes: 1024 * 1024, maxConcurrentRuns: 8, maxRunsPerUser: 2 },
     cron: { enabled: false, scheduler: false, credentialMode: 'none' },

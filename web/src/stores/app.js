@@ -22,7 +22,7 @@ import { ADMIN_TABS, parsePath, pathFor } from '../lib/route.js'
 // 留在这儿会让任何拆分都撞上循环 import（见那个文件的开头）
 export { state } from './state.js'
 import { state } from './state.js'
-import { AGENT_KEY, MODEL_KEY, PROJECT_KEY, THEME_KEY, newSessionKey } from './state.js'
+import { AGENT_KEY, PROJECT_KEY, THEME_KEY, newSessionKey } from './state.js'
 
 // Agent（带专长技能的角色）搬到了 ./agents.js，理由同项目与会话
 export {
@@ -265,28 +265,8 @@ export function openMenuItem(item) {
 
 /* ═══════════════ 模型 / 技能 / 身份 ═══════════════ */
 
-export async function loadModels() {
-  try {
-    const data = await api.models()
-    // 对外的模型字段是 `id`（见 toPublicModels）；llmToken 那些永不下发
-    state.models = data.models || []
-    const saved = localStorage.getItem(MODEL_KEY)
-    state.modelId = state.models.some((model) => model.id === saved) ? saved : state.models[0]?.id || ''
-    state.user = data.user || null
-    if (data.stale) showBanner('模型清单来自缓存（平台暂时取不到最新的），可继续使用')
-  } catch (error) {
-    reportLoadError(
-      '模型清单获取失败',
-      // requestId 拼进消息里：用户拿一条报错来问时，凭它就能在服务端日志里定位那次请求
-      { ...error, message: `${error.message}${error.requestId ? `（requestId ${error.requestId}）` : ''}` },
-    )
-  }
-}
-
-export function setModel(id) {
-  state.modelId = id
-  localStorage.setItem(MODEL_KEY, id)
-}
+export { loadModels, setModel, refreshModelAccess, resolveModelForAction, explicitModelId } from './models.js'
+import { loadModels, resetModelIdentity } from './models.js'
 
 export async function loadSkills() {
   try {
@@ -500,6 +480,7 @@ export async function resendActivationCode(username) {
 }
 
 export function logout() {
+  resetModelIdentity()
   setAuthToken('')
   state.needLogin = true
   state.user = null
@@ -541,7 +522,15 @@ export function logout() {
   state.activeKey = newSessionKey()
   state.pendingNew = true
   state.models = []
+  state.modelId = ''
+  state.modelMode = ''
+  state.modelNeedsReselect = false
   state.skills = []
+  state.draft = ''
+  state.attachments = []
+  state.composerContext = null
+  state.composerError = ''
+  state.compacting = false
 }
 
 export { getDevUsername, setDevUsername }

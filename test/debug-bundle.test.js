@@ -68,7 +68,7 @@ describe('自动挑疑点', () => {
 
   test('假模型要被点出来', () => {
     // 不点出来的话，会拿假模型的回复当真实模型行为去分析，方向从一开始就错
-    assert.match(suspicionsOf({ health: { ...HEALTH_OK, llmMode: 'faux' } }), /LLM_MODE=faux/)
+    assert.match(suspicionsOf({ health: { ...HEALTH_OK, llmMode: 'faux' } }), /假模型开关已开/)
   })
 
   test('dev 身份要被点出来', () => {

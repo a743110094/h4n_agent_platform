@@ -36,7 +36,7 @@ function buildConfig(dataDir, artifactOverrides = {}) {
   return {
     dataDir,
     auth: { mode: 'dev' },
-    llm: { mode: 'faux' },
+    llm: { mode: 'db' },
     sandbox: { mode: 'none' },
     bridge: { enabled: false, browserCookieDomains: [] },
     limits: { bodyLimitBytes: 256 * 1024, maxConcurrentRuns: 8, maxRunsPerUser: 2 },

@@ -342,7 +342,7 @@ const silentLogger = { info() {}, warn() {}, error() {}, debug() {}, child() { r
 function buildConfig(overrides = {}) {
   return {
     auth: { mode: 'dev' },
-    llm: { mode: 'faux' },
+    llm: { mode: 'db' },
     sandbox: { mode: 'manager' },
     bridge: { enabled: false },
     limits: { bodyLimitBytes: 65536 },

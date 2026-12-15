@@ -1,12 +1,12 @@
 /**
  * 组装与启动。所有依赖在这里注入，方便测试替换（测试直接调 createRunService 等，不起 HTTP）。
  */
-import { loadConfig, validate } from './config.js'
+import { loadConfig, validate, llmEffectiveMode } from './config.js'
 import { createLogger } from './logger.js'
 import { createPlatformClient } from './platform/http.js'
 import { createIdentityResolver } from './identity/index.js'
 import { createLlmInfoClient } from './models/llminfo-client.js'
-import { createPassthroughBroker, createFauxBroker, createDirectBroker, createDbBroker } from './credentials/broker.js'
+import { createPassthroughBroker, createLazyFauxBroker, createSwitchableBroker, createDirectBroker, createDbBroker } from './credentials/broker.js'
 import { createModelStore } from './models/model-store.js'
 import { createGroupStore } from './identity/group-store.js'
 import { createMenuStore } from './menu/store.js'
@@ -146,34 +146,10 @@ async function main() {
   const crons = createCronStore({ config, storage, logger })
   const cronVault = createCronCredentialVault({ config, storage, logger })
 
-  let broker
+  let realBroker
   let llmInfoClient = null
-  if (config.llm.mode === 'faux') {
-    const { registerFauxProvider } = await import('@earendil-works/pi-ai/compat')
-    const faux = registerFauxProvider({
-      api: 'openai-completions',
-      provider: 'ap-gateway',
-      models: [{ id: 'ap-dev', name: '本地开发假模型', contextWindow: 128000, maxTokens: 4096 }],
-      tokensPerSecond: 45,
-    })
-    const { fauxAssistantMessage } = await import('@earendil-works/pi-ai/compat')
-    const responder = (context) => {
-      faux.appendResponses([responder])
-      const texts = []
-      for (const message of context.messages || []) {
-        if (message.role !== 'user') continue
-        if (typeof message.content === 'string') texts.push(message.content)
-        else for (const part of message.content || []) if (part?.type === 'text') texts.push(part.text)
-      }
-      return fauxAssistantMessage(
-        `我是跑在服务端的 pi agent（LLM_MODE=faux，没有调用真实模型）。\n` +
-          `本次 run 我能看到的会话历史只有：${texts.join(' ｜ ') || '（空）'}`,
-      )
-    }
-    faux.setResponses([responder])
-    broker = createFauxBroker({ fauxModel: faux.getModel() })
-  } else if (config.llm.mode === 'db') {
-    broker = createDbBroker({ modelStore, users, logger })
+  if (config.llm.mode === 'db') {
+    realBroker = createDbBroker({ modelStore, users, logger })
     const count = await modelStore.count()
     if (!count) {
       logger.warn('LLM_MODE=db，但数据库里一个模型都没有：先在管理员控制台的「模型」页加一个，否则任何对话都会失败')
@@ -187,15 +163,21 @@ async function main() {
       logger.warn('模型 Key 以明文存在数据库里：设 LLM_CONFIG_SECRET 可加密入库（AES-256-GCM）', { models: count })
     }
   } else if (config.llm.mode === 'direct') {
-    broker = createDirectBroker({ config })
+    realBroker = createDirectBroker({ config })
     logger.warn('LLM_MODE=direct：正在直连外部模型端点，用的是一把共用的静态 key，仅限本地联调', {
       baseUrl: config.llm.direct.baseUrl,
       models: config.llm.direct.models,
     })
   } else {
     llmInfoClient = createLlmInfoClient({ config, platform, logger })
-    broker = createPassthroughBroker({ llmInfoClient, logger })
+    realBroker = createPassthroughBroker({ llmInfoClient, logger })
   }
+
+  /**
+   * 假模型是**运行期开关**（系统设置 llm.faux.enabled），不是启动时的一个模式，
+   * 所以 broker 永远是这一层壳：它每次取凭据现读 config.llm.faux。
+   */
+  const broker = createSwitchableBroker({ config, real: realBroker, faux: createLazyFauxBroker() })
 
   /**
    * run 事件缓冲：断线之后能接回还在跑的那一轮（见 src/agent/run-registry.js）。
@@ -246,7 +228,7 @@ async function main() {
       source: 'system_settings（未设置的项使用默认值）',
       password: config.auth.password.enabled, oidc: config.auth.oidc.enabled,
     },
-    llmMode: config.llm.mode,
+    llmMode: llmEffectiveMode(config),
     storage: 'postgres（Prisma）',
     memory: memory.enabled
       ? (memoryCapture.enabled
@@ -267,6 +249,10 @@ async function main() {
     // 额度是**分组上**配的，这里只说得出"这个部署有没有在管额度"和零点在哪
     tokenQuota: quota.enabled ? `按分组（每日额度在 ${quota.timezone} 归零）` : '关',
   })
+  if (config.llm.faux) {
+    // 开着假模型启动要说一句：否则日志里一切正常，而用户拿到的是固定回复
+    logger.warn('假模型开关已打开（系统设置 llm.faux.enabled）：回复是假的，不代表真实模型行为')
+  }
   if (config.auth.mode === 'dev') logger.warn('AUTH_MODE=dev：信任客户端自称的 X-Username，仅限本地开发')
   if (config.auth.mode === 'password') {
     logger.info('AUTH_MODE=password：使用内置账号密码登录')

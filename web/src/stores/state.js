@@ -18,7 +18,6 @@
  */
 import { reactive } from 'vue'
 
-export const MODEL_KEY = 'ap.model'
 export const PROJECT_KEY = 'ap.projectId'
 /** 新对话默认用哪个 agent。与项目一样是“持续选择”，不是每次新建再选一遍的参数 */
 export const AGENT_KEY = 'ap.agentId'
@@ -51,6 +50,10 @@ export const state = reactive({
 
   models: [],
   modelId: '',
+  /** 最近一次 /v1/models 响应顶层的模式：'faux' | 'real'。空串 = 还没取到有效响应 */
+  modelMode: '',
+  /** 之前明确选择的模型在刷新后已不可用/失权，必须重新选择才能继续 */
+  modelNeedsReselect: false,
   user: null,
 
   /**

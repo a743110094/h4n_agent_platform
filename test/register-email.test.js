@@ -50,7 +50,7 @@ function buildConfig(over = {}) {
       },
     },
     mail: { transport: 'smtp' },
-    llm: { mode: 'faux' },
+    llm: { mode: 'db' },
     sandbox: { mode: 'none' },
     limits: { bodyLimitBytes: 256 * 1024, maxConcurrentRuns: 8, maxRunsPerUser: 2 },
     cron: { enabled: false, scheduler: false, credentialMode: 'none' },

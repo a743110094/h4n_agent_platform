@@ -334,7 +334,7 @@ describe('调度', () => {
     executed = []
     scheduler = createScheduler({
       // llm.mode=faux → 不需要用户凭据也能跑，正好把"缺登录态"那条路径隔开单独测
-      config: { dataDir: root, cron: { enabled: true }, llm: { mode: 'faux' } },
+      config: { dataDir: root, cron: { enabled: true }, llm: { mode: 'db' } },
       logger: silentLogger,
       crons,
       vault: createCronCredentialVault({ storage: testStorage, config: { dataDir: root, cron: {} }, logger: silentLogger }),
@@ -415,7 +415,7 @@ describe('调度', () => {
   test('执行失败记成 error，但不退回这一格（否则每个 tick 都重试一次）', async () => {
     const cron = await crons.create({ username: 'zhangsan', title: 'x', task: 'x', schedule: { cron: '* * * * *', timezone: TZ } })
     const failing = createScheduler({
-      config: { dataDir: root, cron: { enabled: true }, llm: { mode: 'faux' } },
+      config: { dataDir: root, cron: { enabled: true }, llm: { mode: 'db' } },
       logger: silentLogger,
       crons,
       vault: createCronCredentialVault({ storage: testStorage, config: { dataDir: root, cron: {} }, logger: silentLogger }),

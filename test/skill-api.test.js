@@ -48,7 +48,7 @@ beforeEach(async () => {
   app = createServer({
     config: {
       auth: { mode: 'dev' },
-      llm: { mode: 'faux' },
+      llm: { mode: 'db' },
       sandbox: { mode: 'none' },
       bridge: { enabled: false },
       limits: { bodyLimitBytes: 1024 * 1024 },

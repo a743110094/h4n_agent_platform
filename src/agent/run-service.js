@@ -14,6 +14,7 @@ import { compactSession } from './compact-turn.js'
 import { buildSandboxCredentialEnv } from './sandbox-credentials.js'
 import { loadSkills, describeSkills, selectSkills } from './skills.js'
 import { buildModel, pickModel } from '../models/model-factory.js'
+import { FAUX_API } from '../credentials/broker.js'
 import { buildApTools } from '../tools/index.js'
 import { memoryPrompt } from '../memory/capture.js'
 import { projectPrompt } from '../projects/store.js'
@@ -207,8 +208,25 @@ export function createRunService({
     else perUser.set(username, left)
   }
 
+  /**
+   * 显式模型校验：把「用户指定的模型当前不可用」变成 HTTP 400，而不是等 SSE
+   * 已经打开之后再回一帧错误。执行时 execute 仍会按同一份凭据快照再选一次，
+   * 切换竞态由 execute 自己兜底，绝不静默改投。
+   */
+  async function assertModelAccess({ subject, modelId }) {
+    if (!modelId) return
+    const access = await broker.getLlmAccess(subject)
+    if (!pickModel(access.models, modelId)) {
+      throw Errors.badRequest(
+        `模型 ${modelId} 不在你可用的清单里`,
+        { available: access.models.map((m) => m.model) },
+      )
+    }
+  }
+
   return {
     snapshot,
+    assertModelAccess,
 
     /**
      * 技能清单，给界面展示用。
@@ -331,6 +349,11 @@ export function createRunService({
         })
         emit('run_start', { runId, sessionKey })
 
+        /**
+         * 这一轮只在这一处取一次凭据、只在这里做一次真假路由决定。
+         * 后面的模型调用、标题生成、压缩等全部复用这份 access 快照，
+         * 不再各自读开关 —— 否则等待 buildContext 期间切开关会让标题和正文走两条路。
+         */
         const access = await broker.getLlmAccess(subject)
         const llm = pickModel(access.models, modelId)
         if (!llm) {
@@ -399,6 +422,13 @@ export function createRunService({
         const runTools = context.agent ? selectAgentTools(apTools, context.agent) : apTools
 
         /**
+         * 标题是否走模型必须看**本次路由快照**（与正文同一份凭据），
+         * 不能看 run 开始时的 policy.llm.faux：等待 buildContext 时开关可能已经切换，
+         * 那会让假模型请求触发一次真实标题调用（或反过来漏掉真实标题）。
+         */
+        const routedFaux = access.faux === true || model.api === FAUX_API
+
+        /**
          * 起标题，**与本轮并行**。
          *
          * 不排在 runTurn 后面，是因为那样它的耗时会实打实地加在用户等待上 ——
@@ -408,7 +438,7 @@ export function createRunService({
          *
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
-        const titling = context.isNew && policy.sessions?.autoTitle !== false && config.llm?.mode !== 'faux'
+        const titling = context.isNew && policy.sessions?.autoTitle !== false && !routedFaux
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 
@@ -701,7 +731,16 @@ export function createRunService({
       try {
         const access = await broker.getLlmAccess(subject)
         const llm = pickModel(access.models, modelId)
-        if (!llm) throw Errors.badRequest('没有可用的模型，压缩需要调用模型来写摘要')
+        if (!llm) {
+          // 显式指定了不可用/已失权/过时的模型：明确 400，绝不静默改投默认模型。
+          if (modelId) {
+            throw Errors.badRequest(
+              `模型 ${modelId} 不在你可用的清单里`,
+              { available: access.models.map((m) => m.model) },
+            )
+          }
+          throw Errors.badRequest('没有可用的模型，压缩需要调用模型来写摘要')
+        }
         const model = buildModel(llm, {
           imageCapableModels: policy.llm?.imageCapableModels || [],
           maxTokensField: llm.maxTokensField || policy.llm?.maxTokensField || '',

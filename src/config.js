@@ -277,7 +277,16 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
     },
 
     llm: {
-      mode: str(env.LLM_MODE, 'platform'), // platform | db | direct | faux
+      mode: str(env.LLM_MODE, 'platform'), // platform | db | direct
+
+      /**
+       * 假模型开关的**运行期真值**：由系统配置 `llm.faux.enabled` 经运行期配置快照
+       * 覆盖（见 src/settings/runtime-config.js，schema 项在 src/settings/store.js）。
+       *
+       * 这里恒为 false —— 它不是一个环境变量，改它不用改 env、也不用重启：
+       * 管理台点一下，下一次取凭据就换模型。
+       */
+      faux: false,
       cacheTtlMs: num(env.LLM_CACHE_TTL_MS, 5 * 60 * 1000),
 
       /**
@@ -442,7 +451,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
        * 调一次模型（等于把全产品调用次数翻倍），这个是**一个会话一次**、几十个
        * token，而且与本轮并行发出，用户感觉不到延迟。所以默认开。
        *
-       * 关掉就退回"截取第一句话的前 24 个字"。LLM_MODE=faux 时自动跳过 ——
+       * 关掉就退回"截取第一句话的前 24 个字"。假模型开关打开时自动跳过 ——
        * 假模型回的是一段固定的自我介绍，拿它当标题只会让侧栏变成一排一样的字。
        */
       autoTitle: bool(env.SESSION_AUTO_TITLE, true),
@@ -748,11 +757,38 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
   return config
 }
 
+/**
+ * 当前这个部署**实际**在用什么模型来源：假模型开关为开时是 `faux`，否则是 `LLM_MODE`。
+ *
+ * 健康检查、管理台面板、模型页的"这份清单生不生效"都读它 —— 各自去读 config.llm.mode
+ * 的话，打开假模型之后界面还会写着 `db`。
+ */
+export function llmEffectiveMode(config) {
+  return config.llm?.faux ? 'faux' : config.llm?.mode
+}
+
+/**
+ * 部署级写前校验：生产环境不许打开假模型开关。
+ *
+ * 与 validate 里最后一条是同一件事，区别只在时机 —— 拦在写之前，值就不会先进库、
+ * 界面才报错、下次重启才炸。与 `validate` 同款的校验也会在运行期配置快照构建时
+ * （src/settings/runtime-config.js 的 validateSnapshot）执行。
+ */
+export function assertLlmSettingWritable(config, code, value) {
+  if (code === 'llm.faux.enabled' && value === 'true' && config.isProduction) {
+    throw new Error('生产环境禁止开启假模型：回复内容是假的，会被当成真模型的结论')
+  }
+}
+
 export function validate(config, deferAuthSettings = false, { deploymentOnly = false } = {}) {
   const errors = []
 
   if (!['password', 'dev'].includes(config.auth.mode)) errors.push(`AUTH_MODE 只能是 password|dev，当前 ${config.auth.mode}`)
-  if (!['platform', 'db', 'direct', 'faux'].includes(config.llm.mode)) errors.push(`LLM_MODE 只能是 platform|db|direct|faux，当前 ${config.llm.mode}`)
+  if (!['platform', 'db', 'direct'].includes(config.llm.mode)) {
+    errors.push(config.llm.mode === 'faux'
+      ? 'LLM_MODE=faux 已取消：假模型改成管理台「系统设置」里的开关（llm.faux.enabled），不用重启即可切换'
+      : `LLM_MODE 只能是 platform|db|direct，当前 ${config.llm.mode}`)
+  }
   if (!['none', 'stored'].includes(config.cron.credentialMode)) {
     errors.push(`CRON_CREDENTIAL_MODE 只能是 none|stored，当前 ${config.cron.credentialMode}`)
   }
@@ -877,7 +913,7 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
       errors.push(`生产环境 AUTH_MODE 只能是 password：dev 模式信任客户端自称的 X-Username，等于任何人可冒充任何人`)
     }
     if (config.sandbox.mode === 'local') errors.push('生产环境禁止 SANDBOX_MODE=local：那会把用户代码跑在服务进程里，越过全部多租户隔离')
-    if (config.llm.mode === 'faux') errors.push('生产环境禁止 LLM_MODE=faux')
+    if (config.llm.faux) errors.push('生产环境禁止开启假模型：回复内容是假的，会被当成真模型的结论（关掉系统设置里的 llm.faux.enabled）')
     // direct 用的是一把所有人共用的静态 key，与"每个用户用自己的 llmToken"直接冲突：
     // 计费、限流、审计会全部归到同一个主体上，也就答不出"这次调用是谁发起的"。
     if (config.llm.mode === 'direct') errors.push('生产环境禁止 LLM_MODE=direct：它用一把共用的静态 key，用户之间的计费与审计边界会全部消失')
