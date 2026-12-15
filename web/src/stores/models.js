@@ -8,15 +8,19 @@
  * 服务端会按当前清单校验并回 400。另一方面，UI 里那个"没选过时默认显示第一个"
  * 的值不是用户的明确选择 —— 假模型切回真模型时把它当成选择恢复，等于静默换了模型。
  *
- * 所以这里把三件事分开：
+ * 所以这里把四件事分开：
  *   - localStorage 里的 `MODEL_KEY`：用户**明确**选过的真实模型（默认值不写盘）
- *   - `state.modelMode`：上一次刷新时服务端说的生效模式（`faux` / `db` / `platform` / `direct`）
- *   - `state.modelId`：当前界面和请求实际使用的模型
+ *   - `state.models` / `state.modelId`：服务端同一次 /v1/models 响应给出的可用清单与当前选择
+ *   - `state.modelMode`：同一次响应顶层的 `faux`（假模式 'faux' / 真模式 'real'）
+ *   - `state.modelNeedsReselect`：明确选择在刷新后不可用/失权，必须重新选择才能继续
  *
- * 每次对话与显式指定模型的压缩前都刷新 `/healthz` 与 `/v1/models?refresh=1`：
- *   - 真 → 假：保留用户原来的明确真实选择，本次请求改用当前清单里的假模型
- *   - 假 → 真：只恢复用户明确选过且刷新后仍在清单里的真实模型；否则阻止并要求重选
- *   - 刷新失败（含接口报错、平台缓存兜底 stale）：不修改状态、不发对话/压缩请求
+ * 启动加载、聊天与压缩都以 `GET /v1/models`（含 `refresh=1`）的**同一次响应**为准，
+ * 顶层必须同时带 `faux:boolean` 与 `fauxModelId:string|null`：
+ *   - 真 → 假：本次请求改用 `fauxModelId`（实际假模型），保留用户原来的明确真实选择
+ *   - 假 → 真：只恢复用户明确选过且刷新后仍在清单里的真实模型；否则阻止并要求重选，
+ *     绝不回落清单里的第一个真实模型，默认值也不能当明确选择
+ *   - 模式/清单错配、缺失字段、stale 缓存或请求失败：不修改模式、不盲发
+ *   - 未指定模型的压缩由调用方按 `explicit` 决定不传 `model`，保留服务端原语义与权限检查
  */
 import { api } from '../lib/api.js'
 import { MODEL_KEY, state } from './state.js'
@@ -31,44 +35,100 @@ function hasModel(models, id) {
   return Boolean(id) && models.some((model) => model.id === id)
 }
 
+function invalid(message) {
+  return { ok: false, message: `模型清单响应无效：${message}，未发送请求，请稍后重试` }
+}
+
 /**
- * 启动时读取模型清单。只初始化状态，不强制刷新上游；模式来自首屏 `/healthz`。
+ * 校验 /v1/models 响应：模式和清单必须来自同一次 access 快照。
+ * 缺失字段、类型不对或 faux / fauxModelId / models 互相矛盾都拒绝。
+ */
+export function validateModelResponse(data) {
+  if (!data || typeof data !== 'object') return invalid('响应不是对象')
+  if (!Array.isArray(data.models)) return invalid('缺少模型清单')
+  if (typeof data.faux !== 'boolean') return invalid('缺少顶层 faux 模式标记')
+  if (!Object.prototype.hasOwnProperty.call(data, 'fauxModelId')) return invalid('缺少顶层 fauxModelId')
+  if (data.fauxModelId !== null && (typeof data.fauxModelId !== 'string' || !data.fauxModelId.trim())) {
+    return invalid('fauxModelId 必须是字符串或 null')
+  }
+  const ids = data.models.map((model) => model?.id).filter((id) => typeof id === 'string' && id)
+  if (ids.length !== data.models.length) return invalid('模型清单里有无效条目')
+  if (data.faux) {
+    if (typeof data.fauxModelId !== 'string') return invalid('假模式缺少实际假模型 ID')
+    if (!ids.length || ids.some((id) => id !== data.fauxModelId)) return invalid('假模式清单与 fauxModelId 不一致')
+  } else if (data.fauxModelId !== null) {
+    return invalid('真模式不应返回 fauxModelId')
+  }
+  if (data.stale) return { ok: false, stale: true, message: '模型清单来自缓存（平台暂时取不到最新的），未发送请求，请稍后重试' }
+  return {
+    ok: true,
+    models: data.models,
+    faux: data.faux,
+    fauxModelId: data.fauxModelId,
+    user: data.user || null,
+  }
+}
+
+function applyAccess(parsed) {
+  state.models = parsed.models
+  state.modelMode = parsed.faux ? 'faux' : 'real'
+}
+
+function readSavedChoice(models) {
+  const saved = explicitModelId()
+  return saved && hasModel(models, saved) ? saved : ''
+}
+
+/**
+ * 启动时读取模型清单：模式、清单与假模型 ID 都只认这一次响应，不拼接 /healthz。
  */
 export async function loadModels() {
   try {
     const data = await api.models()
-    // 对外的模型字段是 `id`（见 toPublicModels）；llmToken 那些永不下发
-    state.models = data.models || []
-    state.modelMode = state.health?.llmMode || ''
-    const saved = explicitModelId()
-    if (state.modelMode === 'faux') {
+    const parsed = validateModelResponse(data)
+    if (!parsed.ok) {
+      state.models = []
+      state.modelId = ''
+      state.modelMode = ''
+      state.modelNeedsReselect = true
+      showBanner(parsed.message)
+      return false
+    }
+    applyAccess(parsed)
+    const saved = readSavedChoice(parsed.models)
+    if (parsed.faux) {
       // 假模型清单里只有假模型；用户原来明确选过的真模型仍然留在盘上
-      state.modelId = state.models[0]?.id || ''
-      state.modelNeedsReselect = false
-    } else if (hasModel(state.models, saved)) {
-      state.modelId = saved
+      state.modelId = parsed.fauxModelId
       state.modelNeedsReselect = false
     } else if (saved) {
+      state.modelId = saved
+      state.modelNeedsReselect = false
+    } else if (explicitModelId()) {
       // 明确选过的模型已经不在可用清单里：不静默退回默认模型
       state.modelId = ''
       state.modelNeedsReselect = true
     } else {
-      state.modelId = state.models[0]?.id || ''
+      state.modelId = parsed.models[0]?.id || ''
       state.modelNeedsReselect = false
     }
-    state.user = data.user || null
-    if (data.stale) showBanner('模型清单来自缓存（平台暂时取不到最新的），可继续使用')
+    state.user = parsed.user
+    return true
   } catch (error) {
+    state.models = []
+    state.modelId = ''
+    state.modelMode = ''
+    state.modelNeedsReselect = true
     reportLoadError(
       '模型清单获取失败',
       // requestId 拼进消息里：用户拿一条报错来问时，凭它就能在服务端日志里定位那次请求
       { ...error, message: `${error.message}${error.requestId ? `（requestId ${error.requestId}）` : ''}` },
     )
+    return false
   }
 }
 
 /**
- * 用户明确换了一个真实模型。假模型期间清单里只有一个假模型，不覆盖之前明确选过的真模型。
+ * 用户明确换了一个真实模型。假模型期间清单里只有假模型，不覆盖之前明确选过的真模型。
  */
 export function setModel(id) {
   state.modelId = id
@@ -76,46 +136,66 @@ export function setModel(id) {
   if (state.modelMode !== 'faux') localStorage.setItem(MODEL_KEY, id)
 }
 
-/**
- * 发对话 / 压缩前刷新可用模型与生效模式。
- * @returns {Promise<{ok: true, mode: string} | {ok: false}>}
- */
-export async function refreshModelAccess() {
+async function fetchModelAccess(refresh) {
   try {
-    const [health, data] = await Promise.all([api.health(), api.models(true)])
-    const models = data.models || []
-    if (data.stale) {
-      showBanner('模型清单刷新失败（平台暂时取不到最新的），未发送请求，请稍后重试')
-      return { ok: false }
-    }
-    state.health = health || state.health
-    state.features = health?.features || state.features
-    state.models = models
-    state.modelMode = health?.llmMode || ''
-    return { ok: true, mode: state.modelMode }
+    const data = await api.models(refresh)
+    const parsed = validateModelResponse(data)
+    if (!parsed.ok) return parsed
+    return parsed
   } catch (error) {
-    if (error?.status === 401 || error?.redirecting) return { ok: false }
-    showBanner(`模型清单刷新失败：${error.message}${error.requestId ? `（requestId ${error.requestId}）` : ''}，未发送请求，请稍后重试`)
-    return { ok: false }
+    if (error?.status === 401 || error?.redirecting) return { ok: false, silent: true }
+    return {
+      ok: false,
+      message: `模型清单刷新失败：${error.message}${error.requestId ? `（requestId ${error.requestId}）` : ''}，未发送请求，请稍后重试`,
+    }
   }
+}
+
+/**
+ * 发对话 / 压缩前刷新可用模型与模式（只调用 /v1/models?refresh=1）。
+ * @returns {Promise<{ok: true, mode: string} | {ok: false, cancelled?: boolean}>}
+ */
+export async function refreshModelAccess({ isCurrent = () => true } = {}) {
+  const parsed = await fetchModelAccess(true)
+  if (!parsed.ok) {
+    if (isCurrent() && parsed.message) showBanner(parsed.message)
+    return { ok: false, cancelled: !isCurrent() }
+  }
+  if (!isCurrent()) return { ok: false, cancelled: true }
+  applyAccess(parsed)
+  return { ok: true, mode: state.modelMode }
 }
 
 /**
  * 刷新并解析出这次操作可以使用的模型。
  *
- * @returns {Promise<{ok: true, modelId: string, explicit: boolean} | {ok: false}>}
- *   `explicit` 表示请求是否应把 `modelId` 作为明确指定的模型带出去；
- *   没明确选过模型时，普通对话使用默认模型，而压缩保持不传 `model` 的原语义。
+ * @param {{isCurrent?: () => boolean}} [options] 等待刷新期间归属是否仍然有效；
+ *   失效时立即取消，不提交响应、不弹提示、不返回可用模型。
+ * @returns {Promise<{ok: true, modelId: string, explicit: boolean, mode: string} | {ok: false, cancelled?: boolean}>}
+ *   `explicit` 表示用户是否明确选过模型；没明确选过时，普通对话按当前默认模型发送，
+ *   而压缩保持不传 `model` 的原语义。
  */
-export async function resolveModelForAction() {
+export async function resolveModelForAction({ isCurrent = () => true } = {}) {
   const previousMode = state.modelMode
-  const refreshed = await refreshModelAccess()
-  if (!refreshed.ok) return { ok: false }
+  const parsed = await fetchModelAccess(true)
+  if (!parsed.ok) {
+    if (!isCurrent()) return { ok: false, cancelled: true }
+    if (parsed.message) showBanner(parsed.message)
+    return { ok: false }
+  }
+  if (!isCurrent()) return { ok: false, cancelled: true }
 
-  const { mode } = refreshed
+  applyAccess(parsed)
   const models = state.models
-  const saved = explicitModelId()
-  const explicitAvailable = hasModel(models, saved) ? saved : ''
+  const saved = readSavedChoice(models)
+  const hadSaved = Boolean(explicitModelId())
+  const mode = state.modelMode
+
+  if (parsed.faux) {
+    state.modelId = parsed.fauxModelId
+    state.modelNeedsReselect = false
+    return { ok: true, modelId: parsed.fauxModelId, explicit: hadSaved, mode }
+  }
 
   if (!models.length) {
     state.modelId = ''
@@ -123,22 +203,15 @@ export async function resolveModelForAction() {
     return { ok: false }
   }
 
-  if (mode === 'faux') {
-    const fake = models[0].id
-    state.modelId = fake
-    state.modelNeedsReselect = false
-    return { ok: true, modelId: fake, explicit: Boolean(saved) }
-  }
-
   /**
-   * 从假模型切回真模型（上一次刷新看到的是 faux / 当前被要求重选）：
-   * **只能**恢复用户明确选过、刷新后仍有权的真实模型。默认值不能当明确选择。
+   * 从假模型切回真模型（或上次明确选择已失效 / 启动清单曾无效）：
+   * **只能**恢复用户明确选过、刷新后仍有权的真实模型。列表第一个真实模型绝不能兜底。
    */
-  if (previousMode === 'faux' || state.modelNeedsReselect) {
-    if (explicitAvailable) {
-      state.modelId = explicitAvailable
+  if (previousMode === 'faux' || state.modelNeedsReselect || previousMode === '') {
+    if (saved) {
+      state.modelId = saved
       state.modelNeedsReselect = false
-      return { ok: true, modelId: explicitAvailable, explicit: true }
+      return { ok: true, modelId: saved, explicit: true, mode }
     }
     state.modelId = ''
     state.modelNeedsReselect = true
@@ -150,21 +223,22 @@ export async function resolveModelForAction() {
     return { ok: false }
   }
 
-  // 仍是真模型模式：保留刷新后仍然有效的当前选择
-  if (hasModel(models, state.modelId)) {
-    return { ok: true, modelId: state.modelId, explicit: Boolean(saved) }
-  }
-  if (explicitAvailable) {
-    state.modelId = explicitAvailable
-    return { ok: true, modelId: explicitAvailable, explicit: true }
-  }
+  // 仍是真模型模式：保留刷新后仍然有效的明确选择；默认选择失效时可沿用原来的默认语义
   if (saved) {
+    state.modelId = saved
+    return { ok: true, modelId: saved, explicit: true, mode }
+  }
+  if (hadSaved) {
     state.modelId = ''
     state.modelNeedsReselect = true
     showBanner('之前选择的模型已不可用或已失权，请重新选择可用模型后再继续')
     return { ok: false }
   }
-  // 从没明确选过：沿用原来的默认模型语义
+  if (previousMode === 'real' && hasModel(models, state.modelId)) {
+    return { ok: true, modelId: state.modelId, explicit: false, mode }
+  }
+  // 启动时没读到有效清单（或清单没变但当前显示值失效）：只允许刷新后重新确认默认模型
   state.modelId = models[0].id
-  return { ok: true, modelId: state.modelId, explicit: false }
+  state.modelNeedsReselect = false
+  return { ok: true, modelId: state.modelId, explicit: false, mode }
 }

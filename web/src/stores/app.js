@@ -521,7 +521,15 @@ export function logout() {
   state.activeKey = newSessionKey()
   state.pendingNew = true
   state.models = []
+  state.modelId = ''
+  state.modelMode = ''
+  state.modelNeedsReselect = false
   state.skills = []
+  state.draft = ''
+  state.attachments = []
+  state.composerContext = null
+  state.composerError = ''
+  state.compacting = false
 }
 
 export { getDevUsername, setDevUsername }
