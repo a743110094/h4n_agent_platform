@@ -16,7 +16,6 @@ import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '.
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
-const originalControl = Symbol('originalControl')
 
 function toMillis(value) {
   if (typeof value === 'number') return value
@@ -42,11 +41,7 @@ function readUserContent(content) {
  *   {"genuiAnswer":{"interactionId":"gi_x","values":{...}}}
  *   {"genuiAnswer":{"interactionId":"gi_x","cancelled":true}}
  *
- * 单独一种编码（而不是塞进自然语言）有两个原因：
- *   1. 解析要确定 —— 用户在普通聊天里打一段 JSON 不会被误认成控制项，只有外层
- *      键是 genuiAnswer 且结构恰好合规才算；
- *   2. 模型下一轮拿到的就是这段 JSON，能明确区分"用户填的表单值"与普通文本。
- * 返回 null 表示这不是控制项（按普通用户消息处理）。
+ * 仅解析服务端标记的消息。普通用户文本即使逐字相同也不是控制项。
  */
 export function parseGenuiControl(text) {
   const raw = String(text || '').trim()
@@ -113,10 +108,7 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
     }
     const id = message.genuiAnswer?.interactionId
     if (!id) continue
-    if (recordsById.get(id)?.status === 'pending') {
-      message.text = message[originalControl] ?? JSON.stringify({ genuiAnswer: message.genuiAnswer })
-      delete message.genuiAnswer
-    } else if (!recordsById.has(id)) answers.set(id, message.genuiAnswer)
+    if (!recordsById.has(id)) answers.set(id, message.genuiAnswer)
   }
   for (const [id, genui] of genuiById) {
     const record = recordsById.get(id)
@@ -152,6 +144,7 @@ export function parseTranscript(jsonl = '') {
   const callsById = new Map() // toolCallId -> 挂在某条 assistant 上的 toolCall 对象
   let sessionId = ''
   let checkpoint
+  let controlId
 
   for (const line of String(jsonl || '').split('\n')) {
     const trimmed = line.trim()
@@ -165,6 +158,10 @@ export function parseTranscript(jsonl = '') {
       continue
     }
 
+    if (entry.type === 'custom' && entry.customType === 'ap.genuiAnswer') {
+      controlId = entry.data?.interactionId
+      continue
+    }
     if (entry.type === 'custom' && entry.customType === 'ap.runCheckpoint') {
       checkpoint = entry.data
       continue
@@ -202,6 +199,9 @@ export function parseTranscript(jsonl = '') {
 
     if (message.role === 'user') {
       const { text, images } = readUserContent(message.content)
+      const control = controlId && parseGenuiControl(text)
+      const marked = control && control.answer.interactionId === controlId
+      controlId = undefined
       if (!text.trim() && !images) continue
       /**
        * GenUI 的提交/取消以**结构化控制项**进入用户消息（JSON 编码）。
@@ -209,12 +209,10 @@ export function parseTranscript(jsonl = '') {
        * 可读的一句摘要（或不留），前端据此给对应卡片置 submitted/cancelled。
        * 历史解析必须认得出它，否则会把它当普通文本渲染成用户气泡。
        */
-      const control = parseGenuiControl(text)
-      if (control) {
+      if (marked) {
         messages.push({
           role: 'user',
           text: control.summary,
-          [originalControl]: text,
           images,
           timestamp,
           genuiAnswer: control.answer,

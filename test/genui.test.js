@@ -495,6 +495,7 @@ describe('genui 载荷与 transcript 纯函数', () => {
   test('parseTranscript 识别 genuiAnswer 控制项，不把它当普通用户文本', () => {
     const line = (obj) => `${JSON.stringify(obj)}\n`
     const jsonl = line({ type: 'session', version: 3, id: 's', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/w' })
+      + line({ type: 'custom', customType: 'ap.genuiAnswer', data: { interactionId: 'gi_1' } })
       + line({ type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'user', content: '{"genuiAnswer":{"interactionId":"gi_1","values":{"a":"x"}}}', timestamp: 1 } })
     const { messages } = parseTranscript(jsonl)
     assert.equal(messages.length, 1)

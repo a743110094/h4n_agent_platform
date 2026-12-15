@@ -1303,7 +1303,6 @@ export function createServer({
       }
 
       if (req.method === 'DELETE') {
-        await genuiStore?.removeSession({ username: subject.username, sessionKey })
         await store.remove({ username: subject.username, sessionKey })
         // 会话的工作区跟着删。不删的话孤儿目录会一直堆在共享盘上占配额，
         // 而用户在界面上已经看不到这个会话了，也就永远不会想起来去清。
@@ -1462,6 +1461,7 @@ export function createServer({
       let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
+          genuiInteractionId: genuiAccepted?.interactionId,
           artifactCancelled: genuiAccepted?.artifactCancelled,
           traceId,
           requestId,

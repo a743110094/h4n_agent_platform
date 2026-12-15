@@ -480,6 +480,7 @@ export function createRunService({
      */
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '', artifactCancelled = false,
+      genuiInteractionId,
       source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
       /**
        * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
@@ -710,12 +711,14 @@ export function createRunService({
           : null
 
         const result = await runTurn({
+          createdInteractions: unsaved,
           onSaved: () => unsaved.clear(),
           getFrameSeq: () => lastSeq,
           runId,
           username,
           sessionKey,
           prompt,
+          genuiInteractionId,
           attachments,
           model,
           apTools: runTools,

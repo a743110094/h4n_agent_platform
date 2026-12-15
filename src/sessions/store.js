@@ -41,6 +41,12 @@ function toListRow(username) {
   })
 }
 
+// 同一会话的追加与删除在所有进程间串行；锁随事务提交/回滚释放。
+async function lockSession(tx, { username, sessionKey }) {
+  const key = JSON.stringify([username, sessionKey])
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`
+}
+
 const LIST_SELECT = {
   sessionKey: true, sessionId: true, title: true, entryCount: true,
   projectId: true, agentId: true, agentVersion: true, pinned: true, archived: true, createdAt: true, updatedAt: true,
@@ -95,12 +101,21 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
     async save(row) {
       assertScoped(row, 'store.save')
       await client.$transaction(async (tx) => {
+        await lockSession(tx, row)
         const already = await tx.cloudSessionEntry.count({
           where: { username: row.username, sessionKey: row.sessionKey },
         })
         // 同一快照的另一个 run 已提交，不能把本轮的尾部拼到它的历史上。
         if (row.expectedLines !== undefined && already !== row.expectedLines) {
           throw new Error('会话已更新，请刷新后重试')
+        }
+        // 首轮也可能在生成表单后被删除，此时前后行数都是 0。
+        if (row.interactionIds?.length) {
+          const count = await tx.kv.count({ where: {
+            collection: 'genui', owner: row.username, id: { in: row.interactionIds },
+            payload: { path: ['sessionKey'], equals: row.sessionKey },
+          } })
+          if (count !== row.interactionIds.length) throw new Error('表单所在会话已删除')
         }
         const lines = String(row.jsonl || '').split('\n').filter(Boolean)
 
@@ -242,6 +257,11 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
     async remove(query) {
       assertScoped(query, 'store.remove')
       return client.$transaction(async (tx) => {
+        await lockSession(tx, query)
+        // 与正文一起删除，不能用事务外枚举得到的旧交互列表。
+        await tx.kv.deleteMany({ where: {
+          collection: 'genui', owner: query.username, payload: { path: ['sessionKey'], equals: query.sessionKey },
+        } })
         await tx.cloudSessionEntry.deleteMany({ where: { username: query.username, sessionKey: query.sessionKey } })
         const result = await tx.cloudSession.deleteMany({ where: { username: query.username, sessionKey: query.sessionKey } })
         return result.count > 0

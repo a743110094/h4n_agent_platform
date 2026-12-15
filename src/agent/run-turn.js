@@ -159,6 +159,7 @@ export async function runTurn({
   username,
   sessionKey = 'main',
   prompt,
+  genuiInteractionId,
   /** 用户带上来的附件。已由 HTTP 层的 normalizeAttachments 校验过形状与大小 */
   attachments = [],
   model,
@@ -202,6 +203,7 @@ export async function runTurn({
   audit = null,
   auditContext = {},
   onFrame = () => {},
+  createdInteractions,
   onSaved,
   onStart = () => {},
   getFrameSeq,
@@ -460,6 +462,7 @@ export async function runTurn({
     if (shape) logger.debug?.('本轮带了附件', { runId, ...shape, imagesSent: images.length })
 
     try {
+      if (genuiInteractionId) sessionManager.appendCustomEntry('ap.genuiAnswer', { interactionId: genuiInteractionId })
       await session.prompt(promptText, images.length ? { images } : undefined)
     } finally {
       clearTimeout(timer)
@@ -482,6 +485,7 @@ export async function runTurn({
       sessionId: sessionManager.getSessionId(),
       jsonl,
       expectedLines: saved?.lineCount ?? 0,
+      interactionIds: createdInteractions?.size ? [...createdInteractions] : undefined,
       entryCount: entries.length,
       // 只是个候选标题：store 只在这条会话还没有标题时采纳它（用户改过名的不覆盖）。
       // 只发了附件、一个字没写时退回文件名 —— 总好过一条叫"未命名会话"的记录。
