@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import SettingsPanel from '@/modules/admin/SettingsPanel.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
 import { diffBeforeAfter, formatAuditDuration } from '@/lib/audit.js'
 import { askConfirm } from '@/lib/dialog.js'
@@ -10,7 +11,7 @@ import {
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
   refreshAdminMenu, refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings,
-  resetUserPassword, saveSetting, clearSetting, resetSetting, testSettingsEmail, setAdminTab,
+  resetUserPassword, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
   moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
@@ -48,47 +49,6 @@ import {
  */
 
 const { market, refresh: refreshMarket } = useAdminAgentMarket()
-const settingDrafts = ref({})
-const settingTestEmail = ref('')
-watch(() => state.adminTab, () => { settingDrafts.value = {} })
-const settingGroups = computed(() => {
-  const groups = new Map()
-  for (const item of state.adminSettings) {
-    if (!groups.has(item.module)) groups.set(item.module, [])
-    groups.get(item.module).push(item)
-  }
-  return Array.from(groups)
-})
-const settingsLocked = computed(() => state.adminSettingsLoading || state.adminSettingsBusy)
-const draftValue = item => settingDrafts.value[item.code] ?? (item.secret ? '' : item.value)
-function canSave(item) {
-  const draft = settingDrafts.value[item.code]
-  return draft !== undefined && draft !== String(item.value) && (!item.secret || Boolean(draft.trim()))
-}
-function settingInputProps(item) {
-  return {
-    min: item.min ?? undefined,
-    max: item.max ?? undefined,
-    maxlength: item.maxLength ?? undefined,
-    placeholder: item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : undefined,
-  }
-}
-async function submitClear(item) {
-  const ok = await askConfirm({ title: `清除 ${item.code}`, message: '将清除已保存的配置值。', confirmText: '清除', danger: true })
-  if (ok && await clearSetting(item.code)) delete settingDrafts.value[item.code]
-}
-async function submitTestEmail() {
-  if (await testSettingsEmail(settingTestEmail.value)) settingTestEmail.value = ''
-}
-async function submitSetting(item) {
-  if (!canSave(item) || settingsLocked.value) return
-  const draft = settingDrafts.value[item.code]
-  if (await saveSetting(item.code, draft)) delete settingDrafts.value[item.code]
-}
-async function confirmResetSetting(item) {
-  const ok = await askConfirm({ title: `恢复 ${item.code}`, message: '当前配置将替换为默认值。', confirmText: '恢复默认', danger: true })
-  if (ok && await resetSetting(item.code)) delete settingDrafts.value[item.code]
-}
 
 const lookup = ref('')
 const selectedRun = ref('')
@@ -781,6 +741,9 @@ function partialNote(row) {
       <span v-else-if="state.adminTab === 'usage' && state.adminUsage?.enabled" class="head-count">
         合计 {{ formatTokens(state.adminUsage.total.tokens) }} tokens · {{ listedNote }}
       </span>
+      <span v-else-if="state.adminTab === 'settings' && state.adminSettings.length" class="head-count">
+        {{ state.adminSettings.length }} 项配置
+      </span>
 
       <div class="head-right">
         <!--
@@ -831,7 +794,7 @@ function partialNote(row) {
           type="button"
           class="icon-btn"
           title="刷新"
-          :disabled="state.adminTab === 'settings' ? settingsLocked : state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
+          :disabled="state.adminTab === 'settings' ? (state.adminSettingsLoading || state.adminSettingsBusy) : state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
           @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
               : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit()
@@ -1202,42 +1165,7 @@ function partialNote(row) {
           <button type="button" class="ghost-btn" :disabled="auditLoading || !auditHasNext" @click="auditPageJump(1)">下一页</button>
         </div>
       </template>
-      <template v-else-if="state.adminTab === 'settings'">
-        <div v-if="state.adminSettingsLoading" role="status">加载中…</div>
-        <p v-if="state.adminSettingsNote" :role="state.adminSettingsNoteWarn ? 'alert' : 'status'" class="note" :class="{ warn: state.adminSettingsNoteWarn }">{{ state.adminSettingsNote }}</p>
-        <section v-if="state.adminSettingsMeta" class="settings-meta" aria-label="配置状态">
-          <span>修订 {{ state.adminSettingsMeta.revision || '—' }}</span>
-          <span>加载时间 {{ state.adminSettingsMeta.loadedAt ? formatDateTime(state.adminSettingsMeta.loadedAt) : '—' }}</span>
-          <span>刷新间隔 {{ state.adminSettingsMeta.refreshIntervalMs ?? '—' }} ms</span>
-          <span :class="{ warn: state.adminSettingsMeta.stale }">{{ state.adminSettingsMeta.stale ? '配置已过期' : '配置正常' }}</span>
-          <span v-if="state.adminSettingsMeta.lastError" class="warn">{{ state.adminSettingsMeta.lastError }}</span>
-        </section>
-        <div v-if="!settingsLocked && !state.adminSettingsNoteWarn && !state.adminSettings.length" class="note">暂无系统配置</div>
-        <fieldset v-for="[moduleName, items] in settingGroups" :key="moduleName" :disabled="settingsLocked" class="settings-grid">
-          <legend>{{ moduleName }}</legend>
-          <form v-for="item in items" :key="item.code" class="settings-row" @submit.prevent="submitSetting(item)">
-            <label class="settings-label" :for="`setting-${item.code}`">
-              <strong>{{ item.code }}</strong>
-              <span class="muted">{{ item.description || '' }}</span>
-              <span class="muted">来源：{{ item.source === 'db' ? '数据库' : item.source === 'env' ? '环境变量' : '默认值' }}</span>
-            </label>
-            <div class="settings-value">
-              <select v-if="item.type === 'bool' || item.type === 'enum'" :id="`setting-${item.code}`" :value="draftValue(item)" @change="settingDrafts[item.code] = $event.target.value">
-                <option v-for="v in item.type === 'bool' ? ['true', 'false'] : item.values" :key="v" :value="v">{{ item.type === 'bool' ? (v === 'true' ? '开' : '关') : v || '自动' }}</option>
-              </select>
-              <input v-else :id="`setting-${item.code}`" v-bind="settingInputProps(item)" :value="draftValue(item)" :type="item.secret ? 'password' : item.type === 'int' ? 'number' : 'text'" :autocomplete="item.secret ? 'new-password' : 'off'" :placeholder="item.secret && item.value ? '已配置，输入新值以替换' : item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : ''" @input="settingDrafts[item.code] = $event.target.value" />
-              <button type="submit" class="ghost-btn" :aria-label="`保存 ${item.code}`" :disabled="!canSave(item)">保存</button>
-              <button v-if="item.secret" type="button" class="ghost-btn" :aria-label="`清除 ${item.code}`" @click="submitClear(item)">清除</button>
-              <button type="button" class="ghost-btn" :aria-label="`恢复 ${item.code} 默认值`" @click="confirmResetSetting(item)">恢复默认</button>
-            </div>
-          </form>
-        </fieldset>
-        <form class="settings-email" @submit.prevent="submitTestEmail">
-          <label for="settings-test-email">测试邮件收件地址</label>
-          <input id="settings-test-email" v-model="settingTestEmail" type="email" autocomplete="email" required placeholder="name@example.com" />
-          <button type="submit" class="primary-btn" :disabled="settingsLocked || !settingTestEmail.trim()">发送测试邮件</button>
-        </form>
-      </template>
+      <SettingsPanel v-else-if="state.adminTab === 'settings'" />
       <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
         <form v-if="creating" class="create" @submit.prevent="onCreate">
@@ -3173,20 +3101,6 @@ function partialNote(row) {
 }
 
 @media (max-width: 860px) {
-  .settings-row {
-    flex-direction: column;
-  }
-  .settings-label {
-    flex-basis: auto;
-  }
-  .settings-value {
-    width: 100%;
-    flex-wrap: wrap;
-  }
-  .settings-email {
-    align-items: stretch;
-    flex-direction: column;
-  }
   .acts {
     flex-wrap: wrap;
   }
@@ -3227,76 +3141,4 @@ function partialNote(row) {
   }
 }
 
-/* ── 系统设置 ── */
-.settings-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-bottom: 12px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.settings-meta .warn,
-.settings-label .warn {
-  color: var(--danger, #b91c1c);
-}
-.settings-email {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.settings-email label {
-  font-size: 13px;
-}
-.settings-email input {
-  flex: 1;
-  min-width: 0;
-}
-.settings-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  background: var(--border);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.settings-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--background);
-}
-.settings-label {
-  flex: 0 0 260px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.settings-label strong {
-  font-size: 13px;
-  font-family: var(--font-mono);
-  word-break: break-all;
-}
-.settings-label .muted {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.settings-value {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.settings-value input,
-.settings-value select {
-  flex: 1;
-  min-width: 0;
-}
 </style>
