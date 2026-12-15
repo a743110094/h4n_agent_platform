@@ -379,3 +379,157 @@ describe('生产环境拒绝假模型：持久化开关已开启时冷启动必�
     }, /生产环境禁止开启假模型/)
   })
 })
+
+describe('GET /v1/models：顶层 faux / fauxModelId 与清单来自同一路由快照', () => {
+  const fakeModel = { model: 'ap-dev', server: 'http://localhost:0', key: '', contextWindow: 128000, maxTokens: 4096, input: ['text'], reasoning: false, api: 'ap-faux', provider: 'ap-faux' }
+  const realModels = (baseUrl) => [
+    { model: 'real-a', server: baseUrl, key: 'SECRET_REAL_KEY_A' },
+    { model: 'real-b', server: baseUrl, key: 'SECRET_REAL_KEY_B' },
+  ]
+
+  function makeModelsServer({ realImpl, fauxImpl } = {}) {
+    const config = buildHttpConfig()
+    const real = {
+      invalidated: [],
+      getLlmAccess: realImpl || (async () => ({ models: realModels('http://127.0.0.1:1/v1'), apiKey: 'SECRET_REAL_KEY_A' })),
+      invalidate(subject) { this.invalidated.push(subject) },
+    }
+    const faux = { getLlmAccess: fauxImpl || (async () => ({ models: [fakeModel], apiKey: '' })) }
+    const broker = createSwitchableBroker({ config, real, faux })
+    const store = createMemorySessionStore()
+    const runService = createRunService({ config, logger: silent, store, sandbox: { mode: 'none' }, broker, metrics: { recordRun() {} } })
+    const app = createServer({
+      config, logger: silent,
+      identity: { resolve: async (req) => ({ username: req.headers['x-username'] || 'u1', credential: 'cred-1', credentialSource: 'test' }) },
+      broker, runService, store, metrics: { snapshot: () => ({}) },
+    })
+    return {
+      config, broker, real, app,
+      async listen() {
+        await app.listen(0)
+        const base = `http://127.0.0.1:${app.server.address().port}`
+        return {
+          base,
+          call: async (path, username = 'u1') => {
+            const res = await fetch(`${base}${path}`, { headers: { 'X-Username': username } })
+            const text = await res.text()
+            let body = null
+            try { body = text ? JSON.parse(text) : null } catch { body = null }
+            return { status: res.status, body, text }
+          },
+        }
+      },
+    }
+  }
+
+  test('真模式：faux=false、fauxModelId=null，只回真实清单且不含凭据', async () => {
+    const srv = makeModelsServer()
+    try {
+      const { call } = await srv.listen()
+      const res = await call('/v1/models')
+      assert.equal(res.status, 200)
+      assert.equal(res.body.faux, false)
+      assert.equal(res.body.fauxModelId, null)
+      assert.deepEqual(res.body.models.map((m) => m.id), ['real-a', 'real-b'])
+      assert.ok(!res.text.includes('SECRET_REAL_KEY'), '真实 key 不能下发')
+      assert.ok(!res.text.includes('cred-1'), 'credential 不能下发')
+    } finally { await srv.app.close({ timeoutMs: 500 }) }
+  })
+
+  test('假模式：faux=true、fauxModelId=实际假模型 ID，清单只有假模型且不含凭据', async () => {
+    const srv = makeModelsServer()
+    srv.config.llm.faux = true
+    try {
+      const { call } = await srv.listen()
+      const res = await call('/v1/models')
+      assert.equal(res.status, 200)
+      assert.equal(res.body.faux, true)
+      assert.equal(res.body.fauxModelId, 'ap-dev')
+      assert.deepEqual(res.body.models.map((m) => m.id), ['ap-dev'])
+      assert.ok(!res.text.includes('SECRET_REAL_KEY'), '即使假模式也不能带出真实 key')
+    } finally { await srv.app.close({ timeoutMs: 500 }) }
+  })
+
+  test('真→假交错切换：清单生成后到响应前开关变了，响应仍与这一次 access 快照一致', async () => {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    let entered
+    const enteredPromise = new Promise((resolve) => { entered = resolve })
+    const srv = makeModelsServer({
+      realImpl: async () => {
+        entered()
+        await gate
+        return { models: realModels('http://127.0.0.1:1/v1'), apiKey: 'SECRET_REAL_KEY_A' }
+      },
+    })
+    try {
+      const { call } = await srv.listen()
+      const pending = call('/v1/models')
+      await enteredPromise
+      // access 已经按真模型取到了，但响应还没写出；此时开关切到假模型
+      srv.config.llm.faux = true
+      release()
+      const res = await pending
+      assert.equal(res.body.faux, false, '响应必须报这次清单实际来源（真），不能另读当前开关报 faux')
+      assert.equal(res.body.fauxModelId, null)
+      assert.deepEqual(res.body.models.map((m) => m.id), ['real-a', 'real-b'])
+      assert.ok(!res.text.includes('SECRET_REAL_KEY'))
+    } finally { await srv.app.close({ timeoutMs: 500 }) }
+  })
+
+  test('假→真交错切换：假 access 延迟期间切回真，响应仍报 faux=true 且 fauxModelId 为假模型', async () => {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    let entered
+    const enteredPromise = new Promise((resolve) => { entered = resolve })
+    const srv = makeModelsServer({
+      fauxImpl: async () => {
+        entered()
+        await gate
+        return { models: [fakeModel], apiKey: '' }
+      },
+    })
+    srv.config.llm.faux = true
+    try {
+      const { call } = await srv.listen()
+      const pending = call('/v1/models')
+      await enteredPromise
+      srv.config.llm.faux = false
+      release()
+      const res = await pending
+      assert.equal(res.body.faux, true)
+      assert.equal(res.body.fauxModelId, 'ap-dev')
+      assert.deepEqual(res.body.models.map((m) => m.id), ['ap-dev'])
+      assert.ok(!res.text.includes('SECRET_REAL_KEY'))
+    } finally { await srv.app.close({ timeoutMs: 500 }) }
+  })
+
+  test('refresh=1 失效真缓存并透传 stale 与权限结果；缓存响应不串用户', async () => {
+    const srv = makeModelsServer({
+      realImpl: async (subject) => ({
+        models: subject.username === 'vip'
+          ? realModels('http://127.0.0.1:1/v1')
+          : [{ model: 'shared', server: 'http://127.0.0.1:1/v1', key: 'SECRET_SHARED_KEY' }],
+        apiKey: 'SECRET_REAL_KEY_A',
+        stale: true,
+      }),
+    })
+    try {
+      const { call } = await srv.listen()
+      const normal = await call('/v1/models?refresh=1', 'normal')
+      assert.equal(normal.body.faux, false)
+      assert.equal(normal.body.fauxModelId, null)
+      assert.deepEqual(normal.body.models.map((m) => m.id), ['shared'])
+      assert.equal(normal.body.stale, true)
+      assert.equal(srv.real.invalidated.length, 1)
+      assert.equal(srv.real.invalidated[0].username, 'normal')
+      assert.ok(!normal.text.includes('SECRET_SHARED_KEY'))
+
+      const vip = await call('/v1/models', 'vip')
+      assert.deepEqual(vip.body.models.map((m) => m.id), ['real-a', 'real-b'])
+      assert.equal(vip.body.faux, false)
+      assert.equal(vip.body.fauxModelId, null)
+      assert.ok(!vip.text.includes('SECRET_REAL_KEY'))
+    } finally { await srv.app.close({ timeoutMs: 500 }) }
+  })
+})
