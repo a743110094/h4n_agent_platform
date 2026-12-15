@@ -51,6 +51,10 @@ export const state = reactive({
 
   models: [],
   modelId: '',
+  /** 最近一次刷新看到的模型生效模式（faux | db | platform | direct）。空串 = 还没取过 */
+  modelMode: '',
+  /** 之前明确选择的模型在刷新后已不可用/失权，必须重新选择才能继续 */
+  modelNeedsReselect: false,
   user: null,
 
   /**

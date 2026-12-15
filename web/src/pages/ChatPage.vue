@@ -162,6 +162,7 @@ function usePrompt(prompt) {
 
         <div v-if="state.models.length" class="select-wrap">
           <select :value="state.modelId" title="选择模型" @change="setModel($event.target.value)">
+            <option v-if="!state.modelId" value="" disabled>请重新选择模型</option>
             <!--
               有管理员起的名字就显示名字（LLM_MODE=db 那条路上才有），否则显示模型 id。
               `title` 里始终是 id：换模型排查问题时要报的是 id，不是"生产 Claude"。

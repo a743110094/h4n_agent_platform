@@ -350,8 +350,11 @@ export const api = {
    * 路径是 `/v1/compact` 而不是 `/v1/sessions/:key/compact`：那个前缀把剩下的
    * 整段都当 sessionKey 解析（同一个理由让会话搜索去了 `/v1/search`）。
    */
-  compactSession: (sessionKey = 'main', instructions = '') =>
-    request('/v1/compact', { method: 'POST', body: { sessionKey, ...(instructions ? { instructions } : {}) } }),
+  compactSession: (sessionKey = 'main', instructions = '', model = '') =>
+    request('/v1/compact', {
+      method: 'POST',
+      body: { sessionKey, ...(instructions ? { instructions } : {}), ...(model ? { model } : {}) },
+    }),
 
   /**
    * 管理员接口。前端画不画入口由 `/v1/auth/me` 回的 `account.role` 决定，

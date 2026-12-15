@@ -24,6 +24,7 @@ import { hideBanner } from './ui.js'
 import { clearDraft, openSession, refreshSessions } from './sessions.js'
 import { refreshArtifacts } from './artifacts.js'
 import { loadMemory } from './app.js'
+import { resolveModelForAction } from './models.js'
 
 /* ═══════════════ 发送与流式 ═══════════════ */
 
@@ -67,52 +68,63 @@ function pushBlock(live, block) {
   return live.blocks[live.blocks.length - 1]
 }
 
+let sending = false
+
 export async function send() {
   const typed = state.draft.trim()
   const attachments = state.attachments.slice()
   const context = state.composerContext
-  if ((!typed && !attachments.length) || state.live) return
+  if ((!typed && !attachments.length) || state.live || sending) return
 
-  /**
-   * 引用上下文在**这一刻**才拼进正文。
-   *
-   * 发出去的是完整提示词（模型要那些标记才知道改哪儿），而界面上留下的是
-   * "一句话 + 一枚 chip" —— 两者形状不同是有意的，折回来的规则见 parsePickedElement。
-   */
-  const prompt = context ? composeElementPrompt({ ...context, instruction: typed }) : typed
+  sending = true
+  try {
+    const chosen = await resolveModelForAction()
+    // 刷新失败或假模型转真模型后无可恢复的明确选择：不投默认模型、不清草稿、不发请求
+    if (!chosen.ok) return
 
-  state.draft = ''
-  state.attachments = []
-  state.composerContext = null
-  state.composerError = ''
-  clearDraft(state.activeKey) // 已经发出去了，草稿不该再留着
-  hideBanner()
+    /**
+     * 引用上下文在**这一刻**才拼进正文。
+     *
+     * 发出去的是完整提示词（模型要那些标记才知道改哪儿），而界面上留下的是
+     * "一句话 + 一枚 chip" —— 两者形状不同是有意的，折回来的规则见 parsePickedElement。
+     */
+    const prompt = context ? composeElementPrompt({ ...context, instruction: typed }) : typed
 
-  state.turns.push({
-    role: 'user',
-    text: typed,
-    images: 0,
-    files: attachments,
-    element: context ? { label: context.pick.label, info: '', html: context.pick.html } : null,
-    timestamp: Date.now(),
-  })
+    state.draft = ''
+    state.attachments = []
+    state.composerContext = null
+    state.composerError = ''
+    clearDraft(state.activeKey) // 已经发出去了，草稿不该再留着
+    hideBanner()
 
-  await driveRun({
-    start: (onFrame, signal) => streamChat(
-      {
-        prompt,
-        sessionKey: state.activeKey,
-        model: state.modelId || undefined,
-        // 只在会话第一轮生效，服务端以存储里的归属为准
-        projectId: state.projectId,
-        // 同上：已有会话的 agent 在服务端钉死了（见会话表的 agent_id / agent_version）
-        agentId: state.agentId,
-        attachments: attachments.map(toWire),
-        signal,
-      },
-      onFrame,
-    ),
-  })
+    state.turns.push({
+      role: 'user',
+      text: typed,
+      images: 0,
+      files: attachments,
+      element: context ? { label: context.pick.label, info: '', html: context.pick.html } : null,
+      timestamp: Date.now(),
+    })
+
+    await driveRun({
+      start: (onFrame, signal) => streamChat(
+        {
+          prompt,
+          sessionKey: state.activeKey,
+          model: chosen.modelId || undefined,
+          // 只在会话第一轮生效，服务端以存储里的归属为准
+          projectId: state.projectId,
+          // 同上：已有会话的 agent 在服务端钉死了（见会话表的 agent_id / agent_version）
+          agentId: state.agentId,
+          attachments: attachments.map(toWire),
+          signal,
+        },
+        onFrame,
+      ),
+    })
+  } finally {
+    sending = false
+  }
 }
 
 /**
