@@ -156,7 +156,8 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 | code | HTTP | 语义 | 前端处理 |
 |---|---|---|---|
 | `invalid_values` | 400 | 缺必填 / 类型不符 / enum 越界 / 未声明字段 / 取消时带 values | 可修复：保留草稿，`details.fieldErrors` 逐字段标红 |
-| `interaction_consumed` | 409 | 已提交或已取消（含并发输家、重放） | 转只读失效 |
+| `interaction_consumed` | 409 | 已确定消费（含工具已执行、提交或取消已保存后的重放） | 转只读失效 |
+| `run_busy` | 409 | 同一交互仍被临时预留（含原子抢占时的并发冲突），结果未确认 | 保留草稿，不置失效；确认恢复为 pending 后再重试 |
 | `interaction_not_found` | 404 | 不存在或属于其他用户 | 转只读失效（不区分"不存在/不是你的"） |
 | `forbidden` | 403 | 同一用户但不是这条会话 | 转只读失效 |
 | `schema_changed` | 409 | skill-params：技能声明/内容 hash 变了；交互已置 `invalidated` | 转只读失效，提示重新填写 |
