@@ -28,7 +28,7 @@ function installBrowser() {
 
 const cells = installBrowser()
 const { state } = await import('../src/stores/app.js')
-const { loadModels, setModel, send, compactCurrentSession } = await import('../src/stores/app.js')
+const { loadModels, setModel, send, compactCurrentSession, explicitModelId } = await import('../src/stores/app.js')
 
 function json(status, payload) {
   const text = JSON.stringify(payload)
@@ -78,7 +78,7 @@ function backend(initial = {}) {
   globalThis.fetch = async (url, init = {}) => {
     const method = init.method || 'GET'
     const body = init.body ? JSON.parse(init.body) : undefined
-    const call = { url, method, body }
+    const call = { url, method, body, username: init.headers['X-Username'] }
     server.calls.push(call)
     if (url === '/healthz') {
       return json(200, { ok: true, llmMode: server.faux ? 'faux' : 'db', authMode: 'dev', features: { memory: false, runResume: false, artifacts: false } })
@@ -89,7 +89,7 @@ function backend(initial = {}) {
       else if (server.gates.length) await server.gates.shift()()
       if (server.failModels) return json(502, { message: '目录刷新失败' })
       const payload = server.modelsPayload()
-      return json(200, { ...payload, user: { username: 'dev' }, stale: server.stale || payload.stale === true })
+      return json(200, { ...payload, user: { username: call.username }, stale: server.stale || payload.stale === true })
     }
     if (url === '/v1/chat/stream' && method === 'POST') {
       return sse([
@@ -116,7 +116,7 @@ function deferred() {
 
 async function freshPage(server, { saved = '', mode = 'real', healthMode } = {}) {
   cells.clear()
-  if (saved) cells.set('ap.model', saved)
+  cells.set('ap.devUsername', 'dev')
   state.health = { llmMode: healthMode || (server.faux ? 'faux' : 'db'), authMode: 'dev', features: { memory: false, runResume: false, artifacts: false } }
   Object.assign(state, {
     features: { memory: false, runResume: false, artifacts: false },
@@ -144,6 +144,7 @@ async function freshPage(server, { saved = '', mode = 'real', healthMode } = {})
     view: 'chat',
   })
   await loadModels()
+  if (saved) setModel(saved)
 }
 
 const posts = (server, path) => server.calls.filter((call) => call.method === 'POST' && call.url === path)
@@ -209,7 +210,7 @@ test('旧页面真→假→真：聊天转假用 fauxModelId，保留明确选�
   assert.equal(posts(server, '/v1/chat/stream').length, 1)
   assert.equal(posts(server, '/v1/chat/stream')[0].body.model, 'fake-real-id')
   assert.equal(state.modelId, 'fake-real-id')
-  assert.equal(cells.get('ap.model'), 'real-b', '假模型期间不覆盖用户明确选过的真实模型')
+  assert.equal(explicitModelId(), 'real-b', '假模型期间不覆盖用户明确选过的真实模型')
 
   server.faux = false
   server.models = [{ id: 'real-a', name: 'Real A' }, { id: 'real-b', name: 'Real B' }]
@@ -313,7 +314,7 @@ test('显式指定模型压缩：真→假传 fauxModelId，切回真只在明�
   assert.deepEqual(modelCalls(server).map((call) => call.url), ['/v1/models?refresh=1'])
   assert.equal(posts(server, '/v1/compact').length, 1)
   assert.deepEqual(posts(server, '/v1/compact')[0].body, { sessionKey: 's1', model: 'ap-dev' })
-  assert.equal(cells.get('ap.model'), 'real-b')
+  assert.equal(explicitModelId(), 'real-b')
 
   server.faux = false
   resetCalls(server)
@@ -554,6 +555,60 @@ test('压缩等待期间切会话/账号：立即取消压缩请求且不污染�
     assert.equal(posts(server, '/v1/compact').length, 0, `${label}: 取消压缩`)
     assert.equal(state.compacting, false, `${label}: 不残留压缩中`)
   }
+})
+
+test('同源另一页换号或退出：刷新前和延迟期间均取消聊天、默认和显式压缩', async () => {
+  for (const [action, selected] of [[send, true], [compactCurrentSession, true], [compactCurrentSession, false]]) {
+    for (const delayed of [false, true]) {
+      for (const change of [
+        () => cells.set('ap.devUsername', 'other'),
+        () => cells.delete('ap.authToken'),
+        () => cells.set('ap.authToken', 'replacement'),
+      ]) {
+        const server = backend({ faux: false })
+        await freshPage(server)
+        cells.set('ap.authToken', 'initial')
+        await loadModels()
+        if (selected) setModel('real-b')
+        resetCalls(server)
+        state.draft = '仅 A'
+        const file = { id: 'a', name: 'a.txt', kind: 'document', size: 1, text: 'A' }
+        state.attachments = [file]
+        const gate = deferred()
+        server.autoGate = () => gate.promise
+        if (!delayed) change()
+        const pending = action()
+        if (delayed) change()
+        gate.resolve()
+        await pending
+        assert.deepEqual(server.calls.map(c => [c.url, c.username]), delayed ? [['/v1/models?refresh=1', 'dev']] : [])
+        assert.equal(state.draft, '仅 A')
+        assert.deepEqual(state.attachments, [file])
+        assert.equal(state.compacting, false)
+      }
+    }
+  }
+})
+
+test('其他页的旧全局值不能覆盖本页选择；新账号从假切真也不能继承', async () => {
+  const server = backend({ faux: false })
+  await freshPage(server, { saved: 'real-b' })
+  cells.set('ap.model', 'real-a')
+  state.draft = 'A'
+  await send()
+  assert.deepEqual(posts(server, '/v1/chat/stream').map(c => [c.username, c.body.model]), [['dev', 'real-b']])
+  cells.set('ap.devUsername', 'other')
+  state.account = { username: 'other' }
+  server.faux = true
+  await loadModels()
+  server.faux = false
+  resetCalls(server)
+  state.draft = 'B'
+  await send()
+  await compactCurrentSession()
+  assert.deepEqual(server.calls.map(c => [c.url, c.username]), Array(2).fill(['/v1/models?refresh=1', 'other']))
+  assert.equal(state.draft, 'B')
+  assert.match(state.banner, /重新选择/)
 })
 
 test('压缩重复点击只发一次；切走期间旧压缩结果不写回新会话', async () => {

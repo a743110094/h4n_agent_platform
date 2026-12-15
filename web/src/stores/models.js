@@ -9,7 +9,7 @@
  * 的值不是用户的明确选择 —— 假模型切回真模型时把它当成选择恢复，等于静默换了模型。
  *
  * 所以这里把四件事分开：
- *   - localStorage 里的 `MODEL_KEY`：用户**明确**选过的真实模型（默认值不写盘）
+ *   - 当前页面登录期间用户明确选过的真实模型，不继承其他页面或旧全局记录
  *   - `state.models` / `state.modelId`：服务端同一次 /v1/models 响应给出的可用清单与当前选择
  *   - `state.modelMode`：同一次响应顶层的 `faux`（假模式 'faux' / 真模式 'real'）
  *   - `state.modelNeedsReselect`：明确选择在刷新后不可用/失权，必须重新选择才能继续
@@ -22,13 +22,31 @@
  *   - 模式/清单错配、缺失字段、stale 缓存或请求失败：不修改模式、不盲发
  *   - 未指定模型的压缩由调用方按 `explicit` 决定不传 `model`，保留服务端原语义与权限检查
  */
-import { api } from '../lib/api.js'
-import { MODEL_KEY, state } from './state.js'
+import { api, captureIdentity } from '../lib/api.js'
+import { state } from './state.js'
 import { reportLoadError, showBanner } from './ui.js'
 
-/** 用户明确选过的真实模型 ID。没选过时返回空串，默认值不算明确选择。 */
+let pageIdentity
+let pageUsername
+let choice = ''
+
+export function resetModelIdentity() {
+  pageIdentity = null
+  pageUsername = ''
+  choice = ''
+}
+
+export function currentModelIdentity() {
+  if (pageIdentity?.current() && !state.needLogin && pageUsername &&
+      state.user?.username === pageUsername && (!state.account || state.account.username === pageUsername)) {
+    return pageIdentity
+  }
+  showBanner('登录身份已变化，请刷新页面后再试')
+  return null
+}
+
 export function explicitModelId() {
-  return localStorage.getItem(MODEL_KEY) || ''
+  return state.user?.username === pageUsername ? choice : ''
 }
 
 function hasModel(models, id) {
@@ -83,8 +101,12 @@ function readSavedChoice(models) {
  * 启动时读取模型清单：模式、清单与假模型 ID 都只认这一次响应，不拼接 /healthz。
  */
 export async function loadModels() {
+  resetModelIdentity()
+  const identity = captureIdentity()
+  pageIdentity = identity
   try {
-    const data = await api.models()
+    const data = await api.models(false, identity)
+    if (pageIdentity !== identity || !identity.current()) return false
     const parsed = validateModelResponse(data)
     if (!parsed.ok) {
       state.models = []
@@ -95,25 +117,13 @@ export async function loadModels() {
       return false
     }
     applyAccess(parsed)
-    const saved = readSavedChoice(parsed.models)
-    if (parsed.faux) {
-      // 假模型清单里只有假模型；用户原来明确选过的真模型仍然留在盘上
-      state.modelId = parsed.fauxModelId
-      state.modelNeedsReselect = false
-    } else if (saved) {
-      state.modelId = saved
-      state.modelNeedsReselect = false
-    } else if (explicitModelId()) {
-      // 明确选过的模型已经不在可用清单里：不静默退回默认模型
-      state.modelId = ''
-      state.modelNeedsReselect = true
-    } else {
-      state.modelId = parsed.models[0]?.id || ''
-      state.modelNeedsReselect = false
-    }
+    pageUsername = parsed.user?.username
     state.user = parsed.user
+    state.modelId = parsed.faux ? parsed.fauxModelId : parsed.models[0]?.id || ''
+    state.modelNeedsReselect = false
     return true
   } catch (error) {
+    if (pageIdentity !== identity || !identity.current()) return false
     state.models = []
     state.modelId = ''
     state.modelMode = ''
@@ -131,16 +141,20 @@ export async function loadModels() {
  * 用户明确换了一个真实模型。假模型期间清单里只有假模型，不覆盖之前明确选过的真模型。
  */
 export function setModel(id) {
+  if (!currentModelIdentity() || !hasModel(state.models, id)) return
   state.modelId = id
   state.modelNeedsReselect = false
-  if (state.modelMode !== 'faux') localStorage.setItem(MODEL_KEY, id)
+  if (state.modelMode === 'real') choice = id
 }
 
 async function fetchModelAccess(refresh) {
   try {
-    const data = await api.models(refresh)
+    const identity = currentModelIdentity()
+    if (!identity) return { ok: false }
+    const data = await api.models(refresh, identity)
+    if (identity !== pageIdentity || identity !== currentModelIdentity()) return { ok: false }
     const parsed = validateModelResponse(data)
-    if (!parsed.ok) return parsed
+    if (parsed.ok && parsed.user?.username !== pageUsername) return invalid('账号不一致')
     return parsed
   } catch (error) {
     if (error?.status === 401 || error?.redirecting) return { ok: false, silent: true }

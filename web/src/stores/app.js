@@ -266,7 +266,7 @@ export function openMenuItem(item) {
 /* ═══════════════ 模型 / 技能 / 身份 ═══════════════ */
 
 export { loadModels, setModel, refreshModelAccess, resolveModelForAction, explicitModelId } from './models.js'
-import { loadModels } from './models.js'
+import { loadModels, resetModelIdentity } from './models.js'
 
 export async function loadSkills() {
   try {
@@ -480,6 +480,7 @@ export async function resendActivationCode(username) {
 }
 
 export function logout() {
+  resetModelIdentity()
   setAuthToken('')
   state.needLogin = true
   state.user = null

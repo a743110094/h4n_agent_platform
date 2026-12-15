@@ -18,7 +18,6 @@
  */
 import { reactive } from 'vue'
 
-export const MODEL_KEY = 'ap.model'
 export const PROJECT_KEY = 'ap.projectId'
 /** 新对话默认用哪个 agent。与项目一样是“持续选择”，不是每次新建再选一遍的参数 */
 export const AGENT_KEY = 'ap.agentId'

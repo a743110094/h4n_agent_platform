@@ -24,7 +24,7 @@ import { hideBanner } from './ui.js'
 import { clearDraft, openSession, refreshSessions } from './sessions.js'
 import { refreshArtifacts } from './artifacts.js'
 import { loadMemory } from './app.js'
-import { resolveModelForAction } from './models.js'
+import { currentModelIdentity, resolveModelForAction } from './models.js'
 import { captureOwner, isComposerCurrent } from './ownership.js'
 
 /* ═══════════════ 发送与流式 ═══════════════ */
@@ -92,6 +92,8 @@ export async function send() {
     const chosen = await resolveModelForAction({ isCurrent: stillMine })
     // 等待期间换了会话/账号/项目/智能体，或继续编辑/改了附件：取消且不碰当前草稿
     if (!chosen.ok || !stillMine() || activeSend !== ticket || state.live) return
+    const identity = currentModelIdentity()
+    if (!identity) return
 
     /**
      * 引用上下文在**这一刻**才拼进正文。
@@ -122,6 +124,7 @@ export async function send() {
         {
           prompt,
           sessionKey: owner.activeKey,
+          identity,
           model: chosen.modelId || undefined,
           // 只在会话第一轮生效，服务端以存储里的归属为准
           projectId: owner.projectId,

@@ -25,7 +25,7 @@ import { showBanner, reportLoadError } from './ui.js'
 import { refreshArtifacts, syncSessionArtifacts } from './artifacts.js'
 import { setAgent as syncAgentSelection } from './agents.js'
 import { resumeActiveRun } from './chat.js'
-import { resolveModelForAction } from './models.js'
+import { currentModelIdentity, resolveModelForAction } from './models.js'
 import { captureOwner, isOwnerCurrent, onOwnerChange } from './ownership.js'
 
 /**
@@ -335,9 +335,11 @@ export async function compactCurrentSession() {
     // 刷新失败 / 必须重选 / 等待期间归属已变：不携带旧模型、不盲发、不弹提示
     if (!chosen.ok || !stillMine() || activeCompact !== ticket || state.live) return false
     // 用户明确选过模型才发送 model；未指定模型保持原语义（不传 model，由服务端按当前模式选默认）
-    const result = await api.compactSession(key, '', chosen.explicit ? chosen.modelId : '')
+    const identity = currentModelIdentity()
+    if (!identity) return false
+    const result = await api.compactSession(key, '', chosen.explicit ? chosen.modelId : '', identity)
     // 请求飞行途中用户切走了：这份结果已经不属于当前会话，别去动它的历史
-    if (!stillMine() || activeCompact !== ticket) return false
+    if (!stillMine() || activeCompact !== ticket || !identity.current()) return false
     await openSession(key)
     if (activeCompact !== ticket || !stillMine()) return false
     showBanner(
