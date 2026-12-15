@@ -313,15 +313,19 @@ function draftValue(item) {
   return item.secret ? '' : (item.value ?? '')
 }
 function isOn(item) { return String(draftValue(item)) === 'true' }
-function isDirty(item) {
-  const draft = drafts.value[item.code]
-  return draft !== undefined && draft !== String(item.value)
-}
 function canSave(item) {
   const draft = drafts.value[item.code]
   return draft !== undefined && draft !== String(item.value) && (!item.secret || Boolean(String(draft).trim()))
 }
+/** 未保存标记必须与“能否保存”同口径，否则敏感项输完再清空会显示待保存却无法保存。 */
+function isDirty(item) {
+  return canSave(item)
+}
 function setDraft(item, value) {
+  if (item.secret && value === '') {
+    delete drafts.value[item.code]
+    return
+  }
   drafts.value[item.code] = value
 }
 function toggleBool(item) {
@@ -363,8 +367,15 @@ function describeBytes(value) {
   return `${value} 字节`
 }
 
+function secretConfigured(item) {
+  return Boolean(item.value) || Boolean(item.hasValue)
+}
+
 function fieldHint(item) {
-  if (item.secret) return item.value ? '已配置，输入新值后保存即可替换' : '尚未配置'
+  if (item.secret) {
+    if (item.unreadable) return '已配置，但当前密钥无法解密，输入新值后保存即可替换'
+    return secretConfigured(item) ? '已配置，输入新值后保存即可替换' : '尚未配置'
+  }
   if (item.type !== 'int') return ''
   const raw = draftValue(item)
   if (raw === '' || raw === null || raw === undefined) return ''
@@ -382,7 +393,10 @@ function fieldHint(item) {
 }
 
 function placeholderFor(item) {
-  if (item.secret) return item.value ? '已配置，输入新值以替换' : '输入敏感配置值'
+  if (item.secret) {
+    if (item.unreadable) return '已配置但无法解密，输入新值以替换'
+    return secretConfigured(item) ? '已配置，输入新值以替换' : '输入敏感配置值'
+  }
   if (item.maxItems) return `逗号分隔，最多 ${item.maxItems} 项`
   if (item.type === 'list') return '逗号分隔多个值'
   if (/issuer|uri|url|origins/.test(item.code)) return 'https://…'
