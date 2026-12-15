@@ -219,6 +219,8 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
         switch (type) {
           case 'run_start':
             live.runId = data.runId
+            // 服务端已确认此键，即使首轮尚未落库，刷新也能按地址续接。
+            if (data.sessionKey === state.activeKey && state.features.runResume) state.pendingNew = false
             break
           case 'model':
             live.meta = data.id
@@ -471,39 +473,14 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
   return rejection
 }
 
-/**
- * 刷新页面之后，把这条会话上**还在跑**的那一轮接回来。
- *
- * 为什么需要它：会话正文要等一轮**结束**才落库，所以刷新之后拉回来的历史里
- * 根本没有正在生成的这一轮。不问一句的话，用户看到的是"我刚发的那句话之后
- * 就没了"—— 而服务端其实一直在跑，token 也一直在烧。
- *
- * 只接**这条会话**的，且只接还没跑完的：刚跑完的那些正文已经落库，
- * 历史里就有，再接一遍会让同一段回答出现两次。
- *
- * 整段吞掉异常：接不回来是个可以接受的降级（历史还在，用户重发一次就是），
- * 而为它弹一条报错只会让人以为是自己刚才那句话出了问题。
- */
-export async function resumeActiveRun(sessionKey, checkpoint) {
-  if (!state.features.runResume || state.live) return false
-  try {
-    const { runs = [] } = await api.runs(sessionKey)
-    const live = runs.find((run) => !run.done)
-    if (!live) return false
-
-    // 飞行途中用户又切走了：这一轮已经不属于当前会话
-    if (state.activeKey !== sessionKey || state.live) return false
-
-    const from = resumeOffset(live, checkpoint)
-    await driveRun({
-      runId: live.runId,
-      from,
-      start: (onFrame, signal) => resumeRun({ runId: live.runId, from, signal }, onFrame),
-    })
-    return true
-  } catch {
-    return false
-  }
+/** 只接会话查询选中的那一轮。不能 await 整条流，否则历史会一直显示加载中。 */
+export function resumeActiveRun(run, checkpoint) {
+  const from = resumeOffset(run, checkpoint)
+  return driveRun({
+    runId: run.runId,
+    from,
+    start: (onFrame, signal) => resumeRun({ runId: run.runId, from, signal }, onFrame),
+  })
 }
 
 /**

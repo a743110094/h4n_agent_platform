@@ -81,7 +81,7 @@ export function parsePath(pathname = location.pathname) {
  *
  * 新对话回 `/` 而不是 `/c/<新键>`：那个键这时候只存在于前端，
  * 复制出去别人打不开，刷新自己也回不来 —— 一个只有当事人那一个标签页认得的地址，
- * 不该出现在地址栏里。第一条消息发出去、会话落库之后（pendingNew 转 false），
+ * 不该出现在地址栏里。服务端确认可续接或会话落库之后（pendingNew 转 false），
  * 这里自然就换成真地址了。
  */
 export function pathFor(state) {

@@ -14,6 +14,7 @@ import { test, describe, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { loadSessionRun, resumeOffset } from '../web/src/lib/resume-offset.js'
 
 const webSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/src')
 const api = await import(pathToFileURL(path.join(webSrc, 'lib/api.js')).href)
@@ -64,6 +65,44 @@ afterEach(() => {
   globalThis.performance = originalPerformance
 })
 
+describe('首轮刷新', () => {
+  const run = { sessionKey: 'chat', runId: 'r', done: false, lastSeq: 8 }
+  const missing = Object.assign(new Error('missing'), { status: 404 })
+  const absent = async () => { throw missing }
+  const load = (runs, getSession = absent, current = () => true) =>
+    loadSessionRun({ getSession, runs: async () => ({ runs }) }, 'chat', true, current)
+
+  test('未落库时只接唯一匹配的活动流，不猜其它会话或重放已结束的流', async () => {
+    const result = await load([run])
+    assert.equal(result.run.runId, 'r')
+    assert.equal(resumeOffset(result.run, result.detail?.checkpoint), 0)
+    for (const runs of [[], [{ ...run, sessionKey: 'other' }], [{ ...run, done: true }],
+      [{ ...run, truncated: true }], [run, { ...run, runId: 'other' }]]) {
+      await assert.rejects(load(runs), missing)
+    }
+  })
+
+  test('查询间刚结束时重读历史；已有断点只续尾帧', async () => {
+    const stored = { checkpoint: { runId: 'r', seq: 7 }, messages: [{ text: '完成' }] }
+    for (const initial of [null, { checkpoint: { runId: 'old', seq: 7 } }]) {
+      let reads = 0
+      const result = await load([{ ...run, done: true }], async () => ++reads === 1 ? initial || absent() : stored)
+      assert.deepEqual(result, { detail: stored })
+      assert.equal(reads, 2)
+    }
+    const result = await load([run], async () => stored)
+    assert.equal(resumeOffset(result.run, result.detail.checkpoint), 7)
+  })
+
+  test('查询期间切换会话后不启动迟到的活动流', async () => {
+    let active = true
+    const result = await loadSessionRun({ getSession: absent, runs: async () => {
+      active = false
+      return { runs: [run] }
+    } }, 'chat', true, () => active)
+    assert.equal(result.run, undefined)
+  })
+})
 describe('SSE 断点', () => {
   test('id: 那一行会被解析出来，作为第三个参数交给上层', async () => {
     globalThis.fetch = async (url, init) => {

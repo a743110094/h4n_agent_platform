@@ -25,6 +25,7 @@ import { showBanner, reportLoadError } from './ui.js'
 import { refreshArtifacts, syncSessionArtifacts } from './artifacts.js'
 import { setAgent as syncAgentSelection } from './agents.js'
 import { resumeActiveRun } from './chat.js'
+import { loadSessionRun } from '../lib/resume-offset.js'
 
 /**
  * 待发附件按会话分开存。
@@ -34,6 +35,7 @@ import { resumeActiveRun } from './chat.js'
  * 而"关掉浏览器之后附件还在"并不是谁真正需要的东西。
  */
 const attachmentDrafts = new Map()
+let sessionLoadId = 0
 /** 引用上下文也按会话存：切走再切回来，那枚 chip 该还在 */
 const contextDrafts = new Map()
 
@@ -261,23 +263,21 @@ export async function openSession(key, { keepView = false } = {}) {
    */
   state.pendingNew = !findSession(key)
   state.loadingSession = true
+  // 同一键也可能 A → B → A；只允许最后一次打开的请求接管页面。
+  const loadId = ++sessionLoadId
+  const current = () => state.activeKey === key && sessionLoadId === loadId
   try {
-    const detail = await api.getSession(key)
-    // 请求飞行途中用户又切走了：这份历史已经不属于当前会话，丢掉
-    if (state.activeKey !== key) return false
-    state.turns = toTurns(detail.messages || [])
+    const { detail, run } = await loadSessionRun(api, key, state.features.runResume, current)
+    if (!current() || state.live) return true
+    if (detail) {
+      syncAgentSelection(detail.agentId)
+      state.turns = toTurns(detail.messages || [])
+    }
     state.pendingNew = false
-    // 选择器跟着这条会话的角色走：它显示的是"现在在跟谁说话"，
-    // 而这条对话的角色是当年钉下来的（后端不会再改）
-    syncAgentSelection(detail.agentId)
-    /**
-     * 历史归位之后，看看这条会话上还有没有正在跑的一轮要接回来。
-     * **不 await** —— 那是一条可能挂着好几分钟的流，await 它等于让
-     * "切到这条会话"这个动作一直转圈。
-     */
-    resumeActiveRun(key, detail.checkpoint)
+    if (run) resumeActiveRun(run, detail?.checkpoint)
     return true
   } catch (error) {
+    if (!current() || state.live) return true
     if (error.status !== 404) {
       reportLoadError('会话加载失败', error)
       return false
@@ -286,7 +286,7 @@ export async function openSession(key, { keepView = false } = {}) {
     state.pendingNew = true
     return false
   } finally {
-    if (state.activeKey === key) state.loadingSession = false
+    if (current()) state.loadingSession = false
   }
 }
 
@@ -343,6 +343,7 @@ export function startNewSession() {
   state.view = 'chat'
   saveDraft()
   state.activeKey = newSessionKey()
+  state.loadingSession = false
   state.pendingNew = true
   state.turns = []
   // 新会话名下还没有作品，本地过滤自然得到空列表
