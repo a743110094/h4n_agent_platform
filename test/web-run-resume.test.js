@@ -92,6 +92,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
       posts++
       if (posts === 1) throw new TypeError('offline')
       if (posts === 2) return new globalThis.Response('{}', { status: 503 })
+      if (posts === 3) return sseResponse([{ event: 'run_start', data: { runId: 'r' } }, { event: 'error', data: { genuiRolledBack: true, message: 'save failed' } }])
       return sseResponse([{ event: 'run_start', data: { runId: 'r' } }, { event: 'error', data: { message: 'model failed' } }])
     }
     if (url.endsWith('/sessions/s')) {
@@ -101,7 +102,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
     return globalThis.Response.json({ sessions: [] })
   }
   assert.equal(await loadModels(), true)
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     assert.equal((await send()).ok, false)
     assert.equal(block.status, 'pending')
   }
@@ -109,7 +110,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
   if (!cancel) assert.equal(block.submittedValues.tags, 'x'.repeat(199) + '…')
   assert.equal((await send()).ok, false)
-  assert.deepEqual([posts, reads], [3, 2])
+  assert.deepEqual([posts, reads], [4, 2])
   const unknown = { ...block, status: 'pending' }
   globalThis.fetch = async url => {
     if (url.startsWith('/v1/models')) return models()

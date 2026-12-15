@@ -285,7 +285,8 @@ export function createRunService({
     if (!genuiEnabledFor(config, username) || !genuiStore) {
       throw new GenuiRejection('genui_disabled', '当前部署未启用 GenUI')
     }
-    const interactionId = String(answer?.interactionId || '')
+    const interactionId = answer?.interactionId
+    if (typeof interactionId !== 'string') throw new GenuiRejection('invalid_values', 'interactionId 必须是字符串')
     if (!interactionId) throw new GenuiRejection('interaction_not_found', '缺少 interactionId')
     const record = await genuiStore.get({ username, interactionId })
     if (!record) throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
@@ -397,6 +398,7 @@ export function createRunService({
      * 要传给 execute 的本轮用户消息（`{"genuiAnswer":{…}}`）。失败：抛 AppError，
      * `details` 带 `code` 与 `fieldErrors`（invalid_values 可修复；其余转只读失效）。
      *
+     * 以下规则仅适用于答案已保存的情况；未保存时按 consumedBy 退回本次消费。
      * 消费后 execute 失败（并发满/模型报错）不回滚：交互已被用户确认，重新提交
      * 只会得到 interaction_consumed。这是有意的——"最多执行一次"优先于"失败可重试"。
      */
@@ -431,6 +433,7 @@ export function createRunService({
     /**
      * 提交已在跑起来之前被拒（准入失败）时把交互退回 pending，允许重试。
      * 只在 execute 一个帧都没发出时由 HTTP 层调用 —— 跑起来之后的失败不回滚。
+     * 这里仅指 HTTP 层的回滚；启动后、保存前的失败由 execute 自行退回。
      */
     async releaseGenuiAnswer({ subject, sessionKey = 'main', interactionId, consumedBy }) {
       return genuiStore.revertConsumption({ username: subject.username, interactionId, sessionKey, consumedBy })
@@ -543,6 +546,8 @@ export function createRunService({
        */
       let modelErrorMessage = ''
       const unsaved = new Set()
+      let started = false
+      let historySaved = false
       let failed = false
       const invalidate = interactionId => genuiStore.consume({ username, sessionKey, interactionId, action: 'submit', invalidReason: 'history_not_saved' })
       const startedAt = Date.now()
@@ -560,7 +565,6 @@ export function createRunService({
             triggeredBy: task.triggeredBy || '',
           } : {}),
         })
-        emit('run_start', { runId, sessionKey })
 
         /**
          * 这一轮只在这一处取一次凭据、只在这里做一次真假路由决定。
@@ -592,6 +596,8 @@ export function createRunService({
            */
           maxTokensField: llm.maxTokensField || policy.llm?.maxTokensField || '',
         })
+        emit('run_start', { runId, sessionKey })
+        started = true
         emit('model', { id: model.id, baseUrl: model.baseUrl, contextWindow: model.contextWindow, stale: access.stale })
 
         // 沙盒会话在这里创建而不是在 runTurn 里：工具（如 workstation_browser）也要用它，
@@ -712,7 +718,10 @@ export function createRunService({
 
         const result = await runTurn({
           createdInteractions: unsaved,
-          onSaved: () => unsaved.clear(),
+          onSaved: () => {
+            historySaved = true
+            unsaved.clear()
+          },
           getFrameSeq: () => lastSeq,
           runId,
           username,
@@ -947,7 +956,14 @@ export function createRunService({
         for (const id of unsaved) await invalidate(id).catch(err => runLogger.warn('表单失效失败', { message: err.message }))
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
         diagnostics?.finish(runId, error.code || 'INTERNAL', error.message)
-        emit('error', { runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable) })
+        const rollback = genuiSource && started && !historySaved
+          ? await genuiStore.revertConsumption({ username, sessionKey, ...genuiSource })
+            .catch(err => runLogger.warn('退回表单失败', { message: err.message }))
+          : null
+        emit('error', {
+          runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable),
+          ...(rollback?.ok ? { genuiRolledBack: true } : {}),
+        })
         throw error
       } finally {
         release(username, runId)

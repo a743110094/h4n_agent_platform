@@ -175,6 +175,7 @@ describe('GenUI 场景端到端', () => {
     })
     await server.listen(0)
     base = `http://127.0.0.1:${server.server.address().port}`
+    return broker
   }
 
   afterEach(async () => {
@@ -213,8 +214,8 @@ describe('GenUI 场景端到端', () => {
   /** requestId 每个响应都不同，比"历史重放结果一致"时要刨掉它 */
   const stripRequestId = ({ requestId: _ignored, ...rest }) => rest
 
-  for (const cancel of [true, false]) test(`上下文失败回滚，启动后失败不回滚 cancel=${cancel}`, async () => {
-    await setup()
+  for (const cancel of [true, false]) test(`上下文、最终选模、保存失败均退回，保存成功后只读 cancel=${cancel}`, async () => {
+    const broker = await setup()
     scriptModel([() => callRenderUi({ kind: 'clarification', title: '确认', fields: [
       { name: 'topic', label: '主题', type: 'string', required: true },
     ] })])
@@ -227,10 +228,24 @@ describe('GenUI 场景端到端', () => {
     assert.equal((await postStream(body)).status, 500)
     sessions.load = load
     assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
+    const access = broker.getLlmAccess
+    let calls = 0
+    broker.getLlmAccess = async () => ++calls === 1 ? access() : { models: cancel ? [] : [{ model: 'other' }] }
+    const denied = await postStream({ ...body, model: 'test-model' })
+    assert.equal(denied.status, 400)
+    assert.equal(denied.json.details.code, 'run_not_started')
+    assert.equal(calls, 2)
+    broker.getLlmAccess = access
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
+    const save = sessions.save
     sessions.save = async () => { throw new Error('after start') }
     const retry = await postStream(body)
     assert.equal(retry.frames[0].event, 'run_start')
     assert.equal(retry.frames.at(-1).event, 'error')
+    assert.equal(retry.frames.at(-1).data.genuiRolledBack, true)
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
+    sessions.save = save
+    assert.equal((await postStream(body)).frames.at(-1).event, 'final')
     assert.equal((await postStream(body)).status, 409)
   })
 
@@ -324,6 +339,13 @@ describe('GenUI 场景端到端', () => {
     const first = await postStream({ prompt: 'go', sessionKey })
     const { interactionId } = first.frames.find(f => f.event === 'genui').data
     const genuiAnswer = { interactionId, ...(cancel ? { cancelled: true } : { values: { topic: 'ok' } }) }
+    for (const id of [[interactionId], 1, null, { interactionId }]) {
+      const invalid = await postStream({ sessionKey, genuiAnswer: { ...genuiAnswer, interactionId: id } })
+      assert.equal(invalid.status, 400)
+      assert.equal(invalid.json.details.code, 'invalid_values')
+    }
+    const cleared = await fetch(`${base}/v1/sessions/${sessionKey}`, { method: 'PATCH', body: JSON.stringify({ title: '' }) })
+    assert.equal(cleared.status, 200)
     const bad = await postStream({ sessionKey, genuiAnswer, attachments: [{ kind: 'document', name: 'a.txt', text: '内容' }] })
     assert.equal(bad.status, 400)
     assert.equal(bad.json.details.code, 'invalid_values')
@@ -333,6 +355,7 @@ describe('GenUI 场景端到端', () => {
     const history = await getHistory(sessionKey)
     assert.equal(findCard(history, interactionId).genui.status, cancel ? 'cancelled' : 'submitted')
     assert.deepEqual(history.messages.filter(m => m.genuiAnswer).map(m => m.genuiAnswer), [genuiAnswer])
+    assert.equal((await sessions.load({ username: 'zhangsan', sessionKey })).title, '')
   })
 
   for (const phase of ['consume', 'save']) test(`来源卡在 ${phase} 后删除，旧答案不重建或污染同键新会话`, async () => {

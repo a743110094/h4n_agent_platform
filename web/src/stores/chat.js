@@ -340,6 +340,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
             break
           case 'error':
             live.error = data.message || '执行失败'
+            if (isRejection && data.genuiRolledBack) rejection = { code: 'busy', message: live.error }
             break
           /**
            * 服务端说"接不上了"：缓冲撑爆过，中间少了帧。
@@ -576,7 +577,7 @@ async function answerGenui(block, answer) {
   if (rejection) {
     const code = rejection.details?.code || rejection.code || ''
     const fieldErrors = rejection.details?.fieldErrors || {}
-    if (rejection.status === 429 || code === 'run_busy' || code === 'run_not_started' ||
+    if (rejection.status === 429 || code === 'busy' || code === 'run_busy' || code === 'run_not_started' ||
         (rejection.status === 400 && !rejection.details?.code)) {
       return { ok: false, code: 'busy', message: rejection.message }
     }

@@ -264,6 +264,11 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：重选前不
   const answer = () => cancel ? cancelGenuiInteraction(block) : submitGenuiAnswer(block, values)
   server.faux = false
   resetCalls(server)
+  const realModels = server.models
+  server.models = []
+  assert.equal((await answer()).ok, false)
+  assert.equal(state.modelNeedsReselect, true)
+  server.models = realModels
   assert.equal((await answer()).ok, false)
   assert.equal(state.modelNeedsReselect, true)
   assert.equal(block.status, 'pending')

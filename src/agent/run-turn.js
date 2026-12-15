@@ -497,7 +497,7 @@ export async function runTurn({
       entryCount: entries.length,
       // 只是个候选标题：store 只在这条会话还没有标题时采纳它（用户改过名的不覆盖）。
       // 只发了附件、一个字没写时退回文件名 —— 总好过一条叫"未命名会话"的记录。
-      title: deriveTitle(prompt || attachments.map((item) => item.name).join('、')),
+      title: genuiSource ? '' : deriveTitle(prompt || attachments.map((item) => item.name).join('、')),
     })
 
     onSaved?.()
