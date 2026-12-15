@@ -72,7 +72,13 @@ export function toPublicGroup(record) {
   }
 }
 
-export function createGroupStore({ storage, logger = console }) {
+/**
+ * @param {object} [params.audit] 管理操作审计（src/audit/operations.js）。传了的话，
+ *   **每一次真的改变了额度的 update 都会记一笔**（逐字段：总额度与每日额度各是一条）。
+ *   两个额度分开记而不是合成一条"改了额度"：它们回答的是两个不同的问题
+ *   （累计预算 vs 每天几点归零），而合成之后 read 的人看不出到底动了哪一个。
+ */
+export function createGroupStore({ storage, logger = console, audit = null }) {
   requireStorage(storage, 'createGroupStore')
   const map = storage.globalMap(COLLECTION)
 
@@ -101,6 +107,31 @@ export function createGroupStore({ storage, logger = console }) {
     if (!Number.isFinite(value) || value < 0) throw new Error(`${label}要填一个不小于 0 的整数（0 = 不限）`)
     if (!Number.isSafeInteger(Math.floor(value))) throw new Error(`${label}太大了`)
     return Math.floor(value)
+  }
+
+  /**
+   * 记一笔额度变更。
+   *
+   * 只有**值真的变了**才写：`PATCH { tokenQuota: 0 }` 打在一个本来就"不限"的分组上
+   * 不是一次变更。缺操作者时不写（理由同 user-store.recordChange）。
+   */
+  async function recordQuota({ actor, id, name, field, before, after }) {
+    if (!audit) return
+    if (!actor?.id) {
+      logger.warn?.('额度变更缺少操作者，审计记录未写', { id, field })
+      return
+    }
+    await audit.record({
+      operatorId: actor.id,
+      operatorName: actor.name || actor.id,
+      objectType: 'group_quota',
+      objectId: id,
+      objectName: name || id,
+      action: 'quota_change',
+      // field 只可能是这两个之一，直接当键名用 —— before/after 是扁平结构
+      before: { [field]: before },
+      after: { [field]: after },
+    })
   }
 
   /**
@@ -201,7 +232,14 @@ export function createGroupStore({ storage, logger = console }) {
       return toPublicGroup(record)
     },
 
-    async update(id, { name, description, isDefault, tokenQuota, dailyTokenQuota }) {
+    /**
+     * 局部更新。
+     *
+     * 额度的**旧值**从 `map.update` 的当前记录里读（不是先 get 一次再改）：
+     * 与 user-store 那几个方法同一个理由 —— 中间那一刻有并发窗口，
+     * 记下来的 before 可能不是真的 before。
+     */
+    async update(id, { name, description, isDefault, tokenQuota, dailyTokenQuota }, { actor = null } = {}) {
       const key = String(id || '')
       const patch = { updatedAt: Date.now() }
       if (name !== undefined) patch.name = assertName(name)
@@ -210,10 +248,26 @@ export function createGroupStore({ storage, logger = console }) {
       if (tokenQuota !== undefined) patch.tokenQuota = assertQuota(tokenQuota, '总额度')
       if (dailyTokenQuota !== undefined) patch.dailyTokenQuota = assertQuota(dailyTokenQuota, '每日额度')
 
-      const updated = await map.merge(key, patch)
+      /** 变更前的那两个数，在写的时候顺手取到 */
+      const before = {}
+      const updated = await map.update(key, (current) => {
+        before.tokenQuota = Number(current.tokenQuota) || 0
+        before.dailyTokenQuota = Number(current.dailyTokenQuota) || 0
+        before.name = current.name
+        return { ...current, ...patch }
+      })
       if (!updated) return null
       if (patch.isDefault) await clearDefaultExcept(key)
-      return toPublicGroup(updated)
+      const group = toPublicGroup(updated)
+      if (audit && actor?.id) {
+        for (const field of ['tokenQuota', 'dailyTokenQuota']) {
+          const next = patch[field]
+          // undefined = 这次请求没带这个字段（不是"改成 undefined"），跳过
+          if (next === undefined || next === before[field]) continue
+          await recordQuota({ actor, id: key, name: group.name, field, before: before[field], after: next })
+        }
+      }
+      return group
     },
 
     /**

@@ -16,7 +16,9 @@
  * 组件的 import，而那与本次拆分要解决的问题无关。
  */
 import { api } from '../lib/api.js'
+import { auditFilterParams, pageAuditEvents } from '../lib/audit.js'
 import { state } from './state.js'
+import { refreshAdminMenu } from './menu.js'
 
 /* ── 管理员控制台 ── */
 
@@ -378,25 +380,276 @@ export function setUserGroup(username, groupId) {
   )
 }
 
-/** 切页。每一页第一次进来才取数，来回切不重复请求 */
-export async function refreshAudit() {
-  state.adminAuditLoading = true
+/* ── 审计台账 ── */
+
+/**
+ * 两种模式的取数入口。**共用同一条路径**，只有模式不同：
+ * 筛选参数、页码、列表写入都必须落在自己那一个槽里，否则切一次页签就会
+ * 把另一种模式看到一半的东西冲掉（见 state.js 里 adminAudit* 那一段）。
+ */
+
+const auditSeq = { operations: 0, taskRuns: 0, settings: 0 }
+/** 文本筛选的防抖计时器，也是按模式分的：切页签不该取消另一种模式正在等的输入 */
+const auditTimers = { operations: 0, taskRuns: 0, settings: 0 }
+/** 只有这几个键是"一边打一边筛"的；下拉与时间一改就该立刻出结果 */
+const AUDIT_TEXT_KEYS = new Set(['operator', 'object', 'taskId', 'actor'])
+/** 三种模式的合法取值。写成一个函数，是因为下面每一处都要把外来值收口 */
+const AUDIT_MODES = new Set(['operations', 'taskRuns', 'settings'])
+
+function auditMode() {
+  const mode = state.adminAuditMode
+  return AUDIT_MODES.has(mode) ? mode : 'operations'
+}
+
+/**
+ * @param {object} [extra] 额外分页参数。`settings` 只用它传 `limit`（旧接口是
+ *   游标分页，不认 page / pageSize —— 见 lib/audit.js:auditFilterParams）
+ */
+function auditParams(mode, extra = {}) {
+  return auditFilterParams(mode, state.adminAuditFilters[mode], {
+    page: state.adminAuditPage[mode],
+    pageSize: state.adminAuditPageSize,
+    ...extra,
+  })
+}
+
+async function loadAudit(mode) {
+  const seq = ++auditSeq[mode]
+  state.adminAuditLoading[mode] = true
+  state.adminAuditNote[mode] = ''
+  state.adminAuditNoteWarn[mode] = false
   try {
-    const data = await api.adminListAudit(state.adminAuditFilters)
-    state.adminAuditEvents = data.events || []
+    if (mode === 'settings') {
+      /**
+       * 系统配置走旧 `/v1/admin/audit`：**游标分页、回 `{ events }`、没有 total**。
+       *
+       * 翻页不维护游标栈：一次把"到当前页为止"的前缀取回来（`page * pageSize + 1`，
+       * 多要一条当哨兵），再在前端切片。代价是翻到第 3 页会重取前 40 条 ——
+       * 而配置变更是低频操作，这个代价远小于为"上一页"维护一整叠游标
+       * （还得处理筛选变化时的失效）。服务端把 limit 压在 200，
+       * 所以第 10 页之后取不满前缀，那时 hasNext 会算成 false，翻页自然停住。
+       *
+       * 切片是 lib/audit.js:pageAuditEvents，纯函数、有单测。
+       */
+      const page = state.adminAuditPage[mode]
+      const wanted = page * state.adminAuditPageSize + 1
+      const data = await api.adminListAudit(auditParams('settings', { limit: Math.min(wanted, 200) }))
+      if (seq !== auditSeq[mode]) return
+      const { items, hasNext } = pageAuditEvents(data?.events, page, state.adminAuditPageSize)
+      state.adminAuditItems[mode] = items
+      state.adminAuditHasNext.settings = hasNext
+      /**
+       * 没有 total。只能给一个下界（前面的页 × 每页条数 + 本页条数），
+       * 界面在 settings 模式下不画"共 N 条" —— 编一个精确数字比不画更糟。
+       */
+      state.adminAuditTotal[mode] = (page - 1) * state.adminAuditPageSize + items.length
+      state.adminAuditLoaded[mode] = true
+      return
+    }
+    const data = mode === 'taskRuns'
+      ? await api.adminListAuditTaskRuns(auditParams(mode))
+      : await api.adminListAuditOperations(auditParams(mode))
+    // 连点筛选时后发的请求可能先回来：序号对不上就把这一份丢掉，
+    // 否则界面会停在"上一次筛选"的结果上，而输入框里写的是新的条件
+    if (seq !== auditSeq[mode]) return
+    state.adminAuditItems[mode] = data?.items || []
+    state.adminAuditTotal[mode] = Number(data?.total) || 0
+    // 服务端会把自己的页码回来（第一页与越界夹取）：以它为准，界面上的"第 x/y 页"才和表一致
+    if (Number.isFinite(Number(data?.page)) && Number(data.page) > 0) state.adminAuditPage[mode] = Number(data.page)
+    state.adminAuditLoaded[mode] = true
   } catch (error) {
-    state.adminNote = `审计记录加载失败：${error.message}`
-    state.adminNoteWarn = true
+    if (seq !== auditSeq[mode]) return
+    /**
+     * 失败**不清列表**：把已经看到的几行抹掉，界面就变成"这段时间没有记录"，
+     * 而那和"查询失败了"是完全不同的两件事。
+     */
+    state.adminAuditNote[mode] = `审计记录加载失败：${error.message}`
+    state.adminAuditNoteWarn[mode] = true
   } finally {
-    state.adminAuditLoading = false
+    if (seq === auditSeq[mode]) state.adminAuditLoading[mode] = false
   }
+}
+
+export function refreshAuditOperations() {
+  return loadAudit('operations')
+}
+
+export function refreshAuditTaskRuns() {
+  return loadAudit('taskRuns')
+}
+
+/** 系统配置变更（读旧 /v1/admin/audit 的 ap_audit_event） */
+export function refreshAuditSettings() {
+  return loadAudit('settings')
+}
+
+/** 刷新当前模式。顶栏那个刷新按钮用它 —— 与"切页签"不同，它总是重新取一次 */
+export function refreshAudit() {
+  return loadAudit(auditMode())
+}
+
+/**
+ * 切子页签。**只在第一次进入时请求** —— 来回切不该重复打接口，
+ * 尤其是管理员正在两张表之间对照着看的时候。
+ */
+export async function setAuditMode(mode) {
+  const next = AUDIT_MODES.has(mode) ? mode : 'operations'
+  state.adminAuditMode = next
+  state.adminAuditOpen = ''
+  state.adminAuditDetailError = ''
+  if (!state.adminAuditLoaded[next]) await loadAudit(next)
+}
+
+/** 翻页。加载中不重复发，越界（<1）直接忽略 */
+export async function setAuditPage(page) {
+  const mode = auditMode()
+  if (state.adminAuditLoading[mode]) return
+  const next = Math.floor(Number(page) || 0)
+  if (next < 1 || next === state.adminAuditPage[mode]) return
+  state.adminAuditPage[mode] = next
+  await loadAudit(mode)
+}
+
+/**
+ * 改一个筛选条件。**页码一律回到 1** —— 停在第 3 页上换筛选条件，
+ * 换出来的结果常常不足 3 页，那时页面会显得像"没有记录"。
+ *
+ * 文本输入压 250ms（与 setUserSearch 同一个节奏），下拉与时间立即请求。
+ */
+export async function setAuditFilter(mode, key, value) {
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
+  state.adminAuditFilters[target][key] = value
+  state.adminAuditPage[target] = 1
+  clearTimeout(auditTimers[target])
+  if (AUDIT_TEXT_KEYS.has(key)) {
+    auditTimers[target] = setTimeout(() => { loadAudit(target) }, 250)
+    return
+  }
+  await loadAudit(target)
+}
+
+/** 查询/重置：不走防抖，把当前筛选立刻发出去（重置也用它，因为空筛选就是"全部"） */
+export function submitAuditFilters(mode) {
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
+  clearTimeout(auditTimers[target])
+  state.adminAuditPage[target] = 1
+  return loadAudit(target)
+}
+
+export function resetAuditFilters(mode) {
+  const target = AUDIT_MODES.has(mode) ? mode : 'operations'
+  const blank = target === 'taskRuns'
+    ? { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
+    : target === 'settings'
+      ? { actor: '', action: '', from: '', to: '' }
+      : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+  for (const key of Object.keys(blank)) state.adminAuditFilters[target][key] = blank[key]
+  return submitAuditFilters(target)
+}
+
+/**
+ * 展开一条详情。`kind` 就是模式名（operations / taskRuns）。
+ *
+ * 点已展开的那一行 = 收起。命中缓存直接显示；没有才请求。
+ * 失败**不写缓存**，所以再点一次就是重试 —— 详情可能因为后端还没部署那条路由
+ * 而暂时取不到，那不是一条该被记住的"空详情"。
+ */
+export async function openAuditDetail(kind, id) {
+  const mode = AUDIT_MODES.has(kind) ? kind : 'operations'
+  /**
+   * 系统配置行**没有详情接口**：旧 `/v1/admin/audit` 一次就把整条记录（含
+   * `metadata` / `ipAddress` / `requestId`）回来了，没有第二段要取的东西。
+   * 所以这一种模式只做展开/收起，不发请求 —— 发出去会打到
+   * `/v1/admin/audit/operations/{id}` 上，把一条 ap_audit_event 的 id
+   * 当成台账主键去查，结果是一个莫名其妙的 404。
+   */
+  if (mode === 'settings') {
+    const openKey = `${mode}:${id}`
+    state.adminAuditDetailError = ''
+    state.adminAuditOpen = state.adminAuditOpen === openKey ? '' : openKey
+    return
+  }
+  const openKey = `${mode}:${id}`
+  /**
+   * 再点同一行：**已经取到详情才收起**。取失败过的那一条再点一次是**重试** ——
+   * 那正是界面上那句「可再点一次详情重试」的意思；点一下只把行收起来的话，
+   * 用户得先收起再展开，而那时错误提示已经不见了。
+   */
+  const cached = Boolean(state.adminAuditDetail[mode][id])
+  if (state.adminAuditOpen === openKey && cached) {
+    state.adminAuditOpen = ''
+    state.adminAuditDetailError = ''
+    return
+  }
+  state.adminAuditOpen = openKey
+  state.adminAuditDetailError = ''
+  if (cached) return
+  state.adminAuditDetailLoading = openKey
+  try {
+    const detail = mode === 'taskRuns'
+      ? await api.adminGetAuditTaskRun(id)
+      : await api.adminGetAuditOperation(id)
+    state.adminAuditDetail[mode][id] = detail || {}
+  } catch (error) {
+    state.adminAuditDetailError = `详情加载失败：${error.message}`
+  } finally {
+    // 只关自己那一条的转圈：中间可能已经展开了另一行
+    if (state.adminAuditDetailLoading === openKey) state.adminAuditDetailLoading = ''
+  }
+}
+
+/** 收起详情。清展开态与错误；**缓存留着**（再点开不用重取） */
+export function closeAuditDetail() {
+  state.adminAuditOpen = ''
+  state.adminAuditDetailError = ''
+}
+
+/**
+ * 登出时把审计台账整个归零。
+ *
+ * 与账号清单同一个理由：换一个账号登录进来，不该先看到上一个人筛出来的那一屏，
+ * 更不该看到详情缓存里带着的字段值。模式回到默认的「管理操作」。
+ */
+export function resetAuditState() {
+  for (const mode of AUDIT_MODES) {
+    clearTimeout(auditTimers[mode])
+    auditSeq[mode] = 0
+    state.adminAuditFilters[mode] = mode === 'taskRuns'
+      ? { taskId: '', taskType: '', status: '', operator: '', startTime: '', endTime: '' }
+      : mode === 'settings'
+        ? { actor: '', action: '', from: '', to: '' }
+        : { operator: '', objectType: '', object: '', action: '', startTime: '', endTime: '' }
+    state.adminAuditItems[mode] = []
+    state.adminAuditTotal[mode] = 0
+    state.adminAuditPage[mode] = 1
+    state.adminAuditLoaded[mode] = false
+    state.adminAuditLoading[mode] = false
+    state.adminAuditNote[mode] = ''
+    state.adminAuditNoteWarn[mode] = false
+    state.adminAuditDetail[mode] = {}
+  }
+  state.adminAuditHasNext.settings = false
+  state.adminAuditMode = 'operations'
+  state.adminAuditOpen = ''
+  state.adminAuditDetailLoading = ''
+  state.adminAuditDetailError = ''
 }
 
 export async function setAdminTab(tab) {
   state.adminTab = tab
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
-  if (tab === 'audit') await refreshAudit()
+  /**
+   * 审计页：进来先看当前模式那一份。另两种模式等切过去时才取
+   * （见 setAuditMode），所以这里不能把三种都打一遍。
+   */
+  if (tab === 'audit' && !state.adminAuditLoaded[auditMode()]) await refreshAudit()
   if (tab === 'settings') await refreshSettings()
+  /**
+   * 菜单页是单一份短清单（没有分页），一次取完就够了。
+   * 每次进来都取也可以（六条记录），但“只第一次取”与其他页一致 —— 不一致的
+   * 行为会让人以为这里有实时性，于是有人开始频繁切页来看它。
+   */
+  if (tab === 'menu' && !state.adminMenu.length) await refreshAdminMenu()
   /**
    * 模型页和分组页**互相需要对方的清单**：模型要按分组勾可用范围，
    * 分组要显示"这个组能用几个模型"。所以进任一页都把两份都备齐，
@@ -415,22 +668,39 @@ function settingsPending() {
 function applySettings(data) {
   if (!Array.isArray(data?.items)) throw new Error('服务端未返回配置清单')
   state.adminSettings = data.items
+  state.adminSettingsMeta = data.meta || null
 }
 
-export async function refreshSettings() {
+export async function refreshSettings({ reloadCache = false } = {}) {
   if (settingsPending()) return
   state.adminSettingsLoading = true
   state.adminSettingsNote = ''
   state.adminSettingsNoteWarn = false
   try {
-    const data = await api.adminListSettings()
-    applySettings(data)
+    if (reloadCache) await api.adminRefreshSettings()
+    applySettings(await api.adminListSettings())
+    if (reloadCache) {
+      await refreshSettingsFeatures()
+      state.adminSettingsNote = '配置已刷新并应用'
+    }
   } catch (error) {
-    state.adminSettingsNote = `系统设置加载失败：${error.message}`
+    if (error.payload?.meta) state.adminSettingsMeta = error.payload.meta
+    state.adminSettingsNote = `系统设置${reloadCache ? '刷新' : '加载'}失败：${error.message}`
     state.adminSettingsNoteWarn = true
   } finally {
     state.adminSettingsLoading = false
   }
+}
+
+async function refreshSettingsFeatures() {
+  try {
+    const health = await api.health()
+    state.health = health
+    state.features = health.features || {}
+  } catch (error) {
+    return ` · 更新导航失败：${error.message}`
+  }
+  return ''
 }
 
 export async function saveSetting(code, value) {
@@ -441,10 +711,47 @@ export async function saveSetting(code, value) {
   try {
     const data = await api.adminSetSetting(code, value)
     applySettings(data)
-    state.adminSettingsNote = '已保存'
+    state.adminSettingsNote = '已保存' + await refreshSettingsFeatures()
     return true
   } catch (error) {
     state.adminSettingsNote = `保存失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
+}
+
+export async function clearSetting(code) {
+  if (settingsPending()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    const data = await api.adminClearSetting(code)
+    applySettings(data)
+    state.adminSettingsNote = '已清除配置'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `清除失败：${error.message}`
+    state.adminSettingsNoteWarn = true
+    return false
+  } finally {
+    state.adminSettingsBusy = false
+  }
+}
+
+export async function testSettingsEmail(to) {
+  if (settingsPending() || !to.trim()) return false
+  state.adminSettingsBusy = true
+  state.adminSettingsNote = ''
+  state.adminSettingsNoteWarn = false
+  try {
+    await api.adminTestEmail(to.trim())
+    state.adminSettingsNote = '测试邮件已发送'
+    return true
+  } catch (error) {
+    state.adminSettingsNote = `测试邮件发送失败：${error.message}`
     state.adminSettingsNoteWarn = true
     return false
   } finally {
@@ -460,7 +767,7 @@ export async function resetSetting(code) {
   try {
     const data = await api.adminResetSetting(code)
     applySettings(data)
-    state.adminSettingsNote = '已恢复默认值'
+    state.adminSettingsNote = '已恢复默认值' + await refreshSettingsFeatures()
     return true
   } catch (error) {
     state.adminSettingsNote = `恢复失败：${error.message}`

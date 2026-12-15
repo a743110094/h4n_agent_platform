@@ -187,7 +187,8 @@ function cleanContent(patch) {
  */
 export function createAgentStore({ config, storage, logger = console }) {
   requireStorage(storage, 'createAgentStore')
-  const enabled = config.agents?.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().agents?.enabled !== false
 
   const market = storage.globalMap('agent_market')
   const settings = storage.globalMap('agent_market_settings')
@@ -240,7 +241,7 @@ export function createAgentStore({ config, storage, logger = console }) {
   }
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     async publish({ username, agentId, version }) {
       const id = sourceId(agentId)

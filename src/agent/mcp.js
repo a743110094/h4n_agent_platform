@@ -1,14 +1,26 @@
 import path from 'node:path'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createCodemodeExtension, createMcpExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent'
 import { cleanServers } from '../mcp/validate.js'
 
 // Keep the transport on the same SDK version as pi's client. pi-mcp is pi's
-// private ESM dependency, not a top-level application dependency.
-const transportModule = new URL('../node_modules/@earendil-works/pi-mcp/dist/index.js', import.meta.resolve('@earendil-works/pi-coding-agent'))
+// private ESM dependency, not a top-level application dependency. npm hoists it
+// to the root node_modules when pi-coding-agent pins the same exact version;
+// older layouts nested it under pi-coding-agent.
+const piPackageRoot = new URL('../', import.meta.resolve('@earendil-works/pi-coding-agent'))
+const nestedPiMcp = new URL('node_modules/@earendil-works/pi-mcp/dist/index.js', piPackageRoot)
+const transportModule = existsSync(fileURLToPath(nestedPiMcp))
+  ? nestedPiMcp
+  : new URL(import.meta.resolve('@earendil-works/pi-mcp'))
 
 export function excludedHostTools(customTools) {
   return ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls'].filter(name => !customTools.some(t => t.name === name))
 }
+
+// pi 1.10 only resolves exposure aliases for configs it loads from mcp.json;
+// entries handed to createMcpExtension() via loadConfig() are taken as-is.
+const normalizeExposure = value => (value === 'codemode-deferred' ? 'codemode' : value)
 
 export function toMcpEntries(mcpServers, allowedUrls, logger) {
   try {
@@ -16,7 +28,13 @@ export function toMcpEntries(mcpServers, allowedUrls, logger) {
     return Object.entries(clean).filter(([, entry]) => entry.enabled !== false).map(([name, entry]) => {
       // Do not let tenant headers select proxy routes, virtual hosts, etc.
       if (Object.keys(entry.headers ?? {}).some(k => !/^(authorization|x-api-key)$/i.test(k))) throw new Error('unsupported header')
-      return { name, config: { exposure: 'direct', ...entry }, source: 'ap-mcp-config', scope: 'global' }
+      const { exposure, toolExposure, ...rest } = entry
+      const config = {
+        ...rest,
+        exposure: normalizeExposure(exposure ?? 'direct'),
+        ...(toolExposure ? { toolExposure: Object.fromEntries(Object.entries(toolExposure).map(([tool, mode]) => [tool, normalizeExposure(mode)])) } : {}),
+      }
+      return { name, config, source: 'ap-mcp-config', scope: 'global' }
     })
   } catch {
     logger?.warn?.('MCP configuration rejected by runtime policy')

@@ -92,7 +92,7 @@ src/
 | `/c/<sessionKey>` | 某一条对话 |
 | `/artifacts`、`/artifacts/<id>` | 作品库；带 id 的直接摊开那一份 |
 | `/market` | 作品市场。**访客也能直接打开**（那时候是不带侧栏的独立页） |
-| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` |
+| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` / `audit`（审计台账） |
 | `/connectors` | 生态连接器 |
 | `/memory` | 记忆管理 |
 | `/skills` | 技能目录（企业内部 / 外部市场来源） |

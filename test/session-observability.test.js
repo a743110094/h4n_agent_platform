@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { PrismaClient } from '@prisma/client'
 import { createRunDiagnostics } from '../src/telemetry/run-diagnostics.js'
+import { createPrismaClient } from '../src/persistence/prisma.js'
 
 test('session refresh, partial coverage, stable pagination and owner/session isolation', { skip: !process.env.OBSERVABILITY_TEST_DATABASE }, async () => {
-  const db = new PrismaClient(), prefix = randomUUID(), owner = `${prefix}-a`, other = `${prefix}-b`
+  const db = createPrismaClient({ config: { database: { url: process.env.DATABASE_URL } }, logger: console }), prefix = randomUUID(), owner = `${prefix}-a`, other = `${prefix}-b`
   const service = createRunDiagnostics(db, console), startedAt = new Date()
   const get = (user, key, params = {}) => service.session(user, key, new URLSearchParams(params))
   try {

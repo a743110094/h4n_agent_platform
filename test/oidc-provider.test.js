@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { buildAuthUrl, handleCallback, clearDiscoveryCache } from '../src/identity/oidc.js'
+import { buildAuthUrl, handleCallback, clearDiscoveryCache, errorLogFields } from '../src/identity/oidc.js'
 
 const issuer = 'https://provider.invalid'
 const clientId = 'test-client'
@@ -27,7 +27,8 @@ test('OIDC authorization and callback with a controlled provider', async t => {
         tokenRequests.push(new URLSearchParams(init.body))
         const now = Math.floor(Date.now() / 1000)
         const claims = { iss: issuer, aud: clientId, iat: now, exp: now + 300, nonce,
-          sub: 'subject', email: 'test@example.invalid', preferred_username: 'tester' }
+          sub: 'subject', email: 'test@example.invalid', preferred_username: 'tester',
+          nickname: '测试员', employee_no: 'E001' }
         const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(claims)}`
         const signature = sign('RSA-SHA256', Buffer.from(payload), key.privateKey)
         if (corruptSignature) signature[0] ^= 1
@@ -55,12 +56,13 @@ test('OIDC authorization and callback with a controlled provider', async t => {
       // Behind a proxy, the incoming URL need not have the registered origin or path.
       const currentUrl = new URL('http://internal.invalid/callback')
       currentUrl.search = new URLSearchParams({ code: 'test-code', state: scenario === 'state' ? 'wrong-state' : auth.state })
-      const result = handleCallback({ ...config, ...auth, currentUrl })
+      const result = handleCallback({ ...config, ...auth, nicknameClaim: 'nickname', idClaim: 'sub', currentUrl })
       if (scenario === 'success') {
         const identity = await result
         assert.equal(identity.sub, 'subject')
         assert.equal(identity.email, 'test@example.invalid')
-        assert.equal(identity.preferredUsername, 'tester')
+        assert.equal(identity.nickname, '测试员')
+        assert.equal(identity.oidcId, 'subject')
         assert.equal(identity.claims.nonce, nonce)
       } else {
         await assert.rejects(result, err => new RegExp(scenario, 'i').test(`${err.message} ${err.cause?.message}`))
@@ -73,4 +75,31 @@ test('OIDC authorization and callback with a controlled provider', async t => {
       }
     })
   }
+})
+
+test('token 端点报错时摊平出 error/description/status，不只留一句笼统 message', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  t.mock.method(globalThis, 'fetch', async url => {
+    switch (String(url)) {
+      case `${issuer}/.well-known/openid-configuration`:
+        return Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/keys` })
+      case `${issuer}/keys`:
+        return Response.json({ keys: [] })
+      case `${issuer}/token`:
+        return Response.json({ error: 'unauthorized_client', error_description: 'Invalid client or Invalid client credentials' }, { status: 401 })
+      default: throw new Error(`unexpected provider request: ${url}`)
+    }
+  })
+  const auth = await buildAuthUrl(config)
+  const currentUrl = new URL(`${redirectUri}?code=test-code&state=${encodeURIComponent(auth.state)}`)
+  const error = await handleCallback({ ...config, ...auth, currentUrl }).then(() => null, e => e)
+  const fields = errorLogFields(error)
+  assert.equal(fields.errName, 'ResponseBodyError')
+  assert.equal(fields.oauthError, 'unauthorized_client')
+  assert.equal(fields.oauthErrorDescription, 'Invalid client or Invalid client credentials')
+  assert.equal(fields.status, 401)
+  // message 本身不含这些信息 —— 只记 message 就是这个用例要防住的那种日志
+  assert.doesNotMatch(fields.err, /unauthorized_client/)
 })

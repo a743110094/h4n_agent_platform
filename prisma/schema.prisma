@@ -19,7 +19,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 model ConnectorAllowedUrl {
@@ -170,6 +169,10 @@ model AuditEvent {
   @@map("ap_audit_event")
 }
 
+/// 任务台账（定时任务 / 异步 run 的执行记录）。
+///
+/// 管理审计的「任务运行」视图直接读这张表，不另建一套（见 src/audit/task-runs.js）：
+/// 运行主表本来就记着状态、起止时间与错误码，缺的只是"这是哪条任务、谁触发的"。
 model CloudTaskRun {
   runId          String    @id @map("run_id") @db.VarChar(64)
   username       String    @db.VarChar(64)
@@ -184,15 +187,60 @@ model CloudTaskRun {
   startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
   endedAt        DateTime? @map("ended_at") @db.Timestamptz(3)
 
+  traceId        String?   @map("trace_id") @db.VarChar(128)
+  /// 审计视图用：任务类别（scheduled / cloud）。空 = 不是任务运行（普通对话）。
+  taskType       String?   @map("task_type") @db.VarChar(16)
+  /// 任务 id：定时任务是 cron id。与 task_type 一起决定"这一行算不算任务运行"。
+  taskId         String?   @map("task_id") @db.VarChar(64)
+  /// 任务名（写入时快照）。任务改名或被删之后，历史运行仍要显示当时那个名字。
+  taskName       String?   @map("task_name") @db.VarChar(255)
+  /// 触发者：'schedule'（到点自动跑）或触发人的 username（手动执行一次）。
+  triggeredBy    String?   @map("triggered_by") @db.VarChar(64)
+  events         RunEvent[]
+
   // Effective chat agent at run start: '' = platform preset, NULL = non-chat or legacy/unknown.
   chatAgentId    String?   @map("chat_agent_id") @db.VarChar(128)
   @@index([username, chatAgentId], map: "idx_owner_chat_agent")
   @@index([username, startedAt(sort: Desc)], map: "idx_username_started")
   @@index([scheduleId, startedAt(sort: Desc)], map: "idx_schedule")
-  traceId        String?   @map("trace_id") @db.VarChar(128)
-  events         RunEvent[]
-
+  @@index([taskType, startedAt(sort: Desc)], map: "idx_task_type_started")
+  @@index([taskId, startedAt(sort: Desc)], map: "idx_task_id_started")
+  @@index([status, startedAt(sort: Desc)], map: "idx_status_started")
   @@map("ap_cloud_task_run")
+}
+
+/// 管理操作审计台账：每次**成功**的账号 / 分组变更一行，只追加不更新。
+///
+/// 与 ap_audit_event 的分工：那张表记"谁调用了哪个接口"（登录、分享、增删），
+/// 这张表记"谁的什么东西从什么变成了什么"。后者要能按对象反查（"这个账号被谁改过"），
+/// 所以对象类型 / 对象 id / 动作各自成列，而不是塞进 metadata 的 JSON 里。
+///
+/// before / after 是**扁平的结构化字段**（键 = 字段名），不是整份账号记录：
+/// 整份记录里有 passwordHash 与 salt，落进来就是把口令派生结果复制到另一张表。
+/// 写入前的脱敏在 src/audit/sanitize.js。
+model AdminAuditOperation {
+  id           BigInt   @id @default(autoincrement())
+  /// 操作者。id 是 username（本系统没有独立数字 id），name 是写入时的显示名快照。
+  operatorId   String   @map("operator_id") @db.VarChar(64)
+  operatorName String   @map("operator_name") @db.VarChar(128)
+  /// account | account_role | account_status | account_group | group_quota
+  objectType   String   @map("object_type") @db.VarChar(32)
+  objectId     String   @map("object_id") @db.VarChar(128)
+  /// 对象名快照：账号名 / 分组名。对象后来改名或被删，历史记录不跟着变。
+  objectName   String   @map("object_name") @db.VarChar(255)
+  /// role_change | disable | enable | group_change | quota_change
+  action       String   @db.VarChar(32)
+  /// 只有成功变更才写；留着这一列是为了将来"失败也记"时不用改表。
+  result       String   @default("success") @db.VarChar(16)
+  before       Json?    @db.JsonB
+  after        Json?    @db.JsonB
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt(sort: Desc)], map: "idx_admin_audit_created")
+  @@index([operatorId, createdAt(sort: Desc)], map: "idx_admin_audit_operator")
+  @@index([objectType, objectId, createdAt(sort: Desc)], map: "idx_admin_audit_object")
+  @@index([action, createdAt(sort: Desc)], map: "idx_admin_audit_action")
+  @@map("ap_admin_audit_operation")
 }
 
 model RunEvent {
@@ -225,4 +273,12 @@ model SystemSetting {
 
   @@unique([module, code], map: "uk_module_code")
   @@map("system_settings")
+}
+
+/// 单例版本，同事务随 system_settings 变更递增。
+model SystemSettingRevision {
+  id      Int    @id @default(1)
+  version BigInt @default(0)
+
+  @@map("system_settings_revision")
 }

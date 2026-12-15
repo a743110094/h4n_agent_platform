@@ -194,14 +194,14 @@ function toPublic(record) {
 
 export function createArtifactStore({ config, storage, logger = console }) {
   requireStorage(storage, 'createArtifactStore')
-  const settings = config.artifacts || {}
-  const enabled = settings.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
   const limits = {
-    /** 单个版本**所有文件加起来**的上限 */
-    maxBytes: settings.maxBytes ?? 512 * 1024,
-    maxVersions: settings.maxVersions ?? 20,
-    maxFiles: settings.maxFiles ?? 40,
+    get maxBytes() { return currentConfig().artifacts?.maxBytes ?? 512 * 1024 },
+    get maxVersions() { return currentConfig().artifacts?.maxVersions ?? 20 },
+    get maxFiles() { return currentConfig().artifacts?.maxFiles ?? 40 },
   }
+  const isEnabled = () => currentConfig().artifacts?.enabled !== false
+
 
   /**
    * 元信息走 map，正文走 blobs。
@@ -216,13 +216,13 @@ export function createArtifactStore({ config, storage, logger = console }) {
   }
   const blobs = storage.blobs
 
-  function assertBudget(files) {
-    if (files.length > limits.maxFiles) {
-      throw new Error(`文件数 ${files.length} 超过上限 ${limits.maxFiles}`)
+  function assertBudget(files, { maxBytes, maxFiles }) {
+    if (files.length > maxFiles) {
+      throw new Error(`文件数 ${files.length} 超过上限 ${maxFiles}`)
     }
     const bytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf8'), 0)
-    if (bytes > limits.maxBytes) {
-      throw new Error(`全部文件共 ${bytes} 字节，超过单版上限 ${limits.maxBytes} 字节`)
+    if (bytes > maxBytes) {
+      throw new Error(`全部文件共 ${bytes} 字节，超过单版上限 ${maxBytes} 字节`)
     }
     return bytes
   }
@@ -235,7 +235,11 @@ export function createArtifactStore({ config, storage, logger = console }) {
    * 点开旧版本时才会暴露出来。
    */
   async function commitVersion({ username, record, files, note }) {
-    const totalBytes = assertBudget(files)
+    const currentLimits = currentConfig().artifacts || {}
+    const maxBytes = currentLimits.maxBytes ?? 512 * 1024
+    const maxFiles = currentLimits.maxFiles ?? 40
+    const maxVersions = currentLimits.maxVersions ?? 20
+    const totalBytes = assertBudget(files, { maxBytes, maxFiles })
     const n = (record.version || 0) + 1
 
     // 路径在这里再收一次口：assertRelPath 拦的是字符集，而它会变成真实的路径
@@ -256,7 +260,7 @@ export function createArtifactStore({ config, storage, logger = console }) {
       note: note || '',
     }]
 
-    const keepFrom = Math.max(0, versions.length - limits.maxVersions)
+    const keepFrom = Math.max(0, versions.length - maxVersions)
     const pruned = []
     for (let i = 0; i < keepFrom; i += 1) {
       if (versions[i].pruned) continue
@@ -297,6 +301,7 @@ export function createArtifactStore({ config, storage, logger = console }) {
 
   /** 读某一版的全部文件 */
   async function readVersion({ username, id, version = 0 }) {
+    const maxVersions = limits.maxVersions
     const raw = await mapFor(username).get(assertSegment(id, '作品 id'))
     if (!raw) return null
     const record = adaptLegacy(raw)
@@ -304,7 +309,7 @@ export function createArtifactStore({ config, storage, logger = console }) {
     const entry = (record.versions || []).find((item) => item.n === n)
     if (!entry) throw new Error(`作品 ${id} 没有第 ${n} 版`)
     if (entry.pruned) {
-      throw new Error(`第 ${n} 版的文件已被清理（只保留最近 ${limits.maxVersions} 版），当前是第 ${record.version} 版`)
+      throw new Error(`第 ${n} 版的文件已被清理（只保留最近 ${maxVersions} 版），当前是第 ${record.version} 版`)
     }
 
     const paths = (entry.files || []).map((item) => item.path)
@@ -332,7 +337,7 @@ export function createArtifactStore({ config, storage, logger = console }) {
   }
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
     limits,
 
     async create({
@@ -486,7 +491,7 @@ export function createArtifactStore({ config, storage, logger = console }) {
 
     /** 会话删了，它的作品跟着删 —— 与 workspace.removeSession 同一个道理 */
     async removeSession({ username, sessionKey }) {
-      if (!enabled || !sessionKey) return 0
+      if (!isEnabled() || !sessionKey) return 0
       const all = await mapFor(username).all()
       let removed = 0
       for (const record of all) {

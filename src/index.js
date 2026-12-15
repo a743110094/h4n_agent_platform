@@ -1,7 +1,7 @@
 /**
  * 组装与启动。所有依赖在这里注入，方便测试替换（测试直接调 createRunService 等，不起 HTTP）。
  */
-import { loadConfig, validate, llmEffectiveMode, assertLlmSettingWritable } from './config.js'
+import { loadConfig, validate, llmEffectiveMode } from './config.js'
 import { createLogger } from './logger.js'
 import { createPlatformClient } from './platform/http.js'
 import { createIdentityResolver } from './identity/index.js'
@@ -9,6 +9,7 @@ import { createLlmInfoClient } from './models/llminfo-client.js'
 import { createPassthroughBroker, createLazyFauxBroker, createSwitchableBroker, createDirectBroker, createDbBroker } from './credentials/broker.js'
 import { createModelStore } from './models/model-store.js'
 import { createGroupStore } from './identity/group-store.js'
+import { createMenuStore } from './menu/store.js'
 import { createSessionStore } from './sessions/store.js'
 import { createWorkspaceStore } from './workspace/store.js'
 import { createSkillManager, createDisabledSkillManager } from './workspace/skill-manager.js'
@@ -28,8 +29,11 @@ import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
 import { createStorage } from './persistence/storage.js'
-import { createSettingsStore, applyAuthSettings, applyLlmSettings } from './settings/store.js'
+import { createRuntimeConfig } from './settings/runtime-config.js'
+import { clearDiscoveryCache } from './identity/oidc.js'
 import { createAuditStore } from './audit/store.js'
+import { createAdminAuditStore } from './audit/operations.js'
+import { createTaskRunAuditStore } from './audit/task-runs.js'
 import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
@@ -38,10 +42,8 @@ import { createScheduler } from './cron/scheduler.js'
 
 
 async function main() {
-  const config = loadConfig({ deferAuthSettings: true })
-  const logger = createLogger({ level: config.logLevel })
-
-  const platform = createPlatformClient({ config, logger })
+  const defaults = loadConfig({ deferAuthSettings: true })
+  const logger = createLogger({ level: defaults.logLevel })
 
   /**
    * 结构化存储的后端。**先于所有 store 建起来**，因为它们全都从它拿能力。
@@ -50,26 +52,29 @@ async function main() {
    * 那是有意的：起来了但第一次写数据才报错，用户看到的是一条业务失败，
    * 而运维在部署日志里什么都看不到。
    */
-  const storage = await createStorage({ config, logger })
+  const storage = await createStorage({ config: defaults, logger })
   const audit = createAuditStore({ client: storage.client })
-
   /**
-   * 系统配置：登录方式开关、OIDC 参数、假模型开关都存在这里（不是环境变量）。
-   * 启动时读进内存，然后把值**覆盖**到 config 上 —— 之后所有代码读的都是
-   * config.auth.* / config.llm.faux，与从前一致，不必到处改成读 settings。
+   * 管理审计的两半：操作台账（写）与任务运行（只读主表）。
+   *
+   * 与上面那个 `audit` 不是一件事：那个记"谁调了哪个接口"，这两个记
+   * "谁的什么东西变成了什么"和"任务跑成什么样"（见各自的文件头）。
+   *
+   * 操作台账同时交给 users / groups —— 它们的变更方法在**成功之后**写一笔，
+   * 因为只有它们同时拿得到改前与改后的值。
    */
-  const settings = createSettingsStore({
-    client: storage.client,
-    configSecret: config.llm.configSecret,
-    logger,
-    // 生产环境不许把假模型开关打开。拦在写之前：值进了库、界面才报错、下次重启才炸
-    // 是最差的顺序（见 validate 里同一条规则）
-    guard: (code, value) => assertLlmSettingWritable(config, code, value),
-  })
-  await settings.load()
-  applyAuthSettings(config, settings)
-  applyLlmSettings(config, settings)
+  const auditOperations = createAdminAuditStore({ client: storage.client, logger })
+  const auditTaskRuns = createTaskRunAuditStore({ client: storage.client })
+
+  /** 加载完整运行期配置快照；失败时不启动 HTTP。 */
+  const settings = createRuntimeConfig({ client: storage.client, defaults, logger })
+  await settings.loadInitial()
+  const config = settings.bind()
   validate(config)
+  settings.subscribe(({ previous, current }) => {
+    if (['issuer', 'client_id', 'client_secret'].some(key => previous.values[`auth.oidc.${key}`] !== current.values[`auth.oidc.${key}`])) clearDiscoveryCache()
+  })
+  const platform = createPlatformClient({ config, logger })
 
   // 会话与其余数据共用同一个 PrismaClient（见 src/persistence/storage.js）
   const store = await createSessionStore({ config, logger, client: storage.client || null })
@@ -81,14 +86,24 @@ async function main() {
    * 再切 LLM_MODE=db 让它生效 —— 反过来（先切模式，起来发现一个模型都没有，
    * 所有人的对话一起断）是一次没有必要的停机。管理台上会写清当前生不生效。
    */
-  const groups = createGroupStore({ storage, logger })
+  const groups = createGroupStore({ storage, logger, audit: auditOperations })
   const modelStore = createModelStore({ config, storage, logger })
+
+  /**
+   * 侧栏菜单的显隐性配置。
+   *
+   * **不分模式地建起来**：它与账号无关 —— 没人登录（dev 模式）时 `/v1/menu`
+   * 照样回一份清单，只是里面没有"只给管理员"的那一项。
+   */
+  const menu = createMenuStore({ storage, logger })
 
   /**
    * 账号。password 模式才需要 —— dev 模式信任 X-Username，没有"账号"这回事。
    * 首次启动把 CONSOLE_USERS 里的账号播种进去（已存在的不动）。
    */
-  const users = config.auth.mode === 'password' ? createUserStore({ config, storage, groups, logger }) : null
+  const users = config.auth.mode === 'password'
+    ? createUserStore({ config, storage, groups, logger, audit: auditOperations })
+    : null
   if (users) await users.seedFromEnv()
 
   const identity = createIdentityResolver({ config, logger, users })
@@ -97,9 +112,6 @@ async function main() {
    * HTTP 层据此决定注册要不要走验证码那一步（见 server.js 的 registerVerifyEmail）。
    */
   const mailer = createMailer({ config, logger })
-  if (config.auth.password.register.verifyEmail && !mailer.enabled) {
-    logger.warn('REGISTER_VERIFY_EMAIL=1 但没有可用的发信账号，注册将退回"不验证邮箱"')
-  }
   const workspace = createWorkspaceStore({ config, logger })
   // 技能管理面（改/删/停用）。没有用户工作空间时它整体是关的 —— 与 canCreate 同一个前提
   const skillManager = workspace.enabled
@@ -111,7 +123,7 @@ async function main() {
    * Token 用量台账。与 metrics 并存不是重复：metrics 是进程内的、看这一刻的健康度，
    * 这张台账落库、跨重启跨副本，回答的是"这个月谁烧了多少"（见文件头）。
    */
-  const diagnostics = createRunDiagnostics(storage.client, logger, modelStore, config.limits.usageCurrency)
+  const diagnostics = createRunDiagnostics(storage.client, logger, modelStore, () => config.limits.usageCurrency)
   const pruneDiagnostics = () => diagnostics.cleanup().catch(() => logger.warn('Run diagnostics cleanup failed'))
   pruneDiagnostics()
   const diagnosticsTimer = setInterval(pruneDiagnostics, 86400000).unref()
@@ -179,7 +191,7 @@ async function main() {
    * 哪个组"这回事，也就无从限起。
    */
   const quota = createQuotaGuard({
-    storage, users, groups, timezone: config.limits.quotaTimezone, logger,
+    storage, users, groups, timezone: config.limits.quotaTimezone, runtime: settings, logger,
   })
 
   const runService = createRunService({
@@ -187,24 +199,30 @@ async function main() {
     memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp, audit,
   })
   // 调度器要用 runService，所以只能排在它后面建
-  const scheduler = createScheduler({ config, logger, crons, vault: cronVault, runService, sessionStore: store })
+  const scheduler = createScheduler({
+    config, logger, crons, vault: cronVault, runService, sessionStore: store,
+    // 缺凭据那种"没跑起来"的失败也要在运行主表里留一行（见 scheduler 的文件头）
+    diagnostics,
+  })
   const app = createServer({
     // llmInfoClient 不传给 HTTP 层 —— 模型清单是经 broker 拿的（见 /v1/models），
     // 它只是 passthrough broker 的内部依赖
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer, settings, audit,
+    mailer, settings, audit, menu, auditOperations, auditTaskRuns,
   })
 
   await app.listen(config.port)
   scheduler.start()
+  settings.start()
 
   logger.info('云端 Agent 已启动', {
     port: config.port,
     nodeEnv: config.nodeEnv,
     // 只有路径和条数 —— 这个文件里有 SANDBOX_MANAGER_CODE / DATABASE_URL
     envFile: config.envFile.path ? `${config.envFile.path}（${config.envFile.keys} 项）` : '未使用（全靠环境变量）',
+    configuration: settings.status(),
     authMode: config.auth.mode,
     loginMethods: config.auth.mode === 'dev' ? 'dev' : {
       source: 'system_settings（未设置的项使用默认值）',
@@ -282,6 +300,8 @@ async function main() {
     logger.info('收到停机信号，开始优雅停机', { signal })
     // 先停调度：停机窗口里不该再点新任务，否则 app.close() 等的是自己刚放进去的活
     scheduler.stop()
+    memoryCapture.stop?.()
+    await settings.stop()
     await app.close()
     await store.close?.()
     // 连接池最后关：上面那些 close 还可能在写最后几笔

@@ -1,69 +1,216 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig, validate } from '../src/config.js'
-import { applyAuthSettings, createSettingsStore } from '../src/settings/store.js'
+import { createRuntimeConfig } from '../src/settings/runtime-config.js'
+import { createAccountRoutes } from '../src/http/routes/accounts.js'
 
 const password = 'auth.password.enabled'
 const oidc = 'auth.oidc.enabled'
+const budget = 'limits.max_concurrent_runs'
+const defaults = (extra = {}) => loadConfig({ cwd: '/nonexistent', deferAuthSettings: true, env: {
+  AUTH_MODE: 'password', CONSOLE_USERS: 'admin:local-test-password', LLM_MODE: 'db', SANDBOX_MODE: 'none',
+  DATABASE_URL: 'postgresql://u:p@localhost/ap', ...extra,
+} })
+const silent = { warn() {} }
 
-test('competing disable and reset use committed values, not a stale store cache', async () => {
-  const rows = new Map()
-  const systemSetting = {
-    findMany: async () => [...rows.values()],
-    upsert: async ({ create }) => rows.set(create.code, create),
+function database() {
+  let committed = new Map(), revision = 0n, queue = Promise.resolve()
+  const stats = { loads: 0, polls: 0 }
+  const db = {
+    stats, fail: false, block: null,
+    row: code => committed.get(code),
+    external(code, value, bump = true) {
+      committed = new Map(committed).set(code, { code, value })
+      if (bump) revision++
+    },
+    systemSettingRevision: { async findUniqueOrThrow() { stats.polls++; return { version: revision } } },
+    async $transaction(fn, { isolationLevel }) {
+      const reader = isolationLevel === 'RepeatableRead'
+      let unlock
+      let rows = committed, version = revision
+      if (reader) stats.loads++
+      try {
+        return await fn({
+          async $executeRaw() {
+            const previous = queue
+            queue = new Promise(resolve => { unlock = resolve })
+            await previous
+            rows = new Map(committed)
+            version = revision
+          },
+          systemSettingRevision: { async findUniqueOrThrow() { return { version } } },
+          systemSetting: {
+            async findMany() {
+              if (reader && db.block) await db.block
+              if (db.fail) throw new Error('test database unavailable')
+              return [...rows.values()]
+            },
+            async upsert({ create }) { rows.set(create.code, create); version++ },
+          },
+        }).then(result => {
+          if (!reader) { committed = rows; revision = version }
+          return result
+        })
+      } finally { unlock?.() }
+    },
   }
-  let lock = Promise.resolve()
-  const client = { systemSetting, async $transaction(fn) {
-    let unlock
-    try {
-      return await fn({ systemSetting, async $executeRaw([sql]) {
-        assert.match(sql, /LOCK TABLE system_settings IN SHARE ROW EXCLUSIVE MODE/)
-        const previous = lock
-        lock = new Promise(resolve => { unlock = resolve })
-        await previous
-      } })
-    } finally { unlock?.() }
-  } }
-  const first = createSettingsStore({ client })
-  const second = createSettingsStore({ client })
+  return db
+}
+
+const runtime = (client, env, options = {}) => createRuntimeConfig({ client, defaults: defaults(env), logger: silent, ...options })
+const setUpOidc = async config => {
+  await config.set('auth.oidc.client_id', 'test-client')
+  await config.set('auth.oidc.issuer', 'https://idp.example')
+  await config.set('auth.oidc.redirect_uri', 'https://app.example/v1/auth/oidc/callback')
+  await config.set(oidc, true)
+}
+
+test('competing disable and reset validate committed values; OIDC-only startup uses persisted switches', async () => {
+  const db = database()
+  const first = runtime(db), second = runtime(db)
+  await Promise.all([first.loadInitial(), second.loadInitial()])
   await assert.rejects(first.set(oidc, true), /Client ID/)
-  await first.set('auth.oidc.client_id', 'test-client')
-  await first.set('auth.oidc.issuer', 'https://idp.example')
-  await first.set('auth.oidc.redirect_uri', 'https://app.example/v1/auth/oidc/callback')
-  await first.set(oidc, true)
+  await setUpOidc(first)
   const results = await Promise.allSettled([first.set(password, false), second.resetToDefault(oidc)])
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
   assert.match(results.find(r => r.status === 'rejected').reason.message, /至少需要开启/)
-  await second.load()
-  assert.ok(second.get(password) || second.get(oidc))
-  await assert.rejects(first.set('auth.oidc.client_secret', 'secret'), /LLM_CONFIG_SECRET/)
-  assert.ok(!rows.has('auth.oidc.client_secret'))
-  const encrypted = createSettingsStore({ client, configSecret: 'test-passphrase' })
-  await encrypted.set('auth.oidc.client_secret', 'test-secret')
-  assert.notEqual(rows.get('auth.oidc.client_secret').value, 'test-secret')
-  await encrypted.load()
-  assert.equal(encrypted.get('auth.oidc.client_secret'), 'test-secret')
-  assert.match(encrypted.listForAdmin('auth').find(item => item.secret).value, /•/)
-  await encrypted.resetToDefault('auth.oidc.client_secret')
-  assert.equal(encrypted.get('auth.oidc.client_secret'), '')
+  const onlyOidc = runtime(db, { CONSOLE_USERS: '' })
+  await onlyOidc.loadInitial()
+  assert.equal(onlyOidc.get(password), false)
+  assert.doesNotThrow(() => validate(onlyOidc.bind()))
 })
 
-test('OIDC-only startup validates persisted switches rather than password defaults', async () => {
-  const config = loadConfig({ cwd: '/nonexistent', deferAuthSettings: true, env: {
-    AUTH_MODE: 'password', LLM_MODE: 'db', SANDBOX_MODE: 'none',
-    AUTH_ALLOW_REGISTER: 'false', DATABASE_URL: 'postgresql://u:p@localhost/ap',
-  } })
-  assert.throws(() => validate(config), /CONSOLE_USERS/)
-  const store = createSettingsStore({ client: { systemSetting: { findMany: async () => [
-    { code: password, value: 'false' }, { code: oidc, value: 'true' },
-  ] } } })
-  await store.load()
-  applyAuthSettings(config, store)
-  assert.doesNotThrow(() => validate(config))
+test('failed startup, precedence, typed reads and cross-field rejection', async () => {
+  const db = database()
+  const config = runtime(db, { MAX_CONCURRENT_RUNS: '8', MAIL_SMTP_PORT: '587' })
+  db.fail = true
+  await assert.rejects(config.loadInitial(), /unavailable/)
+  assert.throws(() => config.get(budget), /尚未加载/)
+  db.fail = false
+  await config.loadInitial()
+  assert.equal(config.int(budget), 8)
+  assert.equal(config.meta(budget).source, 'env')
+  assert.equal(config.bind().mail.secure, false)
+  assert.equal(config.meta('mcp.enabled').source, 'default')
+  assert.throws(() => config.get('constructor'), /未知配置项/)
+  for (const [code, value, message] of [
+    ['mcp.max_servers', 51, /1~50/], ['mcp.startup_wait_ms', 120001, /120000/],
+    ['limits.quota_timezone', 'Mars/Base', /时区/], ['limits.body_limit_bytes', 20_000_000, /聊天请求体/],
+    ['artifacts.allowed_origins', 'https://user@cdn.example', /凭据/], ['llm.retry.extra_patterns', 'a\nb', /格式/],
+    ['auth.register.verify_email', true, /SMTP/], ['llm.max_tokens_field', 'unknown', /max_tokens/],
+  ]) {
+    await assert.rejects(config.set(code, value), message)
+    assert.equal(config.status().revision, '0')
+    assert.equal(db.row(code), undefined)
+  }
+  await config.set(budget, 3)
+  assert.equal(config.bind().limits.maxConcurrentRuns, 3)
+  assert.equal(config.meta(budget).source, 'db')
+  await config.resetToDefault(budget)
+  assert.equal(config.get(budget), 8)
+  await config.set('mcp.startup_wait_ms', 0)
+  assert.equal(config.bind().mcp.startupWaitMs, 0)
 })
 
-test('missing persistence does not change runtime settings', async () => {
-  const store = createSettingsStore({ client: null })
-  await assert.rejects(store.set(oidc, true), /持久化/)
-  assert.equal(store.get(oidc), false)
+test('SMTP secrets are masked, encrypted, unchanged by empty save and cleared without falling back', async () => {
+  const db = database()
+  const config = runtime(db, { MAIL_SMTP_PASS: 'environment-password' })
+  await config.loadInitial()
+  assert.equal(config.get('mail.pass'), 'environment-password')
+  assert.equal(config.meta('mail.pass').source, 'env')
+  await assert.rejects(config.set('mail.pass', 'new-test-password'), /LLM_CONFIG_SECRET/)
+  const encrypted = runtime(db, { MAIL_SMTP_PASS: 'environment-password', LLM_CONFIG_SECRET: 'test-key' })
+  await encrypted.loadInitial()
+  await encrypted.set('mail.pass', 'new-test-password')
+  assert.match(db.row('mail.pass').value, /^gcm1:/)
+  assert.equal(db.row('mail.pass').defaultValue, '')
+  assert.match(encrypted.listForAdmin('mail').find(item => item.code === 'mail.pass').value, /•/)
+  await encrypted.set('mail.pass', '')
+  assert.equal(encrypted.bind().mail.pass, 'new-test-password')
+  await encrypted.clear('mail.pass')
+  await config.refresh()
+  assert.equal(config.get('mail.pass'), '')
+  assert.equal(config.meta('mail.pass').source, 'db')
+})
+
+test('refresh is single-flight, readers retain the old immutable snapshot, and a late read cannot overwrite a committed write', async () => {
+  const db = database(), config = runtime(db)
+  await config.loadInitial()
+  const live = config.bind(), before = config.snapshot()
+  let release
+  db.block = new Promise(resolve => { release = resolve })
+  const pending = config.refresh()
+  assert.equal(config.refresh(), pending)
+  assert.equal(live.limits.maxConcurrentRuns, 8)
+  assert.equal(config.snapshot(), before)
+  assert.throws(() => { live.artifacts.allowedOrigins.push('https://cdn.example') }, TypeError)
+  await config.set(budget, 4)
+  db.block = null
+  release()
+  await pending
+  assert.equal(live.limits.maxConcurrentRuns, 4)
+  assert.equal(db.stats.loads, 2)
+  db.fail = true
+  await assert.rejects(config.refresh(), /unavailable/)
+  assert.equal(config.get(budget), 4)
+  assert.equal(config.status().stale, true)
+  db.fail = false
+  await config.refresh()
+  assert.equal(config.status().stale, false)
+})
+
+test('one revision check propagates changes and the five-minute TTL reloads without a revision change', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const db = database(), config = runtime(db)
+  const idle = () => new Promise(resolve => setImmediate(resolve))
+  await config.loadInitial()
+  config.subscribe(() => { throw new Error('bad subscriber') })
+  const observed = []
+  config.subscribe(({ current }) => observed.push(current.values[budget]))
+  config.start()
+  t.after(() => config.stop())
+  db.external(budget, '5')
+  t.mock.timers.tick(5000)
+  await idle()
+  assert.equal(config.get(budget), 5)
+  assert.equal(db.stats.polls, 1)
+  db.external(budget, '6', false)
+  t.mock.timers.tick(299999)
+  await idle()
+  assert.equal(config.get(budget), 5)
+  t.mock.timers.tick(1)
+  await idle()
+  assert.equal(config.get(budget), 6)
+  assert.deepEqual(observed, [5, 6])
+})
+
+test('settings API authorizes, masks, refreshes and audits without including input values', async () => {
+  const db = database(), config = runtime(db, { LLM_CONFIG_SECRET: 'test-key' })
+  await config.loadInitial()
+  const events = [], sent = []
+  const handle = createAccountRoutes({ config: config.bind(), settings: config, users: { get: async name => ({ role: name }) },
+    audit: { append: event => events.push(event) }, mailer: { enabled: true, send: async mail => sent.push(mail.to) } })
+  const call = (path, method, body, username = 'admin') => handle({
+    url: new URL(path, 'http://localhost'), req: { method }, subject: { username },
+    readJsonBody: async () => body, sendJson: (_res, status, data) => ({ status, data }),
+  })
+  const endpoint = '/v1/admin/settings'
+  for (const [suffix, method] of [['', 'GET'], ['', 'POST'], ['/refresh', 'POST'], ['/test-email', 'POST']]) {
+    await assert.rejects(call(endpoint + suffix, method, {}, 'user'), { status: 403 })
+  }
+  const set = await call(endpoint, 'POST', { code: 'mail.pass', value: 'new-test-password' })
+  assert.match(set.data.items.find(item => item.code === 'mail.pass').value, /•/)
+  assert.equal(set.data.meta.revision, '1')
+  db.external(budget, '2')
+  assert.equal((await call(endpoint + '/refresh', 'POST')).data.meta.revision, '2')
+  assert.equal(config.get(budget), 2)
+  db.fail = true
+  const failure = await call(endpoint + '/refresh', 'POST')
+  assert.equal(failure.status, 503)
+  assert.equal(failure.data.meta.stale, true)
+  assert.equal(config.get(budget), 2)
+  assert.equal((await call(endpoint + '/test-email', 'POST', { to: 'test@example.com' })).status, 200)
+  assert.deepEqual(sent, ['test@example.com'])
+  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email'])
+  assert.doesNotMatch(JSON.stringify({ events, response: set.data }), /new-test-password/)
 })

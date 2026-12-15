@@ -14,10 +14,11 @@
     "dev:all": "bash bin/dev.sh",
     "db:generate": "prisma generate",
     "db:deploy": "prisma migrate deploy",
-    "db:migrate": "prisma migrate dev",
+    "db:migrate": "prisma migrate dev && prisma generate",
     "web:install": "npm --prefix web ci",
     "web:build": "npm --prefix web run build",
     "web:dev": "npm --prefix web run dev",
+    "pretest": "prisma generate",
     "test": "node --test",
     "check:isolation": "node scripts/check-isolation-rules.js",
     "lint": "eslint .",
@@ -31,10 +32,19 @@
     "globals": "^16.0.0"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^0.99.1",
-    "@earendil-works/pi-coding-agent": "^0.99.1",
-    "@prisma/client": "^6.19.3",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "openid-client": "^6.9.1",
-    "prisma": "^6.19.3"
+    "prisma": "^7.10.1"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6"
+    },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.13"
+    }
   }
 }

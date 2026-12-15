@@ -212,7 +212,11 @@ When `NODE_ENV=production`, the following are **enforced at startup** (the proce
 
 ## Configuration
 
-All configuration is via environment variables, validated at startup. Invalid configuration causes the process to exit with code 2.
+**Admin → System settings** manages runtime policies: registration and login limits, SMTP, artifacts, MCP, memory, projects, agents, cron, request and run limits, usage display, and model behavior. PostgreSQL overrides environment defaults; unset keys use the environment, then the built-in default. Changes take effect on the saving instance immediately. Other instances check the settings revision every 5 seconds; all instances reload the full configuration every 5 minutes. An unsuccessful refresh keeps the last valid configuration. Initial load must succeed before the server starts accepting requests.
+
+Use **Refresh cache** to reload immediately and inspect the active revision, load time and value sources. Sensitive settings require `LLM_CONFIG_SECRET` when saved; the console never returns plaintext. Clearing a secret also suppresses its environment fallback. Restoring a non-secret setting writes the current deployment default. Database connection, signing/encryption keys, mail transport, sandbox topology and other startup security settings stay in deployment configuration.
+
+When rolling back to a version that predates runtime settings, copy any required runtime values back into the environment before deploying it. Keep the PostgreSQL migration applied; the old version ignores the new settings.
 
 You can also use a `.env` file (reads `<cwd>/.env` by default, or set `ENV_FILE=<path>`). **Real environment variables always take precedence over the file.**
 

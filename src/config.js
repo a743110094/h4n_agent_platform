@@ -217,6 +217,8 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
         redirectUri: '',
         scopes: 'openid profile email',
         usernameClaim: 'preferred_username',
+        nicknameClaim: 'nickname',
+        idClaim: 'sub',
         provisioning: 'auto',
       },
     },
@@ -278,8 +280,8 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
       mode: str(env.LLM_MODE, 'platform'), // platform | db | direct
 
       /**
-       * 假模型开关的**运行期真值**：由系统配置 `llm.faux.enabled` 覆盖（见
-       * src/settings/store.js 的 applyLlmSettings）。
+       * 假模型开关的**运行期真值**：由系统配置 `llm.faux.enabled` 经运行期配置快照
+       * 覆盖（见 src/settings/runtime-config.js，schema 项在 src/settings/store.js）。
        *
        * 这里恒为 false —— 它不是一个环境变量，改它不用改 env、也不用重启：
        * 管理台点一下，下一次取凭据就换模型。
@@ -750,7 +752,8 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
     devConsole: bool(env.DEV_CONSOLE, !isProduction),
   }
 
-  validate(config, deferAuthSettings)
+  Object.defineProperty(config, 'runtimeEnvKeys', { value: new Set(Object.keys(env)) })
+  validate(config, deferAuthSettings, { deploymentOnly: deferAuthSettings })
   return config
 }
 
@@ -768,7 +771,8 @@ export function llmEffectiveMode(config) {
  * 部署级写前校验：生产环境不许打开假模型开关。
  *
  * 与 validate 里最后一条是同一件事，区别只在时机 —— 拦在写之前，值就不会先进库、
- * 界面才报错、下次重启才炸。系统配置的写入路径（src/index.js 的 guard）调它。
+ * 界面才报错、下次重启才炸。与 `validate` 同款的校验也会在运行期配置快照构建时
+ * （src/settings/runtime-config.js 的 validateSnapshot）执行。
  */
 export function assertLlmSettingWritable(config, code, value) {
   if (code === 'llm.faux.enabled' && value === 'true' && config.isProduction) {
@@ -776,7 +780,7 @@ export function assertLlmSettingWritable(config, code, value) {
   }
 }
 
-export function validate(config, deferAuthSettings = false) {
+export function validate(config, deferAuthSettings = false, { deploymentOnly = false } = {}) {
   const errors = []
 
   if (!['password', 'dev'].includes(config.auth.mode)) errors.push(`AUTH_MODE 只能是 password|dev，当前 ${config.auth.mode}`)
@@ -788,12 +792,13 @@ export function validate(config, deferAuthSettings = false) {
   if (!['none', 'stored'].includes(config.cron.credentialMode)) {
     errors.push(`CRON_CREDENTIAL_MODE 只能是 none|stored，当前 ${config.cron.credentialMode}`)
   }
-  if (config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
+  if (!deploymentOnly && config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
 
   /* ── 注册与发信 ── */
   if (!['smtp', 'log'].includes(config.mail.transport)) {
     errors.push(`MAIL_TRANSPORT 只能是 smtp|log，当前 ${config.mail.transport}`)
   }
+  if (!deploymentOnly) {
   const register = config.auth.password.register
   if (register.codeLength < 4 || register.codeLength > 12) {
     errors.push(`REGISTER_CODE_LENGTH 只能是 4~12，当前 ${register.codeLength}`)
@@ -818,6 +823,7 @@ export function validate(config, deferAuthSettings = false) {
     if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
       errors.push(`REGISTER_EMAIL_DOMAINS 里的 ${domain} 不是合法域名：要形如 example.com，不带 @ 和空格`)
     }
+  }
   }
   if (!['manager', 'http', 'local', 'none'].includes(config.sandbox.mode)) errors.push(`SANDBOX_MODE 只能是 manager|http|local|none，当前 ${config.sandbox.mode}`)
   // 拼错了不能静默退化成 auto：那样"我明明关了驻留，槽位怎么还占着"会查很久
@@ -869,6 +875,7 @@ export function validate(config, deferAuthSettings = false) {
    * 报错，只会让那条 CSP 指令失效或整体收紧 —— 现象是"预览一片空白"，
    * 而排查的人根本不会想到是环境变量里多打了一个斜杠。
    */
+  if (!deploymentOnly) {
   for (const origin of config.artifacts.allowedOrigins) {
     if (!/^https?:\/\/[^/\s;,']+$/.test(origin)) {
       errors.push(`ARTIFACT_ALLOWED_ORIGINS 里的 ${origin} 不是合法的源：要形如 https://cdn.example.com，不带路径和结尾斜杠`)
@@ -883,6 +890,8 @@ export function validate(config, deferAuthSettings = false) {
   }
   if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
     errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
+  }
+
   }
 
   if (config.userWorkspace.root && !path.isAbsolute(config.userWorkspace.root)) {
@@ -916,7 +925,7 @@ export function validate(config, deferAuthSettings = false) {
     if (config.mail.transport === 'log') {
       errors.push('生产环境禁止 MAIL_TRANSPORT=log：它把验证码原文打进日志，等于任何能看日志的人都能激活别人的账号')
     }
-    if (!config.mail.rejectUnauthorized && config.mail.transport === 'smtp' && config.mail.host) {
+    if (!deploymentOnly && !config.mail.rejectUnauthorized && config.mail.transport === 'smtp' && config.mail.host) {
       errors.push('生产环境禁止 MAIL_TLS_REJECT_UNAUTHORIZED=0：信里带着验证码，这条链路被中间人接管就等于账号被接管')
     }
     if (config.platform.fallbackCookie) errors.push('生产环境禁止配置 FALLBACK_COOKIE：那是把某个人的登录态当成全服务的身份')

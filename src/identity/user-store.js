@@ -113,6 +113,21 @@ export function toPublicUser(record) {
   if (!record) return null
   return {
     username: record.username,
+    /**
+     * 显示昵称。**独立字段，不用 username / email 顶替**：
+     * username 是主键、受唯一性约束且只允许 ASCII；email 可能为空、还是身份匹配的依据。
+     * 目前只有 OIDC 登录会写它（按 auth.oidc.nickname_claim 取 claim）。
+     * 老记录没有这个键 → 空串；界面要回退到 username 就在展示层回退。
+     */
+    nickname: record.nickname || '',
+    /**
+     * 外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的。
+     * **独立字段**，不用 username / email / oidcBinding 顶替：
+     *   - username 是主键、受唯一约束且只允许 ASCII，还不一定等于 IdP 那边认的那个 id；
+     *   - oidcBinding.sub 是「这条账号绑给了谁」的绑定状态，语义不同，也不可配。
+     * 纯展示/排查用：不参与身份匹配、唯一性与鉴权。老记录没有这个键 → 空串。
+     */
+    oidcId: record.oidcId || '',
     role: record.role || 'user',
     disabled: Boolean(record.disabled),
     /**
@@ -148,20 +163,21 @@ export function toPublicUser(record) {
  *   做成依赖而不是让每个调用方自己查一次：建账号的入口有三个（管理员创建、
  *   自助注册、CONSOLE_USERS 播种），漏掉任何一个的表现都是"那个人打开对话框
  *   一个模型都没有"，而那个现象完全看不出是在哪儿漏的。
+ * @param {object} [params.audit] 管理操作审计（src/audit/operations.js）。传了的话，
+ *   **每一次真的改变了账号的 setRole / setDisabled / setGroup / clearGroup 都会记一笔**。
+ *   写在这里而不是 HTTP 路由里，是因为只有这里同时拿得到"改之前"和"改之后"，
+ *   而且批量操作（clearGroup）只有这里知道到底动了哪些账号。
+ *   没传（多数单测）时所有审计相关代码都是空操作，行为与从前一致。
  */
-export function createUserStore({ config, storage, groups = null, logger = console, now = () => Date.now() }) {
+export function createUserStore({
+  config, storage, groups = null, logger = console, now = () => Date.now(), audit = null,
+}) {
   /**
    * 注册细则（要不要邮箱、验证码几位、多久过期）。
    * 单测里构造的 config 未必带这一段，所以给一份与 config.js 默认值一致的兜底。
    */
-  const registerPolicy = {
-    codeLength: 6,
-    codeTtlMinutes: 15,
-    maxAttempts: 5,
-    resendIntervalSeconds: 60,
-    emailDomains: [],
-    ...(config.auth?.password?.register || {}),
-  }
+  const defaults = { codeLength: 6, codeTtlMinutes: 15, maxAttempts: 5, resendIntervalSeconds: 60, emailDomains: [] }
+  const registerPolicy = () => config.runtime ? config.auth.password.register : { ...defaults, ...config.auth?.password?.register }
   /**
    * 集合名是 `accounts` 而不是 `users`。
    *
@@ -245,6 +261,46 @@ export function createUserStore({ config, storage, groups = null, logger = conso
   /* ═══════════ 注册验证码 ═══════════ */
 
   /**
+   * 记一笔管理操作审计。
+   *
+   * ── 三件必须做对的事 ────────────────────────────────────────────────
+   *
+   * 1. **只在真的变了之后调用。** 每个调用点都排在写成功之后、且带一个"值确实不同"
+   *    的判断 —— 一次 `PATCH { disabled: false }` 打在本来就启用的账号上不是一次变更，
+   *    记下来只会让审计表里堆满没发生过的事。
+   * 2. **before 从事务里读。** 每个写操作都在 `map.update` 的回调里捕获旧记录，
+   *    而不是"先 get 一次、再改"。后者中间有一个并发窗口，记下来的 before 可能
+   *    不是真的 before —— 而那正是审计要回答的问题。
+   * 3. **不记敏感字段。** 这里只传 `{ role }` / `{ disabled }` / `{ groupId }` 这种
+   *    结构化字段，绝不传整份账号记录（那里面有 passwordHash 与 salt）。
+   *    sanitize 还会再挡一道，但正确的做法是压根不往外拿。
+   *
+   * 缺操作者时**不写**并告警：一条没有操作者的审计记录回答不了它唯一要回答的问题。
+   */
+  async function recordChange({ actor, objectType, objectId, objectName, action, before, after }) {
+    if (!audit) return
+    if (!actor?.id) {
+      logger.warn?.('账号变更缺少操作者，审计记录未写', { objectType, objectId, action })
+      return
+    }
+    /**
+     * 显示名由调用方（路由）查好传进来，**不在这里再读一次账号**：
+     * 路由已经为这次请求读过一遍，这里再读一次等于每次变更多一次库往返，
+     * 而拿到的仍然是同一个昵称。
+     */
+    await audit.record({
+      operatorId: actor.id,
+      operatorName: actor.name || actor.id,
+      objectType,
+      objectId,
+      objectName: objectName || objectId,
+      action,
+      before,
+      after,
+    })
+  }
+
+  /**
    * 验证码只存**摘要**，不存原文。
    *
    * 说清楚这一步挡得住什么、挡不住什么：6 位数字一共一百万种，谁拿到摘要都能
@@ -303,15 +359,18 @@ export function createUserStore({ config, storage, groups = null, logger = conso
    *   全都登不进去，而管理台上看起来一切正常。
    * @param {boolean} [params.replacePending] 用户名已存在**且那个账号还没激活**时，
    *   允许覆盖它。见下面 putIfAbsent 那一段。
+   * @param {string} [params.nickname] 显示昵称。**只有 OIDC 登录会传**（见 resolveOidc）。
+   * @param {string} [params.oidcId] 外部用户 ID。同样只有 OIDC 登录会传。
+   *   其余入口（管理员创建、自助注册、CONSOLE_USERS 播种）这两个字段都是空串。
    */
   async function create({
     username, password, role = 'user', groupId, enforcePolicy = true,
-    email = '', activated = true, replacePending = false,
+    email = '', activated = true, replacePending = false, nickname = '', oidcId = '',
   }, { oidcBinding = null, trustEmail = false } = {}) {
     const name = assertUsername(username)
     const secret = enforcePolicy ? assertPassword(password) : String(password ?? '')
     if (!secret) throw new Error('密码不能为空')
-    const mail = email ? assertEmail(email, registerPolicy.emailDomains) : ''
+    const mail = email ? assertEmail(email, registerPolicy().emailDomains) : ''
 
     // Validate and derive before taking the short cross-worker email guard.
 
@@ -335,6 +394,8 @@ export function createUserStore({ config, storage, groups = null, logger = conso
       groupId: group,
       trustedEmail: trustEmail === true ? mail : '',
       email: mail,
+      nickname: typeof nickname === 'string' ? nickname : '',
+      oidcId: typeof oidcId === 'string' ? oidcId : '',
       activated: Boolean(activated),
       /**
        * 令牌代数。签发时写进 JWT，每次请求比对（见 src/identity/index.js）。
@@ -434,21 +495,45 @@ export function createUserStore({ config, storage, groups = null, logger = conso
     create,
     findByEmail,
 
-    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, auto }) {
+    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, nickname, oidcId, auto }) {
         if (typeof issuer !== 'string' || !issuer || typeof sub !== 'string' || !sub) return null
         const key = crypto.createHash('sha256').update(JSON.stringify([issuer, sub])).digest('base64url')
         const active = r => r && !r.disabled && r.activated !== false
         const bound = r => r?.oidcBinding?.issuer === issuer && r.oidcBinding.sub === sub
         const email = typeof verifiedEmail === 'string' ? verifiedEmail.trim().toLowerCase() : ''
         const eligible = r => active(r) && !r.oidcBinding && email && r.email === email && r.trustedEmail === email
+        const claims = { nickname: typeof nickname === 'string' ? nickname : '',
+          oidcId: typeof oidcId === 'string' ? oidcId : '' }
+        /**
+         * 把 IdP 的显示名与外部 ID 落到账号记录上那两个**独立**字段
+         * （见 toPublicUser 的注释：不用 username / email / 绑定信息顶替）。
+         *
+         * 三条刻意的克制：
+         *   - 值没变就不写：OIDC 登录本就低频，但没理由每次登录都产生一次写；
+         *   - 本次没拿到的那个字段**不动**记录 —— IdP 一次 mapper 故障不该抹掉全平台的值。
+         *     清空留给管理台；
+         *   - 两个字段一起写：同一次登录只产生一次 update。
+         *
+         * 它们不参与任何判定（身份仍是 (issuer, sub) 的哈希、唯一性看 username），
+         * 所以就在返回之前顺手做完。
+         */
+        const withClaims = async record => {
+          if (!record) return record
+          const patch = {}
+          for (const [key, value] of Object.entries(claims)) {
+            if (value && record[key] !== value) patch[key] = value
+          }
+          if (!Object.keys(patch).length) return record
+          return map.update(record.username, r => ({ ...r, ...patch, updatedAt: now() }))
+        }
         let target = await subjects.get(key)
         if (!target) {
           // Recognize accounts from before the subject index was introduced.
           const legacy = await map.get('oidc_' + key)
-          if (bound(legacy)) return active(legacy) ? toPublicUser(legacy) : null
+          if (bound(legacy)) return active(legacy) ? toPublicUser(await withClaims(legacy)) : null
           const matches = await emailMatches(email)
           if (matches.length > 1) return null
-          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(matches[0]) : null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withClaims(matches[0])) : null
           let proposal
           if (matches.length && eligible(matches[0])) proposal = { username: matches[0].username, link: true, email }
           else {
@@ -460,12 +545,12 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           target = await subjects.putIfAbsent(key, proposal)
         }
         const existing = await map.get(target.username)
-        if (bound(existing)) return active(existing) ? toPublicUser(existing) : null
+        if (bound(existing)) return active(existing) ? toPublicUser(await withClaims(existing)) : null
         if (target.link) {
           if (!eligible(existing) || target.email !== email || (await emailMatches(email)).length !== 1) return null
           const updated = await map.update(target.username, r => eligible(r)
             ? { ...r, oidcBinding: { issuer, sub }, updatedAt: now() } : r)
-          return active(updated) && bound(updated) ? toPublicUser(updated) : null
+          return active(updated) && bound(updated) ? toPublicUser(await withClaims(updated)) : null
         }
         if (!auto) return null
         // A different concurrent registration can win the suggested name after
@@ -473,18 +558,19 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         for (let attempt = 0; attempt < 2; attempt++) {
           const matches = await emailMatches(email)
           if (matches.length > 1) return null
-          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(matches[0]) : null
+          if (bound(matches[0])) return active(matches[0]) ? toPublicUser(await withClaims(matches[0])) : null
           if (matches[0]?.oidcBinding || matches[0]?.trustedEmail) return null
           try {
             return await create({ username: target.username, password: crypto.randomUUID(),
-              email: matches.length ? '' : email }, { oidcBinding: { issuer, sub } })
+              email: matches.length ? '' : email, nickname: claims.nickname, oidcId: claims.oidcId },
+            { oidcBinding: { issuer, sub } })
           } catch (error) {
             const winner = await map.get(target.username)
             if (!winner) {
               if ((await emailMatches(email)).length) return null
               throw error
             }
-            if (bound(winner)) return active(winner) ? toPublicUser(winner) : null
+            if (bound(winner)) return active(winner) ? toPublicUser(await withClaims(winner)) : null
             if (target.username === 'oidc_' + key) return null
             target = await subjects.update(key, r => ({ ...r, username: 'oidc_' + key }))
           }
@@ -501,6 +587,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * @returns {Promise<{ok: boolean, reason?: string, code?: string, expiresAt?: number, retryAfterMs?: number}>}
      */
     async issueActivationCode({ username }) {
+      const policy = registerPolicy()
       const name = String(username || '')
       if (!USERNAME_RE.test(name)) return { ok: false, reason: 'no-such-user' }
       const record = await map.get(name)
@@ -513,14 +600,14 @@ export function createUserStore({ config, storage, groups = null, logger = conso
        * 两次发信之间要隔一会儿。挡的不是注册的人，是拿我们的发信账号去轰炸
        * 别人邮箱的人 —— 没有这道闸，一个 `/resend` 循环就是一台免费的发信机。
        */
-      const interval = registerPolicy.resendIntervalSeconds * 1000
+      const interval = policy.resendIntervalSeconds * 1000
       const sentAt = Number(record.activation?.sentAt) || 0
       if (sentAt && at - sentAt < interval) {
         return { ok: false, reason: 'too-soon', retryAfterMs: interval - (at - sentAt) }
       }
 
-      const code = generateCode(registerPolicy.codeLength)
-      const expiresAt = at + registerPolicy.codeTtlMinutes * 60 * 1000
+      const code = generateCode(policy.codeLength)
+      const expiresAt = at + policy.codeTtlMinutes * 60 * 1000
       const updated = await map.merge(name, {
         // 整份换掉而不是改字段：重发要把试错次数一起清零，
         // 否则前一份码被试满之后，重发出来的新码一进门就是"次数已用尽"
@@ -528,7 +615,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
         updatedAt: at,
       })
       if (!updated) return { ok: false, reason: 'no-such-user' }
-      return { ok: true, code, expiresAt, email: record.email, ttlMinutes: registerPolicy.codeTtlMinutes }
+      return { ok: true, code, expiresAt, email: record.email, ttlMinutes: policy.codeTtlMinutes }
     },
 
     /**
@@ -542,6 +629,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      *   reason: no-such-user | already-active | no-code | expired | too-many-attempts | bad-code
      */
     async verifyActivationCode({ username, code }) {
+      const policy = registerPolicy()
       const name = String(username || '')
       if (!USERNAME_RE.test(name)) return { ok: false, reason: 'no-such-user' }
 
@@ -563,13 +651,13 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           return { ...current, activation: undefined, updatedAt: at }
         }
         const attempts = Number(activation.attempts) || 0
-        if (attempts >= registerPolicy.maxAttempts) {
+        if (attempts >= policy.maxAttempts) {
           outcome = { ok: false, reason: 'too-many-attempts' }
           return { ...current, activation: undefined, updatedAt: at }
         }
         if (!sameHash(activation.codeHash, hashCode(name, String(code ?? '')))) {
           const used = attempts + 1
-          const left = registerPolicy.maxAttempts - used
+          const left = policy.maxAttempts - used
           outcome = { ok: false, reason: left > 0 ? 'bad-code' : 'too-many-attempts', attemptsLeft: Math.max(0, left) }
           /**
            * 试满就把这份码作废（必须重发）。
@@ -725,7 +813,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * 禁用/启用。**不删数据** —— 删账号会留下一堆没有主人的会话、作品、分享链接，
      * 而"这个人离职了，别让他再登录"想要的只是关掉入口。
      */
-    async setDisabled({ username, disabled }) {
+    async setDisabled({ username, disabled, actor = null }) {
       const name = assertUsername(username)
       const off = Boolean(disabled)
       /**
@@ -736,19 +824,52 @@ export function createUserStore({ config, storage, groups = null, logger = conso
        * 启用不推：那时并没有什么令牌需要作废，推一格只会顺手把这个人在别的
        * 设备上的登录态一起踢掉，而他什么也没做错。
        */
-      const updated = await map.update(name, (current) => ({
-        ...current,
-        disabled: off,
-        tokenVersion: (Number(current.tokenVersion) || 0) + (off ? 1 : 0),
-        updatedAt: Date.now(),
-      }))
-      return updated ? toPublicUser(updated) : null
+      let before = null
+      const updated = await map.update(name, (current) => {
+        before = Boolean(current.disabled)
+        return {
+          ...current,
+          disabled: off,
+          tokenVersion: (Number(current.tokenVersion) || 0) + (off ? 1 : 0),
+          updatedAt: Date.now(),
+        }
+      })
+      if (!updated) return null
+      if (before !== off) {
+        await recordChange({
+          actor,
+          objectType: 'account_status',
+          objectId: name,
+          objectName: name,
+          action: off ? 'disable' : 'enable',
+          before: { disabled: before },
+          after: { disabled: off },
+        })
+      }
+      return toPublicUser(updated)
     },
 
-    async setRole({ username, role }) {
+    async setRole({ username, role, actor = null }) {
       const name = assertUsername(username)
-      const updated = await map.merge(name, { role: role === 'admin' ? 'admin' : 'user', updatedAt: Date.now() })
-      return updated ? toPublicUser(updated) : null
+      const next = role === 'admin' ? 'admin' : 'user'
+      let before = null
+      const updated = await map.update(name, (current) => {
+        before = current.role || 'user'
+        return { ...current, role: next, updatedAt: Date.now() }
+      })
+      if (!updated) return null
+      if (before !== next) {
+        await recordChange({
+          actor,
+          objectType: 'account_role',
+          objectId: name,
+          objectName: name,
+          action: 'role_change',
+          before: { role: before },
+          after: { role: next },
+        })
+      }
+      return toPublicUser(updated)
     },
 
     /**
@@ -757,11 +878,32 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * **不校验这个分组存不存在** —— 那是 HTTP 层的事，它才知道要回 400 还是 404。
      * 这里校验的话，"分组刚被别的管理员删掉"会让一次正常的改组抛一个存储层的
      * 裸 Error，最后表现成 500。
+     *
+     * `fromGroupName` / `toGroupName` 是**给读的人看的快照**：一个裸 `grp_7f3a…`
+     * 在审计页上说明不了"这次改动是什么意思"。分组后来改名或被删，
+     * 历史记录里的名字不跟着变 —— 那是当时的事实。
      */
-    async setGroup({ username, groupId }) {
+    async setGroup({ username, groupId, actor = null, fromGroupName = '', toGroupName = '' }) {
       const name = assertUsername(username)
-      const updated = await map.merge(name, { groupId: String(groupId || ''), updatedAt: Date.now() })
-      return updated ? toPublicUser(updated) : null
+      const target = String(groupId || '')
+      let before = ''
+      const updated = await map.update(name, (current) => {
+        before = String(current.groupId || '')
+        return { ...current, groupId: target, updatedAt: Date.now() }
+      })
+      if (!updated) return null
+      if (before !== target) {
+        await recordChange({
+          actor,
+          objectType: 'account_group',
+          objectId: name,
+          objectName: name,
+          action: 'group_change',
+          before: { groupId: before, groupName: fromGroupName || '' },
+          after: { groupId: target, groupName: target ? toGroupName || '' : '' },
+        })
+      }
+      return toPublicUser(updated)
     },
 
     /**
@@ -771,7 +913,7 @@ export function createUserStore({ config, storage, groups = null, logger = conso
      * 与无分组的人**碰巧**一样（因为按 id 匹配匹配不上），
      * 但界面上会显示一个空白的分组名，谁也说不清那是什么。
      */
-    async clearGroup(groupId) {
+    async clearGroup(groupId, { actor = null, groupName = '' } = {}) {
       const target = String(groupId || '')
       if (!target) return 0
       let touched = 0
@@ -789,6 +931,21 @@ export function createUserStore({ config, storage, groups = null, logger = conso
           if (record.groupId !== target) continue
           await map.merge(record.username, { groupId: '', updatedAt: Date.now() })
           touched += 1
+          /**
+           * **逐对象记一笔**，不记一条"批量移出 N 人"的汇总。
+           *
+           * 汇总记录回答不了"张三是什么时候被移出分组的" —— 而删掉一个分组之后，
+           * 张三、李四、王五的模型可用范围都变了，他们各自都该有一条自己的记录。
+           */
+          await recordChange({
+            actor,
+            objectType: 'account_group',
+            objectId: record.username,
+            objectName: record.username,
+            action: 'group_change',
+            before: { groupId: target, groupName },
+            after: { groupId: '', groupName: '' },
+          })
         }
         if (!hasMore) return touched
         cursor = nextCursor
