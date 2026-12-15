@@ -8,6 +8,7 @@
  */
 export {
   GENUI_SCHEMA_VERSION,
+  GENUI_STATUSES,
   GENUI_KINDS,
   FIELD_TYPES,
   LIMITS,
@@ -17,4 +18,4 @@ export {
   initialValues,
   validateValues,
   sanitizeValuesForDisplay,
-} from '@genui/fields.js'
+} from '../../../../shared/genui/fields.js'

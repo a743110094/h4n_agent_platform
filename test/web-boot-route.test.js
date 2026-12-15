@@ -46,14 +46,14 @@ function installBrowserGlobals() {
   globalThis.history = { pushState() {}, replaceState() {} }
 }
 
-let store = null
+let vuePath
 try {
-  require.resolve('vue')
-  installBrowserGlobals()
-  store = await import('../web/src/stores/app.js')
-} catch {
-  store = null
+  vuePath = require.resolve('vue')
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find module 'vue'")) throw error
 }
+if (vuePath) installBrowserGlobals()
+const store = vuePath ? await import('../web/src/stores/app.js') : null
 
 describe('冷启动落在地址说的那一页', { skip: store ? false : '没装 web/node_modules（先跑 npm run web:install）' }, () => {
   const { state, initRoute, authUnknown } = store || {}

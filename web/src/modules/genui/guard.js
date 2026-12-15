@@ -4,9 +4,7 @@
  * 库本身不做 props 校验、也不认识 schemaVersion：非法载荷要么被静默吞成空白、
  * 要么渲染出半张表单。所以进入渲染器之前先在这里判一次，失败就降级成文字。
  */
-import { GENUI_SCHEMA_VERSION, validateInteraction } from './shared.js'
-
-import { GENUI_STATUSES } from '@genui/fields.js'
+import { GENUI_SCHEMA_VERSION, GENUI_STATUSES, validateInteraction } from './shared.js'
 
 /**
  * 生命周期状态守卫。
