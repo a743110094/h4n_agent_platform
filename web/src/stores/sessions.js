@@ -49,6 +49,12 @@ export function toTurns(messages = []) {
   const turns = []
   for (const message of messages) {
     if (message.role === 'user') {
+      /**
+       * GenUI 提交/取消控制项：服务端把它挂在 user 消息的 `genuiAnswer` 上，
+       * 对应卡片的状态已由历史接口的 genui.status 给出。它不是用户说的话，
+       * 不渲染成用户气泡。
+       */
+      if (message.genuiAnswer) continue
       // 文本附件是拼进 prompt 正文发出去的，这里把它折回 chip ——
       // 否则刷新之后同一条消息会从"两个附件"变成一堵几千字的墙
       // 两层都要折回来：选中的元素、以及拼进正文的文本附件。
@@ -100,6 +106,8 @@ export function toTurns(messages = []) {
         resultLength: call.resultLength || 0,
         images: call.images || [],
       })
+      // GenUI 卡片挂在发起它的 toolCall 上（与实时 genui 帧同一形状），保持原位置
+      if (call.genui) turn.blocks.push({ type: 'genui', ...call.genui })
     }
     if (message.error) turn.error = message.error
     if (message.warning) turn.warning = message.warning

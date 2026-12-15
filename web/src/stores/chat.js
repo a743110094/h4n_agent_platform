@@ -16,6 +16,8 @@
 import { reactive } from 'vue'
 
 import { api, streamChat, resumeRun, ApiError } from '../lib/api.js'
+import { checkInteraction } from '../modules/genui/guard.js'
+import { sanitizeValuesForDisplay } from '../modules/genui/shared.js'
 import { formatTurnStats } from '../lib/format.js'
 import { toWire } from '../modules/chat/attachments.js'
 import { composeElementPrompt } from '../modules/artifacts/artifact-view.js'
@@ -130,8 +132,13 @@ export async function send() {
  * @param {string} [params.runId] 已知的 runId。重连那条路一开始就知道；
  *   新发起的那条要等服务端的 run_start 帧才知道，所以默认空。
  */
-async function driveRun({ start, runId = '' }) {
+async function driveRun({ start, runId = '', isRejection = null }) {
   const controller = new AbortController()
+  /**
+   * 被拒的 genui 提交（4xx）：这一轮没有真正跑起来，不能留下一个空助手气泡，
+   * 由调用方（submitGenuiAnswer）拿错误去标红字段或转只读。
+   */
+  let rejection = null
   const live = reactive({
     role: 'assistant',
     blocks: [],
@@ -187,7 +194,7 @@ async function driveRun({ start, runId = '' }) {
     live.done = true
     // 跑到一半断掉的工具，状态停在"执行中"会一直转圈，改成"未完成"
     for (const block of live.blocks) if (block.status === 'running') block.status = 'aborted'
-    state.turns.push(live)
+    if (!rejection) state.turns.push(live)
     state.live = null
   }
 
@@ -313,6 +320,28 @@ async function driveRun({ start, runId = '' }) {
             live.reconnecting = null
             resyncRequested = true
             break
+          /**
+           * GenUI 表单卡片。与其它帧走同一条路径（新发起与断线重连共用本函数），
+           * 只把数据落到块上，不触发任何动作 —— 重放/重连永远不会自动提交。
+           */
+          case 'genui': {
+            const checked = checkInteraction(data)
+            if (checked.ok) {
+              pushBlock(live, {
+                type: 'genui',
+                ...data,
+                status: data.status || 'pending',
+              })
+            } else {
+              pushBlock(live, {
+                type: 'genui',
+                invalid: true,
+                reason: checked.reason,
+                title: data?.title || '表单',
+              })
+            }
+            break
+          }
           default:
             break
         }
@@ -376,7 +405,8 @@ async function driveRun({ start, runId = '' }) {
      * 接，那就是一个未捕获的 rejection。丢掉是对的。
      */
     if (!settled) {
-      if (error.name === 'AbortError') live.error = live.error || '已停止'
+      if (isRejection?.(error)) rejection = error
+      else if (error.name === 'AbortError') live.error = live.error || '已停止'
       else if (error instanceof ApiError && error.status) { live.error = error.message; live.requestId = error.requestId }
       else {
         /**
@@ -393,7 +423,7 @@ async function driveRun({ start, runId = '' }) {
      * 中间的反代掐了长连接）—— fetch 那边不会抛，它只是读到了流末尾。
      * 这一类从前完全没人管，表现是气泡停在半路然后被 settle 收掉。
      */
-    if (!settled && !resyncRequested && !controller.signal.aborted && !live.error) {
+    if (!settled && !resyncRequested && !controller.signal.aborted && !live.error && !rejection) {
       await resumeAfterDrop()
     }
     // 兜底：出错、中止、连接断了都收不到 final
@@ -414,6 +444,7 @@ async function driveRun({ start, runId = '' }) {
      */
     if (state.features.memory && state.memoryScope === 'personal') loadMemory()
   }
+  return rejection
 }
 
 /**
@@ -448,6 +479,69 @@ export async function resumeActiveRun(sessionKey) {
   } catch {
     return false
   }
+}
+
+/**
+ * 提交 / 取消一张 GenUI 表单：`genuiAnswer` 走 `/v1/chat/stream`。
+ *
+ * 校验失败（4xx）分两类：
+ *   invalid_values        可修复 —— 返回 fieldErrors，卡片保持可编辑、草稿在内存里
+ *   其余（已消费/已失效/不存在/无权限/技能不可用）—— 卡片转只读失效并带上原因
+ *
+ * 成功时把卡片本身置为 submitted/cancelled 只读态；不往界面里塞一条"用户消息"
+ * （服务端 transcript 里的控制项由 toTurns 识别，不渲染成自然语言气泡）。
+ */
+async function answerGenui(block, answer) {
+  if (!block || block.status !== 'pending') {
+    return { ok: false, code: 'interaction_consumed', message: '该表单已处理，不能重复操作' }
+  }
+  if (state.live) {
+    return { ok: false, code: 'busy', message: '当前有一轮对话正在进行，请稍后再试' }
+  }
+  const rejection = await driveRun({
+    start: (onFrame, signal) => streamChat(
+      {
+        prompt: '',
+        sessionKey: state.activeKey,
+        model: state.modelId || undefined,
+        projectId: state.projectId,
+        agentId: state.agentId,
+        genuiAnswer: answer,
+        signal,
+      },
+      onFrame,
+    ),
+    isRejection: (error) => error instanceof ApiError && error.status >= 400 && error.status < 500 && !error.redirecting,
+  })
+
+  if (rejection) {
+    const code = rejection.details?.code || rejection.code || ''
+    const fieldErrors = rejection.details?.fieldErrors || {}
+    if (code === 'invalid_values') {
+      return { ok: false, code, fieldErrors, message: rejection.message }
+    }
+    block.status = 'invalidated'
+    block.invalidReason = rejection.message || '表单已失效'
+    return { ok: false, code: code || 'rejected', message: rejection.message }
+  }
+
+  if (answer.cancelled) {
+    block.status = 'cancelled'
+  } else {
+    block.status = 'submitted'
+    block.submittedValues = sanitizeValuesForDisplay(block.fields || [], answer.values || {})
+  }
+  return { ok: true }
+}
+
+/** 提交表单（值由 GenUICard 从渲染器状态里取出） */
+export function submitGenuiAnswer(block, values) {
+  return answerGenui(block, { interactionId: block?.interactionId, values: values || {} })
+}
+
+/** 取消表单（结构化控制项 `{interactionId, cancelled:true}`，随 transcript 回放） */
+export function cancelGenuiInteraction(block) {
+  return answerGenui(block, { interactionId: block?.interactionId, cancelled: true })
 }
 
 export async function stop() {

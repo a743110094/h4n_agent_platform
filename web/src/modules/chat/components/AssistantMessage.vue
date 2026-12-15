@@ -1,9 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import ArtifactCard from '@/modules/artifacts/components/ArtifactCard.vue'
 import PlanCard from './PlanCard.vue'
+// GenUI 卡片（含 json-render 渲染器）只在出现 genui 块时按需加载
+const GenUICard = defineAsyncComponent(() => import('@/modules/genui/GenUICard.vue'))
 import ToolCard from './ToolCard.vue'
 import { copyToClipboard } from '@/lib/debug-bundle.js'
 import { formatClock } from '@/lib/format.js'
@@ -62,6 +64,8 @@ async function copy() {
         <PlanCard v-else-if="item.kind === 'plan'" :plan="item.plan" />
 
         <ArtifactCard v-else-if="item.kind === 'artifact'" :card="item.card" />
+
+        <GenUICard v-else-if="item.kind === 'genui'" :block="item.block" />
 
         <ToolCard
           v-else-if="item.kind === 'tool'"
