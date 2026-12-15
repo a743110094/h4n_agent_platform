@@ -319,6 +319,28 @@ describe('GenUI 闭环', () => {
     assert.equal(seenUsers.filter((text) => text.includes('genuiAnswer')).length, 1)
   })
 
+  test('技能预填可修改，续接生成表单的原 run 时按已提交展示', async () => {
+    await setup()
+    const { seenUsers } = scriptModel([
+      () => renderUiCall({ kind: 'skill-params', title: '周报参数', skillName: 'weekly-report' }),
+    ])
+    const first = await postStream({ prompt: '用周报技能', sessionKey: 'weekly' })
+    const card = first.frames.find((f) => f.event === 'genui')
+    assert.equal(card.data.spec.state.values.period, 'week')
+    assert.equal(card.data.spec.state.values.includeCharts, true)
+    const values = { period: 'month', includeCharts: false, note: '修改' }
+    const answer = { interactionId: card.data.interactionId, values }
+    assert.equal((await postStream({ sessionKey: 'weekly', genuiAnswer: answer })).status, 200)
+    assert.deepEqual(JSON.parse(seenUsers.find((text) => text.includes('genuiAnswer'))).genuiAnswer, answer)
+    const { runId } = first.frames.find((f) => f.event === 'run_start').data
+    const replay = await fetch(`${base}/v1/runs/${runId}/events?from=${card.id - 1}`, { headers: { 'X-Username': 'zhangsan' } })
+    const chunk = (await replay.text()).split('\n\n')[0]
+    assert.ok(chunk.startsWith(`id: ${card.id}\nevent: genui\n`))
+    const restored = JSON.parse(chunk.split('data: ')[1])
+    assert.equal(restored.status, 'submitted')
+    assert.deepEqual(restored.submittedValues, values)
+  })
+
   test('skill-params：字段来自 ui.schema.json；schema 变化后提交被拒并置 invalidated', async () => {
     await setup()
     const { seenUsers } = scriptModel([

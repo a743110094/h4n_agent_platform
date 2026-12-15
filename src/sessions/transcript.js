@@ -115,13 +115,13 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
   for (const [id, genui] of genuiById) {
     const record = recordsById.get(id)
     const answer = answers.get(id)
-    let status = 'pending'
+    let status = record?.status === 'pending' ? 'pending' : 'invalidated'
     let values
     /**
      * 状态只允许四个值（pending|submitted|cancelled|invalidated）。前端要求"只有明确
      * pending 才可交互" —— 所以存储里出现未知/缺省状态时**不能回落成 pending**，
      * 而是 invalidated（只读失效）。记录不存在（已被清理）才按 transcript 控制项兜底，
-     * 两者都没有才视为 pending。
+     * 两者都没有时不可交互。
      */
     if (record && !GENUI_STATUSES.includes(record.status)) {
       status = 'invalidated'

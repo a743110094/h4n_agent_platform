@@ -239,6 +239,8 @@ describe('GenUI 场景端到端', () => {
     assert.equal(genuiFrames.length, 1)
     const genui = genuiFrames[0].data
     assert.equal(genui.kind, 'clarification')
+    assert.equal(genui.status, 'pending')
+    assert.equal(genui.spec.state.values.topic, '团队周报')
     assert.deepEqual(genui.fields.map((f) => f.name), ['topic', 'tone', 'channels'])
     assert.equal(genui.spec.root, 'root')
     assert.deepEqual(genui.spec.state.values.channels, [], 'string[] 初始为空数组')
@@ -370,7 +372,7 @@ describe('GenUI 场景端到端', () => {
         title: '确认作品配置',
         fields: [
           { name: 'kind', default: 'markdown' },
-          { name: 'title', default: 'Q4 销售周报' },
+          { name: 'title', default: '销售周报草案' },
           { name: 'entry', enum: ['index.html', 'README.md'] },
         ],
       }),
@@ -418,6 +420,7 @@ describe('GenUI 场景端到端', () => {
     const genui = first.frames.find((f) => f.event === 'genui')?.data
     assert.ok(genui)
     assert.equal(genui.kind, 'artifact-config')
+    assert.equal(genui.spec.state.values.title, '销售周报草案')
     assert.deepEqual(genui.fields.map((f) => f.name), ['kind', 'title', 'language', 'entry', 'scope'])
     const firstResults = first.frames.filter((f) => f.event === 'tool_result')
     assert.match(firstResults[0].data.preview, /"ok":true.*artifact-config/, 'render_ui 成功展示表单')
@@ -498,17 +501,8 @@ describe('GenUI 场景端到端', () => {
     const first = await postStream({ prompt: 'go', sessionKey: 's7' })
     const genui = first.frames.find((f) => f.event === 'genui').data
 
-    // 把并发槽占满（另一个用户的活跃 run）
-    config.limits.maxConcurrentRuns = 1
-    config.limits.maxRunsPerUser = 1
-    const blocker = runService.execute({
-      subject: { username: 'lisi', credential: '' },
-      sessionKey: 's_other', prompt: '占位',
-      onFrame: () => {},
-    })
-    // 等 blocker 真正占住槽位：用一次微任务让 acquire 先跑
-    await new Promise((resolve) => setTimeout(resolve, 10))
-
+    // 用 0 个可用槽位模拟满载，不依赖 faux 回答速度。
+    config.limits.maxConcurrentRuns = 0
     const busy = await postStream({ sessionKey: 's7', genuiAnswer: { interactionId: genui.interactionId, values: { topic: 'x' } } })
     assert.equal(busy.status, 429)
     assert.equal(busy.json.details.code, 'run_busy')
@@ -517,12 +511,11 @@ describe('GenUI 场景端到端', () => {
     assert.equal(seen.users.filter((text) => text.includes('genuiAnswer')).length, 0, '没有写 transcript / 没有执行')
 
     // 释放槽位后重试成功，且只执行一次
-    await blocker.catch(() => {})
-    // 等 blocker 的 finally release 完成（execute 已返回）
     config.limits.maxConcurrentRuns = 8
     config.limits.maxRunsPerUser = 2
-    const retry = await postStream({ sessionKey: 's7', genuiAnswer: { interactionId: genui.interactionId, values: { topic: 'x' } } })
-    assert.equal(retry.status, 200)
+    const submit = () => postStream({ sessionKey: 's7', genuiAnswer: { interactionId: genui.interactionId, values: { topic: 'x' } } })
+    const retries = await Promise.all([submit(), submit()])
+    assert.deepEqual(retries.map((r) => r.status).sort(), [200, 409])
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: genui.interactionId })).status, 'submitted')
     assert.equal(seen.users.filter((text) => text.includes('genuiAnswer')).length, 1, '只执行一次')
   })
@@ -539,19 +532,17 @@ describe('GenUI 场景端到端', () => {
     ])
     const first = await postStream({ prompt: 'go', sessionKey: 's8' })
     const genui = first.frames.find((f) => f.event === 'genui').data
-    config.limits.maxRunsPerUser = 1
-    // 同一用户的另一个活跃 run
-    const blocker = runService.execute({
-      subject: { username: 'zhangsan', credential: '' },
-      sessionKey: 's8_other', prompt: '占位',
-      onFrame: () => {},
-    })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    const busy = await postStream({ sessionKey: 's8', genuiAnswer: { interactionId: genui.interactionId, values: { topic: 'x' } } })
+    config.limits.maxRunsPerUser = 0
+    const body = { sessionKey: 's8', genuiAnswer: { interactionId: genui.interactionId, cancelled: true } }
+    const busy = await postStream(body)
     assert.equal(busy.status, 429)
     assert.equal(busy.json.details.code, 'run_busy')
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: genui.interactionId })).status, 'pending')
-    await blocker.catch(() => {})
+    config.limits.maxRunsPerUser = 2
+    const retries = await Promise.all([postStream(body), postStream(body)])
+    assert.deepEqual(retries.map((r) => r.status).sort(), [200, 409])
+    const history = await getHistory('s8')
+    assert.equal(history.messages.filter((m) => m.genuiAnswer?.cancelled).length, 1)
   })
 
   // ───────────────────────── 取消不落库 ─────────────────────────
@@ -588,6 +579,54 @@ describe('GenUI 场景端到端', () => {
     assert.equal(cards[0].genui.submittedValues, undefined, '取消没有 submittedValues')
   })
 
+  test('通过初检后槽位被抢占：首帧之前仍返回 HTTP 429，提交和取消均可重试', async () => {
+    await setup()
+    scriptModel([() => callRenderUi({ kind: 'clarification', title: '确认', fields: [
+      { name: 'topic', label: '主题', type: 'string', required: true },
+    ] })])
+    const first = await postStream({ prompt: 'go', sessionKey: 'race' })
+    const { interactionId } = first.frames.find((f) => f.event === 'genui').data
+    const consume = genuiStore.consume.bind(genuiStore)
+    genuiStore.consume = async (params) => {
+      const result = await consume(params)
+      config.limits.maxConcurrentRuns = 0
+      return result
+    }
+    for (const action of [{ values: { topic: '修改' } }, { cancelled: true }]) {
+      config.limits.maxConcurrentRuns = 8
+      const response = await postStream({ sessionKey: 'race', genuiAnswer: { interactionId, ...action } })
+      assert.equal(response.status, 429)
+      assert.equal(response.json.details.code, 'run_busy')
+      const record = await genuiStore.get({ username: 'zhangsan', interactionId })
+      assert.equal(record.status, 'pending')
+      for (const key of ['values', 'consumedBy', 'submittedAt', 'cancelledAt']) assert.ok(!(key in record))
+    }
+    genuiStore.consume = consume
+    config.limits.maxConcurrentRuns = 8
+    assert.equal((await postStream({ sessionKey: 'race', genuiAnswer: { interactionId, cancelled: true } })).status, 200)
+  })
+
+  for (const kind of ['clarification', 'skill-params', 'artifact-config']) {
+    test(`${kind}：取消后下一轮及原 run 续接均不复活卡片`, async () => {
+      await setup()
+      const params = { kind, title: '确认' }
+      if (kind === 'skill-params') params.skillName = 'skill-author'
+      if (kind === 'clarification') params.fields = [{ name: 'topic', label: '主题', type: 'string', required: true }]
+      const seen = scriptModel([() => callRenderUi(params), () => fauxAssistantMessage('确认？')])
+      const first = await postStream({ prompt: 'go', sessionKey: 'resume' })
+      const { interactionId, status } = first.frames.find((f) => f.event === 'genui').data
+      assert.equal(status, 'pending')
+      const answer = { sessionKey: 'resume', genuiAnswer: { interactionId, cancelled: true } }
+      assert.equal((await postStream(answer, 'lisi')).status, 404)
+      assert.equal((await postStream(answer)).status, 200)
+      assert.equal(seen.users.filter((text) => text.includes('"cancelled":true')).length, 1)
+      const { runId } = first.frames.find((f) => f.event === 'run_start').data
+      const res = await fetch(`${base}/v1/runs/${runId}/events?from=0`)
+      assert.equal(res.status, 200)
+      const data = (await res.text()).split('\n\n').find((chunk) => chunk.includes('event: genui'))
+      assert.equal(JSON.parse(data.split('data: ')[1]).status, 'cancelled')
+    })
+  }
   // ───────────────────────── 未知状态不回落 pending ─────────────────────────
   test('未知/缺省 status 不回落 pending：历史输出 invalidated', async () => {
     await setup()
@@ -601,6 +640,13 @@ describe('GenUI 场景端到端', () => {
     ])
     const first = await postStream({ prompt: 'go', sessionKey: 's10' })
     const genui = first.frames.find((f) => f.event === 'genui').data
+    config.genui.enabled = false
+    assert.equal(findCard(await getHistory('s10'), genui.interactionId).genui.status, 'invalidated')
+    assert.equal((await postStream({ sessionKey: 's10', genuiAnswer: { interactionId: genui.interactionId, cancelled: true } })).json.details.code, 'genui_disabled')
+    config.genui.enabled = true
+    assert.equal(findCard(await getHistory('s10'), genui.interactionId).genui.status, 'pending')
+    await testStorage.mapFor('genui', 'zhangsan').update(genui.interactionId, ({ status: _status, ...rest }) => rest)
+    assert.equal(findCard(await getHistory('s10'), genui.interactionId).genui.status, 'invalidated')
     // 直接把存储记录改成未知状态（模拟脏数据/未来版本）
     await testStorage.mapFor('genui', 'zhangsan').update(genui.interactionId, (current) => ({ ...current, status: 'weird_state' }))
     const hist = await getHistory('s10')

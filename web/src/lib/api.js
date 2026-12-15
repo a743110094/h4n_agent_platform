@@ -189,6 +189,12 @@ export function getRecentEvents() {
 const MAX_TRACE_FRAMES = 4000
 let streamTrace = null
 
+// 刷新后可能先 GET 续接、没有 POST。每条连接独立计时，避免对空 trace 写入。
+function startTrace() {
+  streamTrace = { startedAt: Date.now(), frames: [], bytes: 0, dropped: 0, endedAt: 0 }
+  return { startedAt: performance.now(), trace: streamTrace }
+}
+
 export function getStreamTrace() {
   return streamTrace
 }
@@ -457,9 +463,7 @@ export const publicApi = {
  * @returns {Promise<void>} 流结束时 resolve。中止请调用方持有 AbortController。
  */
 export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], genuiAnswer = null, signal }, onFrame) {
-  const startedAt = performance.now()
-  streamTrace = { startedAt: Date.now(), frames: [], bytes: 0, dropped: 0, endedAt: 0 }
-
+  const trace = startTrace()
   const response = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
@@ -486,8 +490,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
     throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream' })
   }
 
-  await readSseStream(response, onFrame, startedAt)
-  streamTrace.endedAt = Math.round(performance.now() - startedAt)
+  await readSseStream(response, onFrame, trace)
 }
 
 /**
@@ -501,15 +504,18 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
  * `id:` 那一行是**断点**（服务端写的是 run 缓冲里的序号，见 src/agent/run-registry.js）。
  * 从前这一行是被忽略的，因为没有任何东西需要它。
  */
-async function readSseStream(response, onFrame, startedAt = performance.now()) {
+async function readSseStream(response, onFrame, { startedAt, trace }) {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
 
   while (true) {
     const { done, value } = await reader.read()
-    if (done) break
-    streamTrace.bytes += value.length
+    if (done) {
+      trace.endedAt = Math.round(performance.now() - startedAt)
+      break
+    }
+    trace.bytes += value.length
     buffer += decoder.decode(value, { stream: true })
 
     // SSE 以空行分隔事件；最后一段可能不完整，留在 buffer 里等下一批
@@ -532,10 +538,10 @@ async function readSseStream(response, onFrame, startedAt = performance.now()) {
        * 放到后面的话记下来的就成了"这一帧处理完的时刻"，于是渲染自己变慢
        * 会伪装成"上游变慢"—— 而区分这两件事正是这份记录唯一的用途。
        */
-      if (streamTrace.frames.length < MAX_TRACE_FRAMES) {
-        streamTrace.frames.push({ at: Math.round(performance.now() - startedAt), type })
+      if (trace.frames.length < MAX_TRACE_FRAMES) {
+        trace.frames.push({ at: Math.round(performance.now() - startedAt), type })
       } else {
-        streamTrace.dropped += 1
+        trace.dropped += 1
       }
       try {
         onFrame(type, JSON.parse(dataLines.join('\n')), seq)
@@ -556,6 +562,7 @@ async function readSseStream(response, onFrame, startedAt = performance.now()) {
  * 拿它做重连的话，一次网络抖动就会变成又跑一轮、又烧一份 token。
  */
 export async function resumeRun({ runId, from = 0, signal }, onFrame) {
+  const trace = startTrace()
   const response = await fetch(`/v1/runs/${encodeURIComponent(runId)}/events?from=${from}`, {
     method: 'GET',
     credentials: 'include',
@@ -570,5 +577,5 @@ export async function resumeRun({ runId, from = 0, signal }, onFrame) {
     throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events` })
   }
 
-  await readSseStream(response, onFrame)
+  await readSseStream(response, onFrame, trace)
 }

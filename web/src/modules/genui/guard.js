@@ -6,11 +6,7 @@
  */
 import { GENUI_SCHEMA_VERSION, validateInteraction } from './shared.js'
 
-/**
- * GenUI 卡片生命周期状态（后端历史 overlay 只输出这 4 个；前端仍做防御）。
- * 只有明确等于 'pending' 才允许交互，缺失/未知值绝不能回落成可提交。
- */
-export const GENUI_STATUSES = ['pending', 'submitted', 'cancelled', 'invalidated']
+import { GENUI_STATUSES } from '@genui/fields.js'
 
 /**
  * 生命周期状态守卫。
@@ -23,9 +19,8 @@ export const GENUI_STATUSES = ['pending', 'submitted', 'cancelled', 'invalidated
  */
 export function checkGenuiStatus(payload) {
   const status = payload?.status
-  if (status === 'pending') return { ok: true, status: 'pending', interactive: true }
-  if (status === 'submitted' || status === 'cancelled' || status === 'invalidated') {
-    return { ok: true, status, interactive: false }
+  if (GENUI_STATUSES.includes(status)) {
+    return { ok: true, status, interactive: status === 'pending' }
   }
   const reason = status === undefined || status === null || status === ''
     ? '表单缺少生命周期状态（status），已按失效处理'

@@ -8,7 +8,7 @@
 import { computed, defineAsyncComponent, h, ref } from 'vue'
 
 import { checkGenuiStatus, checkInteraction } from './guard.js'
-import { sanitizeValuesForDisplay, validateValues } from './shared.js'
+import { validateValues } from './shared.js'
 import GenReadOnlySummary from './components/GenReadOnlySummary.vue'
 import { cancelGenuiInteraction, submitGenuiAnswer } from '@/stores/chat.js'
 import './genui.css'

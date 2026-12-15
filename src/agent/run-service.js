@@ -248,8 +248,7 @@ export function createRunService({
    * 交互保持 pending，可重试。
    *
    * 与 execute 里真实的 acquire 之间没有加锁 —— 极端并发下仍可能在两步之间被别人
-   * 抢光槽位；那种情况由 execute 的 429 承担（此时交互已消费，属于"确认后执行失败"，
-   * 与模型报错同一语义）。这里挡的是最常见的那种"槽位本来就满"。
+   * 抢光槽位；HTTP 层会在 run_start 前退回本次消费并返回 429。
    */
   function assertRunAdmission(username) {
     if (active.size >= config.limits.maxConcurrentRuns) {
@@ -318,18 +317,14 @@ export function createRunService({
       values = checked.values || answer.values
     }
 
-    /**
-     * 准入检查在**消费之前**：并发满/配额满时不能把交互吃掉（见 assertRunAdmission）。
-     * 取消不需要跑新一轮，不占槽位，所以不做准入。
-     */
-    if (!cancelled) {
-      assertRunAdmission(username)
-      if (quota?.enabled) {
-        try {
-          await quota.assert(username)
-        } catch (error) {
-          throw new GenuiRejection('run_busy', error?.message || '当前不可用', { status: error?.status || 429 })
-        }
+    // 取消也要把控制项送入下一轮，和提交一样需要槽位和额度。
+    assertRunAdmission(username)
+    if (quota?.enabled) {
+      try {
+        await quota.assert(username)
+      } catch (error) {
+        if (error.status !== 429) throw error
+        throw new GenuiRejection('run_busy', error.message)
       }
     }
 
@@ -392,7 +387,8 @@ export function createRunService({
         return {
           prompt: resolved.promptText,
           interactionId: answer?.interactionId,
-          status: resolved.record?.status || (answer?.cancelled ? 'cancelled' : 'submitted'),
+          status: resolved.record.status,
+          consumedBy: resolved.record.consumedBy,
         }
       } catch (error) {
         if (error instanceof GenuiRejection) {
@@ -414,9 +410,8 @@ export function createRunService({
      * 提交已在跑起来之前被拒（准入失败）时把交互退回 pending，允许重试。
      * 只在 execute 一个帧都没发出时由 HTTP 层调用 —— 跑起来之后的失败不回滚。
      */
-    async releaseGenuiAnswer({ subject, sessionKey = 'main', interactionId }) {
-      if (!genuiStore || !interactionId) return { ok: false }
-      return genuiStore.revertSubmitted({ username: subject.username, interactionId, sessionKey })
+    async releaseGenuiAnswer({ subject, sessionKey = 'main', interactionId, consumedBy }) {
+      return genuiStore.revertConsumption({ username: subject.username, interactionId, sessionKey, consumedBy })
     },
 
     /**

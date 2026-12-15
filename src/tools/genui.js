@@ -191,7 +191,7 @@ export function registerGenuiTool(api) {
           fieldCount: genui.fields.length,
           note: '表单已展示给用户，等待用户提交。本轮可以正常收尾，不要假设用户已填写，也不要重复展示同一张表单。',
         }),
-        { ok: true, genui },
+        { ok: true, genui: { ...genui, status: created.record.status } },
       )
     },
   })

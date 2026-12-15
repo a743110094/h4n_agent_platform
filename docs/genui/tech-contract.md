@@ -69,6 +69,7 @@
 ```jsonc
 {
   "schemaVersion": 1,
+  "status": "pending",
   "interactionId": "gi_ab12cd34ef56",        // 必填；缺失的帧后端丢弃（G8）
   "kind": "clarification",                    // clarification | skill-params | artifact-config
   "title": "确认周报",
@@ -90,7 +91,7 @@
 - **`fields[]` 是单一真源；`spec` 是 `deriveSpec()` 的确定性派生物**（模型不写 Spec，碰不到 Catalog 之外的东西）。`spec` 已过 `genuiCatalog.validate()`。
 - `Field.type`：`string | number | integer | boolean | enum | date | textarea | string[]`（`string[]` 为对 P2 契约的 additive 扩展：带 `enum` → 多选，不带 → 标签输入；可带 `maxItems`，校验数组元素类型/唯一性/enum 越界）。
 - 敏感字段：`sensitive:true` 或字段名命中 password/token/key/secret/credential/cookie 等 → **字段定义直接被拒绝**（模型拿回 `invalid_fields`），不会下发。
-- 生命周期字段（历史接口在 `genui` 上叠加，SSE 帧里没有）：`status: pending|submitted|cancelled|invalidated`；`submittedValues`（只读展示用，单值截断 ≤200 字符，数组以 `、` 连接并整体截断）；`cancelled: true`。
+- 首次 SSE 显式发送 `status: pending`。续接与历史按当前记录返回 `pending|submitted|cancelled|invalidated`；无有效记录且没有控制项时只读失效。`submittedValues` 仅供展示；取消附 `cancelled: true`。
 - 已提交/已取消的卡片**只读**：前端按 `status` 决定是否绑定 action；历史重放绝不触发 submit（服务端侧 `GET /v1/sessions/:key` 也不消费任何交互）。
 
 ### 4.2 Catalog 组件与 props（`genuiCatalog`）
@@ -164,7 +165,7 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 | `run_busy` | 429 | 准入失败：并发槽满 / 每用户并发满 / 配额不可用。**交互不消费、保持 pending**，可稍后重试 | 可重试，保留草稿 |
 
 - 一次性消费：`acceptGenuiAnswer` 在 `runService.execute` 之前调用；并发 N 个提交只有 1 个拿到 200，其余 409。
-- 准入检查在**消费之前**（`assertRunAdmission`）：并发槽/配额满时返回 429 `run_busy`、不消费、不写 transcript。若消费后 execute 在 `run_start` 之前仍因 `BUSY` 失败（被别的请求抢光槽位），HTTP 层把交互退回 pending（`revertSubmitted`）；**真正跑起来之后的失败（模型报错等）不回滚**（"最多执行一次"优先于"失败可重试"）。
+- 提交和取消均在消费前检查准入。若消费后、首帧前抢槽失败，退回本次消费并返回 429 `run_busy`，可保留草稿重试；真正跑起来之后的失败不回滚。
 - 取消 = 仅追加一条 `{interactionId, cancelled:true}` 控制项；不自动重发同一表单（系统提示明确要求模型不要重发；历史 status=cancelled 只读）。
 
 ### 6.2 历史：`GET /v1/sessions/:key`
@@ -229,4 +230,4 @@ npm run check:isolation                        # 通过（8 条规则）
 - 根 `Dockerfile` 构建阶段 `COPY shared/ ./shared/`，运行阶段 `COPY --from=build /build/shared/ ./shared/`；构建期自检 `node --input-type=module -e "import('./shared/genui/fields.js')"` 验证共享契约可加载。
 - `test/dockerfile-context.test.js` 新增断言：两条 COPY 都在。
 - 本机实际跑了 `docker build -t ap-genui-check:full .`（全量两阶段）→ 成功；运行阶段 `docker run --rm ap-genui-check:full node --input-type=module -e "import('/app/src/http/server.js')"` 可加载（含 `/app/shared/genui/*`）。
-- 调试信息（`web/src/lib/debug-bundle.js`）只带会话原文与工具预览；GenUI 的 `submittedValues` 是截断后的只读展示值，原始 values 只在服务端 `ap_kv` 中，不进调试包；`genuiAnswer` 控制项在历史里 `text` 只是可读摘要，不包含 JSON 原文。
+- 含 GenUI 的会话导出调试信息时只带诊断元数据，不含消息正文、工具参数与结果、表单值或失败请求详情。展示截断不是脱敏。

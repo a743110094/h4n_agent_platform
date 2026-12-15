@@ -349,11 +349,19 @@ async function driveRun({ start, runId = '', isRejection = null }) {
               })
               break
             }
-            pushBlock(live, {
-              type: 'genui',
-              ...data,
-              status: lifecycle.status,
-            })
+            // 刷新后历史可能已包含这张卡。只允许 pending 前进，不能被旧帧复活。
+            if (runId) {
+              let prior
+              for (const turn of state.turns) {
+                prior = turn.blocks?.find((block) => block.type === 'genui' && block.interactionId === data.interactionId)
+                if (prior) break
+              }
+              if (prior) {
+                if (prior.status === 'pending' && !lifecycle.interactive) Object.assign(prior, data)
+                break
+              }
+            }
+            pushBlock(live, { ...data, type: 'genui' })
             break
           }
           default:
@@ -531,6 +539,9 @@ async function answerGenui(block, answer) {
   if (rejection) {
     const code = rejection.details?.code || rejection.code || ''
     const fieldErrors = rejection.details?.fieldErrors || {}
+    if (rejection.status === 429 || code === 'run_busy') {
+      return { ok: false, code: 'busy', message: rejection.message }
+    }
     if (code === 'invalid_values') {
       return { ok: false, code, fieldErrors, message: rejection.message }
     }

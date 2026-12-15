@@ -108,21 +108,21 @@ export function createGenuiStore({ storage, logger = console }) {
      *
      * 只用于"消费成功、但这一轮在跑起来之前就被准入拒了"（并发满/配额满）：
      * 那时既没有写 transcript 也没有执行任何业务，退回 pending 用户才能重试。
-     * 原子条件 status==='submitted'，且清掉 consumedBy/submittedAt/values ——
+     * 只退回同一 token 的提交或取消，避免旧请求撤销之后的消费。
      * 已经跑起来的 run 失败（模型报错）**不会**走这里（由调用方用"是否收到
      * run_start 帧"判定）。
      */
-    async revertSubmitted({ username, interactionId, sessionKey }) {
-      if (!username) throw new Error('genui.revertSubmitted 缺少 username')
+    async revertConsumption({ username, interactionId, sessionKey, consumedBy }) {
+      if (!username || !consumedBy) throw new Error('genui.revertConsumption 缺少 username 或 consumedBy')
       const map = mapFor(username)
       let outcome = null
       const now = new Date().toISOString()
       const next = await map.update(String(interactionId), (current) => {
         if (!current) { outcome = { ok: false, code: 'interaction_not_found' }; return current }
         if (current.sessionKey !== sessionKey) { outcome = { ok: false, code: 'forbidden' }; return current }
-        if (current.status !== 'submitted') { outcome = { ok: false, code: 'not_submitted' }; return current }
+        if (current.consumedBy !== consumedBy) { outcome = { ok: false, code: 'not_owner' }; return current }
         outcome = { ok: true }
-        const { consumedBy: _c, submittedAt: _s, values: _v, ...rest } = current
+        const { consumedBy: _c, submittedAt: _s, cancelledAt: _a, values: _v, ...rest } = current
         return { ...rest, status: 'pending', updatedAt: now }
       })
       if (!next || !outcome?.ok) return { ok: false, code: outcome?.code || 'not_submitted' }

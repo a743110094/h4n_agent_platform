@@ -265,6 +265,10 @@ export function buildDebugBundle(input) {
     skills = [], skillsUsable, streamTrace = null,
   } = input
   const allTurns = live ? [...turns, live] : turns
+  // 模型可能在下一轮正文、思考和工具参数里复述答案。整段会话只导出诊断元数据，
+  // 不依赖 submittedValues 的展示截断，也不按答案字符串做不可靠的替换。
+  const privateSession = allTurns.some((turn) => turn.genuiAnswer || turn.blocks?.some((block) =>
+    block.type === 'genui' || block.toolName === 'render_ui'))
 
   const header = [
     '# 云端助手 · 调试信息',
@@ -275,7 +279,8 @@ export function buildDebugBundle(input) {
     `- 会话 key：\`${sessionKey}\``,
     `- 当前模型：\`${modelId || '(未选)'}\``,
     '',
-    '> 这段信息里有本次会话的原文与工具输出（属于你自己的数据），**贴给别人前请先确认可以分享**。',
+    privateSession ? '> GenUI 会话：已隐藏消息正文、表单内容、工具参数与结果及请求错误详情。'
+      : '> 这段信息里有本次会话的原文与工具输出（属于你自己的数据），**贴给别人前请先确认可以分享**。',
     '> 里面不含任何凭据：没有 cookie / SSO 票 / llmToken —— 这份文件根本不去取它们。',
     '',
   ]
@@ -302,7 +307,8 @@ export function buildDebugBundle(input) {
     : ['## 自动挑出来的疑点', '', '- （没发现明显异常）', '']
 
   const eventSection = ['## 最近的请求问题', '']
-  if (!events.length) eventSection.push('（没有记录到失败请求）', '')
+  if (privateSession) eventSection.push(`失败请求数：${events.length}`, '')
+  else if (!events.length) eventSection.push('（没有记录到失败请求）', '')
   else {
     eventSection.push('| 时间 | 请求 | 状态 | 说明 | requestId | traceId |', '|---|---|---|---|---|---|')
     for (const e of events) {
@@ -320,7 +326,13 @@ export function buildDebugBundle(input) {
   let used = [...header, ...env, ...suspicionSection, ...traceSection, ...eventSection].join('\n').length
   let dropped = 0
   for (let i = allTurns.length - 1; i >= 0; i -= 1) {
-    const text = renderTurn(allTurns[i], i + 1)
+    const turn = allTurns[i]
+    const text = privateSession
+      ? [`### ${i + 1}. ${turn.role === 'user' ? '用户' : '助手'}`,
+        ...(turn.blocks || []).map((block) => block.type === 'genui'
+          ? `GenUI：${block.status || 'invalidated'}，字段数 ${block.fields?.length || 0}`
+          : block.type), ''].join('\n')
+      : renderTurn(turn, i + 1)
     if (used + text.length > MAX_BUNDLE_CHARS && rendered.length) { dropped = i + 1; break }
     used += text.length
     rendered.unshift(text)

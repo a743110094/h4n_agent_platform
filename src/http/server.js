@@ -223,6 +223,19 @@ export function createServer({
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
+  // 历史和重连必须共用当前持久化状态；读取失败时不能相信缓存中的 pending。
+  async function refreshGenui(messages, username) {
+    const cards = collectGenuiInteractions(messages)
+    if (!cards.length) return
+    const records = await Promise.all(cards.map(({ interactionId }) =>
+      genuiStore?.get({ username, interactionId }).catch(() => null)))
+    const byId = new Map(records.filter(Boolean).map((record) => [record.interactionId, record]))
+    applyGenuiStatus(messages, byId)
+    if (!genuiEnabledFor(config, username)) {
+      for (const card of cards) if (card.status === 'pending') card.status = 'invalidated'
+    }
+  }
+
   /**
    * 登录限流的两道闸。两者的计数口径不同，理由见 src/http/rate-limit.js 文件头：
    * 按 IP 的每次尝试都记（挡 DoS，必须在 scrypt 之前），按用户名的只记失败（挡爆破）。
@@ -1038,18 +1051,7 @@ export function createServer({
          *
          * 纯展示：这里绝不触发任何动作，也不消费 pending 交互。
          */
-        if (genuiStore) {
-          const interactions = collectGenuiInteractions(messages)
-          if (interactions.length) {
-            const records = await Promise.all(interactions.map((item) =>
-              genuiStore.get({ username: subject.username, interactionId: item.interactionId }).catch(() => null)))
-            const byId = new Map()
-            records.forEach((record, index) => {
-              if (record) byId.set(interactions[index].interactionId, record)
-            })
-            applyGenuiStatus(messages, byId)
-          }
-        }
+        await refreshGenui(messages, subject.username)
         return sendJson(res, 200, {
           sessionKey,
           sessionId: row.sessionId || sessionId,
@@ -1207,7 +1209,6 @@ export function createServer({
        */
       let prompt = body.prompt || ''
       let genuiAccepted = null
-      let runStarted = false
       if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
         if (!genuiEnabledFor(config, subject.username)) {
           throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
@@ -1224,7 +1225,8 @@ export function createServer({
       // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）；genuiAnswer 自带 prompt
       if (!prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
 
-      const stream = openSse(res)
+      // 表单等准入成功再写 200，否则抢槽失败无法返回可重试的 HTTP 429。
+      let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
           subject,
@@ -1251,7 +1253,7 @@ export function createServer({
            */
           // seq 来自 run 缓冲，写成 SSE 的 id —— 断线的人带着它回来接着听
           onFrame: (type, data, seq) => {
-            if (type === 'run_start') runStarted = true
+            stream ??= openSse(res)
             stream.send(type, data, seq)
             if (type === 'final' || type === 'error') stream.end()
           },
@@ -1260,18 +1262,15 @@ export function createServer({
         // 错误帧已在 runService 里发过，这里只保证连接收尾
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
-        /**
-         * 准入类失败（并发满/配额满）发生在 run 真正开始之前（run_start 还没发出）。
-         * 此时 SSE 已经开了、交互也已经消费 —— 把交互退回 pending，用户才能重试；
-         * 真正跑起来之后的失败（模型报错）不回滚（"最多执行一次"优先）。
-         */
-        if (genuiAccepted && !runStarted && appError.code === 'BUSY') {
-          await runService.releaseGenuiAnswer?.({
-            subject, sessionKey, interactionId: genuiAccepted.interactionId,
-          }).catch(() => {})
+        if (!stream) {
+          const rollback = await runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted })
+          if (rollback.ok && appError.status === 429) {
+            throw new AppError(appError.message, { code: 'run_busy', status: 429, retryable: true, details: { code: 'run_busy' } })
+          }
+          throw error
         }
       } finally {
-        stream.end()
+        stream?.end()
       }
       return
     }
@@ -1354,6 +1353,17 @@ export function createServer({
       })
       if (!subscription) throw Errors.notFound('run 不存在或已过期')
 
+      // 查状态期间新帧仍由 pending 队列接收；不要修改 registry 内的原始帧。
+      if (!subscription.truncated) {
+        const toolCalls = []
+        for (const [i, frame] of subscription.replay.entries()) {
+          if (frame.type !== 'genui') continue
+          const genui = { ...frame.data }
+          subscription.replay[i] = { ...frame, data: genui }
+          toolCalls.push({ genui })
+        }
+        if (toolCalls.length) await refreshGenui([{ toolCalls }], subject.username)
+      }
       stream.current = openSse(res)
 
       /**
