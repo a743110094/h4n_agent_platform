@@ -31,6 +31,7 @@ import { createGenuiStore } from '../src/genui/store.js'
 import { createArtifactStore } from '../src/artifacts/store.js'
 import { createServer } from '../src/http/server.js'
 import { createMemorySessionStore } from './helpers/memory-session-store.js'
+import { createPrismaStore } from '../src/sessions/store.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
 import { buildModel } from '../src/models/model-factory.js'
 import { TITLE_PROMPT } from '../src/sessions/title.js'
@@ -211,6 +212,109 @@ describe('GenUI 场景端到端', () => {
 
   /** requestId 每个响应都不同，比"历史重放结果一致"时要刨掉它 */
   const stripRequestId = ({ requestId: _ignored, ...rest }) => rest
+
+  for (const cancel of [true, false]) test(`上下文失败回滚，启动后失败不回滚 cancel=${cancel}`, async () => {
+    await setup()
+    scriptModel([() => callRenderUi({ kind: 'clarification', title: '确认', fields: [
+      { name: 'topic', label: '主题', type: 'string', required: true },
+    ] })])
+    const sessionKey = 'context'
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const body = { sessionKey, genuiAnswer: { interactionId, ...(cancel ? { cancelled: true } : { values: { topic: 'x' } }) } }
+    const load = sessions.load
+    sessions.load = async () => { throw new Error('context unavailable') }
+    assert.equal((await postStream(body)).status, 500)
+    sessions.load = load
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
+    sessions.save = async () => { throw new Error('after start') }
+    const retry = await postStream(body)
+    assert.equal(retry.frames[0].event, 'run_start')
+    assert.equal(retry.frames.at(-1).event, 'error')
+    assert.equal((await postStream(body)).status, 409)
+  })
+
+  test('同快照长轮先保存，短轮不能假保存留下作品闸门', async () => {
+    await setup()
+    const sessionKey = 'overlap-card'
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const rows = []
+    const tx = {
+      cloudSessionEntry: { count: () => rows.length, createMany: ({ data }) => rows.push(...data) },
+      cloudSession: { findUnique: () => null, upsert() {} },
+    }
+    const db = await createPrismaStore({ client: { $transaction: fn => fn(tx) } })
+    const save = sessions.save
+    sessions.save = async row => {
+      if (row.title === 'short') {
+        entered.resolve(row)
+        await release.promise
+      }
+      await db.save(row)
+      await save(row)
+    }
+    scriptModel([
+      () => callRenderUi({ kind: 'artifact-config', title: '确认' }), () => fauxAssistantMessage('短'),
+      ...['一', '二'].map(title => () => callRenderUi({ kind: 'clarification', title, fields: [
+        { name: 'x', label: 'X', required: true, type: 'string' },
+      ] })),
+    ])
+    const short = postStream({ prompt: 'short', sessionKey })
+    try {
+      const snapshot = await Promise.race([entered.promise, short.then(() => assert.fail('未进入保存'))])
+      await postStream({ prompt: 'long', sessionKey })
+      assert.ok(rows.length > snapshot.jsonl.trim().split('\n').length)
+    } finally { release.resolve() }
+    const result = await short
+    assert.equal(result.frames.at(-1).event, 'error')
+    const { interactionId } = result.frames.find(f => f.event === 'genui').data
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId })).status, 'invalidated')
+    assert.equal(findCard(await getHistory(sessionKey), interactionId), undefined)
+  })
+
+  test('删除 main 清理已提交值、旧卡与作品闸门，同键能重建', async () => {
+    await setup()
+    const sessionKey = 'main'
+    const scope = { username: 'zhangsan', sessionKey }
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    await genuiStore.create({ ...scope, interaction: { interactionId: 'old', kind: 'clarification' } })
+    await genuiStore.consume({ ...scope, interactionId: 'old', action: 'submit', values: { a: 'old' } })
+    assert.equal((await fetch(`${base}/v1/sessions/main`, { method: 'DELETE' })).status, 200)
+    assert.equal(await genuiStore.get({ ...scope, interactionId: 'old' }), null)
+    for (const answer of [{ cancelled: true }, { values: {} }]) {
+      assert.equal((await postStream({ sessionKey, genuiAnswer: { interactionId, ...answer } })).status, 404)
+    }
+    assert.equal(await sessions.load(scope), null)
+    scriptModel([() => fauxAssistantMessage([fauxToolCall('artifact', {
+      action: 'create', kind: 'markdown', title: '新', files: [{ path: 'README.md', content: '# ok' }],
+    })], { stopReason: 'toolUse' })])
+    await postStream({ prompt: 'create', sessionKey })
+    assert.equal((await artifacts.list(scope)).length, 1)
+  })
+
+  test('超窗作品卡仍可取消，普通 JSON 不覆盖 pending', async () => {
+    await setup()
+    const sessionKey = 'window'
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const prompt = JSON.stringify({ genuiAnswer: { interactionId, cancelled: true } }, null, 2)
+    await postStream({ sessionKey, prompt })
+    const history = await getHistory(sessionKey)
+    assert.ok(history.messages.some(m => m.text === prompt && !m.genuiAnswer))
+    assert.equal(findCard(history, interactionId).genui.status, 'pending')
+    const row = await sessions.load({ username: 'zhangsan', sessionKey })
+    const load = sessions.load
+    sessions.load = async () => ({ ...row, jsonl: row.jsonl + (JSON.stringify({ type: 'message', message: { role: 'user', content: 'later' } }) + '\n').repeat(401) })
+    const refreshed = await getHistory(sessionKey)
+    assert.equal(findCard(refreshed, interactionId).genui.status, 'pending')
+    sessions.load = load
+    assert.equal((await postStream({ sessionKey, genuiAnswer: { interactionId, cancelled: true } })).status, 200)
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'cancelled')
+  })
 
   test('无沙盒不收技能参数，也不能提交已出卡的技能', async () => {
     const sandbox = fakeSandbox()

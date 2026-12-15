@@ -1210,7 +1210,14 @@ export function createServer({
       if (req.method === 'GET') {
         const row = await store.load({ username: subject.username, sessionKey })
         if (!row) throw Errors.notFound('会话不存在')
-        const { sessionId, messages, checkpoint } = parseTranscript(row.jsonl)
+        const { sessionId, messages, checkpoint, olderArtifactCalls } = parseTranscript(row.jsonl)
+        // 只补回仍阻塞创建的旧卡，不把窗口外的正文或其它工具带回来。
+        if (olderArtifactCalls.length && genuiEnabledFor(config, subject.username)) {
+          const pending = await genuiStore?.pendingArtifactConfig({ username: subject.username, sessionKey })
+          const ids = new Set(pending?.map(row => row.interactionId))
+          const toolCalls = olderArtifactCalls.filter(call => ids.has(call.genui.interactionId))
+          if (toolCalls.length) messages.unshift({ role: 'assistant', text: '', toolCalls })
+        }
         /**
          * GenUI 生命周期 overlay（G1/G2）：给历史里的 genui 卡片挂上
          * status / submittedValues（截断 ≤200 字符/值）。状态以持久化记录为准
@@ -1284,6 +1291,7 @@ export function createServer({
       }
 
       if (req.method === 'DELETE') {
+        await genuiStore?.removeSession({ username: subject.username, sessionKey })
         await store.remove({ username: subject.username, sessionKey })
         // 会话的工作区跟着删。不删的话孤儿目录会一直堆在共享盘上占配额，
         // 而用户在界面上已经看不到这个会话了，也就永远不会想起来去清。
@@ -1463,6 +1471,8 @@ export function createServer({
            */
           // seq 来自 run 缓冲，写成 SSE 的 id —— 断线的人带着它回来接着听
           onFrame: (type, data, seq) => {
+            // buildContext 失败也会发 error；只有 run_start 才能确认表单准入。
+            if (!stream && type !== 'run_start') return
             stream ??= openSse(res)
             stream.send(type, data, seq)
             if (type === 'final' || type === 'error') stream.end()
@@ -1477,6 +1487,9 @@ export function createServer({
           if (rollback.ok && appError.status === 429) {
             throw new AppError(appError.message, { code: 'run_busy', status: 429, retryable: true, details: { code: 'run_busy' } })
           }
+          if (rollback.ok) throw new AppError(appError.message, {
+            code: 'run_not_started', status: appError.status, retryable: true, details: { code: 'run_not_started' },
+          })
           throw error
         }
       } finally {

@@ -46,6 +46,14 @@ export function createGenuiStore({ storage, logger = console }) {
       return { ok: true, record }
     },
 
+    async removeSession({ username, sessionKey }) {
+      if (!username) throw new Error('genui.removeSession 缺少 username')
+      const map = mapFor(username)
+      for (const [id, record] of await map.entries()) {
+        if (record.sessionKey === sessionKey) await map.delete(id)
+      }
+    },
+
     async get({ username, interactionId }) {
       if (!username || !interactionId) return null
       return mapFor(username).get(String(interactionId))

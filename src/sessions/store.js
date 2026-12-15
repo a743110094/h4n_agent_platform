@@ -82,6 +82,7 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
       })
       return {
         sessionId: head.sessionId,
+        lineCount: lines.length,
         entryCount: head.entryCount,
         title: head.title || '',
         projectId: head.projectId || '',
@@ -97,6 +98,10 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         const already = await tx.cloudSessionEntry.count({
           where: { username: row.username, sessionKey: row.sessionKey },
         })
+        // 同一快照的另一个 run 已提交，不能把本轮的尾部拼到它的历史上。
+        if (row.expectedLines !== undefined && already !== row.expectedLines) {
+          throw new Error('会话已更新，请刷新后重试')
+        }
         const lines = String(row.jsonl || '').split('\n').filter(Boolean)
 
         // 只写新增部分：pi 的会话是 append-only，历史行不会被改写
@@ -104,7 +109,8 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         for (let i = already; i < lines.length; i += 1) {
           toAppend.push({ username: row.username, sessionKey: row.sessionKey, seq: i, payload: lines[i] })
         }
-        if (toAppend.length) await tx.cloudSessionEntry.createMany({ data: toAppend, skipDuplicates: true })
+        // 两个事务同时读到同一行数时，由唯一序号约束让后写者整笔回滚。
+        if (toAppend.length) await tx.cloudSessionEntry.createMany({ data: toAppend })
 
         // COALESCE 保住已有标题：save 每轮都带候选标题，若它能覆盖，
         // 用户改过的名字会在下一轮对话后被悄悄改回去（rename 才是显式改名入口）。

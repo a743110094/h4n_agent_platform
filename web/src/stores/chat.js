@@ -533,7 +533,7 @@ async function answerGenui(block, answer) {
   if (rejection) {
     const code = rejection.details?.code || rejection.code || ''
     const fieldErrors = rejection.details?.fieldErrors || {}
-    if (rejection.status === 429 || code === 'run_busy') {
+    if (rejection.status === 429 || code === 'run_busy' || code === 'run_not_started') {
       return { ok: false, code: 'busy', message: rejection.message }
     }
     if (code === 'invalid_values') {

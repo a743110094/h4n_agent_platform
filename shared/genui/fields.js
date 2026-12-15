@@ -44,7 +44,7 @@ export const FIELD_NAME_RE = /^[a-z][a-zA-Z0-9_]{0,63}$/
 const SENSITIVE_NAME_RE = /(^key$|pass(word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?id)/i
 
 export function isSensitiveName(name) {
-  return SENSITIVE_NAME_RE.test(String(name || ''))
+  return SENSITIVE_NAME_RE.test(name) || /(?:^|_)key(?:_|$)/i.test(name) || /(?:Key|KEY)(?:[A-Z_]|$)/.test(name)
 }
 
 /** 日期：YYYY-MM-DD 且是真实存在的日历日 */

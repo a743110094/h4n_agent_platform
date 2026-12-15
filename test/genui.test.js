@@ -377,21 +377,21 @@ describe('GenUI 闭环', () => {
     assert.equal(seenUsers.filter((text) => text.includes('genuiAnswer')).length, 0)
   })
 
-  test('澄清不能收集独立 key', async () => {
+  for (const name of ['key', 'signingKey', 'encryption_key']) test(`澄清不能收集 ${name}`, async () => {
     await setup()
     scriptModel([() => renderUiCall({ kind: 'clarification', title: '输入', fields: [
-      { name: 'key', label: '密钥', type: 'string', required: true },
+      { name, label: '密钥', type: 'string', required: true },
     ] })])
     const first = await postStream({ prompt: 'go', sessionKey: 'key' })
     assert.ok(!first.frames.some(f => f.event === 'genui'))
     assert.match(first.frames.find(f => f.event === 'tool_result').data.preview, /invalid_fields/)
   })
 
-  test('skill schema 非法（含敏感字段/非 scalar）→ 不生成 GenUI，工具返回 invalid_skill_schema', async () => {
+  for (const name of ['key', 'signingKey', 'encryption_key']) test(`技能不能收集 ${name}`, async () => {
     await setup({
       skillSchema: {
         type: 'object', additionalProperties: false,
-        properties: { key: { type: 'string', title: '密钥' } },
+        properties: { [name]: { type: 'string', title: '密钥' } },
         required: [],
       },
     })

@@ -16,6 +16,7 @@ import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '.
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
+const originalControl = Symbol('originalControl')
 
 function toMillis(value) {
   if (typeof value === 'number') return value
@@ -110,7 +111,12 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
     for (const call of message.toolCalls || []) {
       if (call?.genui?.interactionId) genuiById.set(call.genui.interactionId, call.genui)
     }
-    if (message.genuiAnswer?.interactionId) answers.set(message.genuiAnswer.interactionId, message.genuiAnswer)
+    const id = message.genuiAnswer?.interactionId
+    if (!id) continue
+    if (recordsById.get(id)?.status === 'pending') {
+      message.text = message[originalControl] ?? JSON.stringify({ genuiAnswer: message.genuiAnswer })
+      delete message.genuiAnswer
+    } else if (!recordsById.has(id)) answers.set(id, message.genuiAnswer)
   }
   for (const [id, genui] of genuiById) {
     const record = recordsById.get(id)
@@ -208,7 +214,8 @@ export function parseTranscript(jsonl = '') {
         messages.push({
           role: 'user',
           text: control.summary,
-          images: 0,
+          [originalControl]: text,
+          images,
           timestamp,
           genuiAnswer: control.answer,
         })
@@ -271,7 +278,13 @@ export function parseTranscript(jsonl = '') {
     }
   }
 
-  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)), checkpoint }
+  const olderArtifactCalls = []
+  for (let i = 0; i < messages.length - MAX_MESSAGES; i++) {
+    for (const call of messages[i].toolCalls || []) {
+      if (call.genui?.kind === 'artifact-config') olderArtifactCalls.push(call)
+    }
+  }
+  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)), checkpoint, olderArtifactCalls }
 }
 
 export { MAX_MESSAGES }
