@@ -28,7 +28,7 @@ import { clearDraft, openSession, refreshSessions } from './sessions.js'
 import { refreshArtifacts } from './artifacts.js'
 import { loadMemory } from './app.js'
 import { currentModelIdentity, resolveModelForAction } from './models.js'
-import { captureOwner, isComposerCurrent } from './ownership.js'
+import { captureOwner, isComposerCurrent, isOwnerCurrent } from './ownership.js'
 
 /* ═══════════════ 发送与流式 ═══════════════ */
 
@@ -529,15 +529,31 @@ async function answerGenui(block, answer) {
   if (state.live) {
     return { ok: false, code: 'busy', message: '当前有一轮对话正在进行，请稍后再试' }
   }
-  const key = state.activeKey
+  const owner = captureOwner()
+  const stillMine = () => isOwnerCurrent(owner) && block.status === 'pending'
+  const retry = () => ({ ok: false, code: 'busy', message: state.banner || '请确认会话与模型后重试' })
+  if (activeSend?.stillMine()) return retry()
+  const ticket = { owner, stillMine }
+  activeSend = ticket
+  let chosen
+  try {
+    chosen = await resolveModelForAction({ isCurrent: stillMine })
+    if (!chosen.ok || !stillMine() || activeSend !== ticket || state.live) return retry()
+  } finally {
+    if (activeSend === ticket) activeSend = null
+  }
+  const identity = currentModelIdentity()
+  if (!identity) return retry()
+  const key = owner.activeKey
   const rejection = await driveRun({
     start: (onFrame, signal) => streamChat(
       {
         prompt: '',
-        sessionKey: state.activeKey,
-        model: state.modelId || undefined,
-        projectId: state.projectId,
-        agentId: state.agentId,
+        sessionKey: key,
+        identity,
+        model: chosen.modelId,
+        projectId: owner.projectId,
+        agentId: owner.agentId,
         genuiAnswer: answer,
         signal,
       },
@@ -547,6 +563,7 @@ async function answerGenui(block, answer) {
   })
 
   if (rejection?.uncertain) {
+    if (!isOwnerCurrent(owner)) return retry()
     const detail = await api.getSession(key).catch(() => null)
     const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.genui?.interactionId === answer.interactionId)?.genui
     if (saved && saved.status !== 'pending') {
@@ -559,7 +576,8 @@ async function answerGenui(block, answer) {
   if (rejection) {
     const code = rejection.details?.code || rejection.code || ''
     const fieldErrors = rejection.details?.fieldErrors || {}
-    if (rejection.status === 429 || code === 'run_busy' || code === 'run_not_started') {
+    if (rejection.status === 429 || code === 'run_busy' || code === 'run_not_started' ||
+        (rejection.status === 400 && !rejection.details?.code)) {
       return { ok: false, code: 'busy', message: rejection.message }
     }
     if (code === 'invalid_values') {

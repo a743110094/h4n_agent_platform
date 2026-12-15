@@ -159,7 +159,8 @@ export async function runTurn({
   username,
   sessionKey = 'main',
   prompt,
-  genuiInteractionId,
+  genuiSource,
+  genuiStore,
   /** 用户带上来的附件。已由 HTTP 层的 normalizeAttachments 校验过形状与大小 */
   attachments = [],
   model,
@@ -253,6 +254,12 @@ export async function runTurn({
       : sandbox
     // ---- 1. 会话水合：只读这个 username 自己的那一条 ----
     const saved = await store.load({ username, sessionKey })
+    if (genuiSource) {
+      const record = await genuiStore.get({ username, interactionId: genuiSource.interactionId })
+      if (!saved?.jsonl || record?.sessionKey !== sessionKey || record.consumedBy !== genuiSource.consumedBy) {
+        throw Errors.conflict('来源表单已失效，请刷新会话')
+      }
+    }
     let sessionManager
     if (saved?.jsonl) {
       const sessionFile = path.join(sessionDir, `${saved.sessionId || 'session'}.jsonl`)
@@ -462,7 +469,7 @@ export async function runTurn({
     if (shape) logger.debug?.('本轮带了附件', { runId, ...shape, imagesSent: images.length })
 
     try {
-      if (genuiInteractionId) sessionManager.appendCustomEntry('ap.genuiAnswer', { interactionId: genuiInteractionId })
+      if (genuiSource) sessionManager.appendCustomEntry('ap.genuiAnswer', { interactionId: genuiSource.interactionId })
       await session.prompt(promptText, images.length ? { images } : undefined)
     } finally {
       clearTimeout(timer)
@@ -485,6 +492,7 @@ export async function runTurn({
       sessionId: sessionManager.getSessionId(),
       jsonl,
       expectedLines: saved?.lineCount ?? 0,
+      genuiSource,
       interactionIds: createdInteractions?.size ? [...createdInteractions] : undefined,
       entryCount: entries.length,
       // 只是个候选标题：store 只在这条会话还没有标题时采纳它（用户改过名的不覆盖）。

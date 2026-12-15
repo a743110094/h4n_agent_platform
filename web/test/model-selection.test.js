@@ -28,6 +28,7 @@ function installBrowser() {
 
 const cells = installBrowser()
 const { state } = await import('../src/stores/app.js')
+const { submitGenuiAnswer, cancelGenuiInteraction } = await import('../src/stores/chat.js')
 const { loadModels, setModel, send, compactCurrentSession, explicitModelId } = await import('../src/stores/app.js')
 
 function json(status, payload) {
@@ -92,6 +93,7 @@ function backend(initial = {}) {
       return json(200, { ...payload, user: { username: call.username }, stale: server.stale || payload.stale === true })
     }
     if (url === '/v1/chat/stream' && method === 'POST') {
+      if (server.rejectModel) return json(400, { code: 'BAD_REQUEST', message: '模型不在可用清单', details: { available: ['real-b'] } })
       return sse([
         { event: 'run_start', data: { runId: 'r1' } },
         { event: 'text', data: { text: 'ok' } },
@@ -252,6 +254,40 @@ test('假转真：明确选过的模型失权时阻止聊天并要求重选，�
   assert.equal(posts(server, '/v1/chat/stream').length, 1)
   assert.equal(posts(server, '/v1/chat/stream')[0].body.model, 'real-a')
   assert.equal(state.modelNeedsReselect, false)
+})
+
+for (const cancel of [false, true]) test(`表单 cancel=${cancel}：重选前不发，旧模型 400 保留输入，归属变化取消`, async () => {
+  const server = backend({ faux: true })
+  await freshPage(server)
+  const block = { interactionId: 'card', status: 'pending', fields: [{ name: 'topic', type: 'string' }] }
+  const values = { topic: '保留的输入' }
+  const answer = () => cancel ? cancelGenuiInteraction(block) : submitGenuiAnswer(block, values)
+  server.faux = false
+  resetCalls(server)
+  assert.equal((await answer()).ok, false)
+  assert.equal(state.modelNeedsReselect, true)
+  assert.equal(block.status, 'pending')
+  assert.equal(posts(server, '/v1/chat/stream').length, 0)
+  setModel('real-a')
+  const gate = deferred()
+  server.gates.push(() => gate.promise)
+  const pending = answer()
+  state.activeKey = 's2'
+  gate.resolve()
+  assert.equal((await pending).ok, false)
+  assert.equal(posts(server, '/v1/chat/stream').length, 0)
+  state.activeKey = 's1'
+  server.rejectModel = true
+  assert.equal((await answer()).code, 'busy')
+  assert.equal(block.status, 'pending')
+  assert.equal(posts(server, '/v1/chat/stream')[0].body.model, 'real-a')
+  server.rejectModel = false
+  setModel('real-b')
+  assert.equal((await answer()).ok, true)
+  const { body } = posts(server, '/v1/chat/stream')[1]
+  assert.equal(body.model, 'real-b')
+  assert.deepEqual(body.genuiAnswer, { interactionId: 'card', ...(cancel ? { cancelled: true } : { values: { topic: '保留的输入' } }) })
+  assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
 })
 
 test('假转真：从未明确选过模型时绝不回落清单首个真实模型，聊天阻止且不静默投默认', async () => {

@@ -480,7 +480,7 @@ export function createRunService({
      */
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '', artifactCancelled = false,
-      genuiInteractionId,
+      genuiSource,
       source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
       /**
        * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
@@ -692,7 +692,7 @@ export function createRunService({
          *
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
-        const titling = context.isNew && policy.sessions?.autoTitle !== false && !routedFaux
+        const titling = !genuiSource && context.isNew && policy.sessions?.autoTitle !== false && !routedFaux
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 
@@ -718,7 +718,8 @@ export function createRunService({
           username,
           sessionKey,
           prompt,
-          genuiInteractionId,
+          genuiSource,
+          genuiStore,
           attachments,
           model,
           apTools: runTools,

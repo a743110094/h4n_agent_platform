@@ -1442,6 +1442,7 @@ export function createServer({
       let prompt = body.prompt || ''
       let genuiAccepted = null
       if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
+        if (attachments.length) throw Errors.badRequest('表单提交或取消不能携带附件', { code: 'invalid_values' })
         if (!genuiEnabledFor(config, subject.username)) {
           throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
         }
@@ -1461,7 +1462,7 @@ export function createServer({
       let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
-          genuiInteractionId: genuiAccepted?.interactionId,
+          genuiSource: genuiAccepted && { interactionId: genuiAccepted.interactionId, consumedBy: genuiAccepted.consumedBy },
           artifactCancelled: genuiAccepted?.artifactCancelled,
           traceId,
           requestId,

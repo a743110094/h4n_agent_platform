@@ -84,7 +84,10 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   const block = { interactionId: 'g', status: 'pending', fields: [{ name: 'tags', type: 'string[]' }] }
   const send = () => cancel ? cancelGenuiInteraction(block) : submitGenuiAnswer(block, { tags: ['x'.repeat(500)] })
   let posts = 0, reads = 0
+  const { loadModels } = await import('../web/src/stores/models.js')
+  const models = () => globalThis.Response.json({ user: { username: 'dev' }, models: [{ id: 'test' }], faux: false, fauxModelId: null })
   globalThis.fetch = async url => {
+    if (url.startsWith('/v1/models')) return models()
     if (url.endsWith('/chat/stream')) {
       posts++
       if (posts === 1) throw new TypeError('offline')
@@ -97,6 +100,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
     }
     return globalThis.Response.json({ sessions: [] })
   }
+  assert.equal(await loadModels(), true)
   for (let i = 0; i < 2; i++) {
     assert.equal((await send()).ok, false)
     assert.equal(block.status, 'pending')
@@ -108,6 +112,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   assert.deepEqual([posts, reads], [3, 2])
   const unknown = { ...block, status: 'pending' }
   globalThis.fetch = async url => {
+    if (url.startsWith('/v1/models')) return models()
     if (url.endsWith('/chat/stream')) throw new TypeError('lost after acceptance')
     return globalThis.Response.json({ sessions: [], messages: [{ toolCalls: [{ genui: block }] }] })
   }

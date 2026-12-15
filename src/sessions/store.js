@@ -109,6 +109,17 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         if (row.expectedLines !== undefined && already !== row.expectedLines) {
           throw new Error('会话已更新，请刷新后重试')
         }
+        // 删除后同键重建可能恰好有相同行数；只有原卡的这次消费可以写回答案。
+        if (row.genuiSource) {
+          const { interactionId, consumedBy } = row.genuiSource
+          const source = await tx.kv.findUnique({
+            where: { collection_owner_id: { collection: 'genui', owner: row.username, id: interactionId } },
+            select: { payload: true },
+          })
+          if (source?.payload?.sessionKey !== row.sessionKey || source.payload.consumedBy !== consumedBy) {
+            throw new Error('来源表单已失效，请刷新会话')
+          }
+        }
         // 首轮也可能在生成表单后被删除，此时前后行数都是 0。
         if (row.interactionIds?.length) {
           const count = await tx.kv.count({ where: {

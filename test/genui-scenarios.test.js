@@ -315,6 +315,86 @@ describe('GenUI 场景端到端', () => {
     assert.equal(updated, false)
   })
 
+  for (const cancel of [false, true]) test(`答案拒绝附件后可重试 cancel=${cancel}`, async () => {
+    await setup()
+    const sessionKey = 'attachment-answer'
+    scriptModel([() => callRenderUi({ kind: 'clarification', title: '确认', fields: [
+      { name: 'topic', label: '主题', type: 'string', required: true },
+    ] })])
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const genuiAnswer = { interactionId, ...(cancel ? { cancelled: true } : { values: { topic: 'ok' } }) }
+    const bad = await postStream({ sessionKey, genuiAnswer, attachments: [{ kind: 'document', name: 'a.txt', text: '内容' }] })
+    assert.equal(bad.status, 400)
+    assert.equal(bad.json.details.code, 'invalid_values')
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
+    const retry = await postStream({ sessionKey, genuiAnswer })
+    assert.equal(retry.frames.at(-1).event, 'final')
+    const history = await getHistory(sessionKey)
+    assert.equal(findCard(history, interactionId).genui.status, cancel ? 'cancelled' : 'submitted')
+    assert.deepEqual(history.messages.filter(m => m.genuiAnswer).map(m => m.genuiAnswer), [genuiAnswer])
+  })
+
+  for (const phase of ['consume', 'save']) test(`来源卡在 ${phase} 后删除，旧答案不重建或污染同键新会话`, async () => {
+    await setup()
+    const sessionKey = 'deleted-answer'
+    const scope = { username: 'zhangsan', sessionKey }
+    const seen = scriptModel([() => callRenderUi({ kind: 'clarification', title: '确认', fields: [
+      { name: 'topic', label: '主题', type: 'string', required: true },
+    ] })])
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const map = testStorage.mapFor('genui', scope.username)
+    const remove = sessions.remove
+    sessions.remove = async query => {
+      await map.delete(interactionId)
+      return remove(query)
+    }
+    if (phase === 'consume') {
+      const consume = genuiStore.consume
+      genuiStore.consume = async args => {
+        const result = await consume(args)
+        entered.resolve()
+        await release.promise
+        return result
+      }
+    } else {
+      const save = sessions.save
+      sessions.save = async row => {
+        if (!row.jsonl.includes('old-value')) return save(row)
+        entered.resolve()
+        await release.promise
+        const tx = {
+          $executeRaw: async () => 1,
+          cloudSessionEntry: { count: () => row.expectedLines, createMany: () => save(row) },
+          kv: { findUnique: async ({ where }) => ({ payload: await map.get(where.collection_owner_id.id) }) },
+          cloudSession: { findUnique: () => null, upsert() {} },
+        }
+        const db = await createPrismaStore({ client: { $transaction: fn => fn(tx) } })
+        await db.save(row)
+      }
+    }
+    const answer = postStream({ sessionKey, genuiAnswer: { interactionId, values: { topic: 'old-value' } } })
+    try {
+      await Promise.race([entered.promise, answer.then(() => assert.fail('未进入暂停点'))])
+      assert.equal((await fetch(`${base}/v1/sessions/${sessionKey}`, { method: 'DELETE' })).status, 200)
+      assert.equal(await sessions.load(scope), null)
+      if (phase === 'save') await postStream({ sessionKey, prompt: 'new-session' })
+    } finally { release.resolve() }
+    const failed = await answer
+    assert.equal(failed.frames.at(-1).event, 'error')
+    if (phase === 'consume') {
+      assert.equal(await sessions.load(scope), null)
+      assert.ok(!seen.users.some(text => text.includes('old-value')))
+      await postStream({ sessionKey, prompt: 'new-session' })
+    }
+    const latest = await sessions.load(scope)
+    assert.match(latest.jsonl, /new-session/)
+    assert.doesNotMatch(latest.jsonl, /old-value/)
+  })
+
   test('删除 main 清理已提交值、旧卡与作品闸门，同键能重建', async () => {
     await setup()
     const sessionKey = 'main'
