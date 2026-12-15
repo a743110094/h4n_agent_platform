@@ -16,7 +16,7 @@
 import { reactive } from 'vue'
 
 import { api, streamChat, resumeRun, ApiError } from '../lib/api.js'
-import { checkInteraction } from '../modules/genui/guard.js'
+import { checkGenuiStatus, checkInteraction } from '../modules/genui/guard.js'
 import { sanitizeValuesForDisplay } from '../modules/genui/shared.js'
 import { formatTurnStats } from '../lib/format.js'
 import { toWire } from '../modules/chat/attachments.js'
@@ -326,20 +326,34 @@ async function driveRun({ start, runId = '', isRejection = null }) {
            */
           case 'genui': {
             const checked = checkInteraction(data)
-            if (checked.ok) {
-              pushBlock(live, {
-                type: 'genui',
-                ...data,
-                status: data.status || 'pending',
-              })
-            } else {
+            if (!checked.ok) {
               pushBlock(live, {
                 type: 'genui',
                 invalid: true,
                 reason: checked.reason,
                 title: data?.title || '表单',
               })
+              break
             }
+            /**
+             * 只有明确 status==='pending' 才可交互；缺失/未知状态绝不回落成 pending，
+             * 直接按失效文字降级（不绑定任何 action）。
+             */
+            const lifecycle = checkGenuiStatus(data)
+            if (!lifecycle.ok) {
+              pushBlock(live, {
+                type: 'genui',
+                invalid: true,
+                reason: lifecycle.reason,
+                title: data?.title || '表单',
+              })
+              break
+            }
+            pushBlock(live, {
+              type: 'genui',
+              ...data,
+              status: lifecycle.status,
+            })
             break
           }
           default:

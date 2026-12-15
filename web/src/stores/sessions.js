@@ -106,7 +106,11 @@ export function toTurns(messages = []) {
         resultLength: call.resultLength || 0,
         images: call.images || [],
       })
-      // GenUI 卡片挂在发起它的 toolCall 上（与实时 genui 帧同一形状），保持原位置
+      /**
+       * GenUI 卡片挂在发起它的 toolCall 上（与实时 genui 帧同一形状），保持原位置。
+       * 状态原样透传：只有明确 status==='pending' 才可交互；缺失/未知 status 由
+       * GenUICard 守卫降级为只读（不会回落成可提交）。
+       */
       if (call.genui) turn.blocks.push({ type: 'genui', ...call.genui })
     }
     if (message.error) turn.error = message.error

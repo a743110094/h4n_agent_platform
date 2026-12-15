@@ -7,7 +7,7 @@
  */
 import { computed, defineAsyncComponent, h, ref } from 'vue'
 
-import { checkInteraction } from './guard.js'
+import { checkGenuiStatus, checkInteraction } from './guard.js'
 import { sanitizeValuesForDisplay, validateValues } from './shared.js'
 import GenReadOnlySummary from './components/GenReadOnlySummary.vue'
 import { cancelGenuiInteraction, submitGenuiAnswer } from '@/stores/chat.js'
@@ -31,20 +31,24 @@ const notice = ref('')
 const busy = ref(false)
 const degradeReason = ref('')
 
-/** 渲染器侧 Catalog 校验失败时的降级文案（仅在可交互态才会触发） */
+/**
+ * 生命周期状态守卫：只有**明确等于** 'pending' 才可交互。
+ * 未知/缺失状态绝不回落成 pending —— 走文字降级，不绑定 action、不可提交。
+ */
+const lifecycle = computed(() => checkGenuiStatus(props.block))
+const interactive = computed(() => lifecycle.value.ok && lifecycle.value.interactive)
+const readOnly = computed(() => !interactive.value)
+const readOnlyStatus = computed(() => (lifecycle.value.ok ? lifecycle.value.status : 'invalidated'))
+
+/** 渲染器侧 Catalog 校验/状态守卫失败时的降级文案（仅在可交互态才会触发） */
 const degraded = computed(() => {
   if (degradeReason.value) return degradeReason.value
   if (props.block.invalid) return props.block.reason || '表单数据不合法'
   const checked = checkInteraction(props.block)
-  return checked.ok ? '' : checked.reason
+  if (!checked.ok) return checked.reason
+  if (!lifecycle.value.ok) return lifecycle.value.reason
+  return ''
 })
-
-const KNOWN_STATUS = new Set(['pending', 'submitted', 'cancelled', 'invalidated'])
-/** 未知状态按 pending 处理：宁可让守卫去判载荷，也不要凭空造一个"只读"文案 */
-const status = computed(() => (KNOWN_STATUS.has(props.block.status) ? props.block.status : 'pending'))
-/** 已提交/已取消/已失效：一律只读，不绑定任何动作（pending 才能提交，历史里的 pending 也可以继续填） */
-const readOnly = computed(() => status.value !== 'pending')
-const readOnlyStatus = computed(() => status.value)
 
 function formatValue(raw) {
   if (raw === null || raw === undefined) return '—'
@@ -55,7 +59,7 @@ function formatValue(raw) {
 }
 
 const summaryItems = computed(() => {
-  if (status.value !== 'submitted' || !props.block.submittedValues) return []
+  if (readOnlyStatus.value !== 'submitted' || !props.block.submittedValues) return []
   const fields = props.block.fields || []
   const values = props.block.submittedValues
   return fields.map((field) => ({
@@ -69,7 +73,7 @@ function onRenderDegrade(reason) {
 }
 
 async function onSubmit(values) {
-  if (busy.value || props.block.status !== 'pending') return
+  if (busy.value || !interactive.value) return
   errors.value = {}
   notice.value = ''
   const local = validateValues(props.block.fields || [], values || {})
@@ -95,7 +99,7 @@ async function onSubmit(values) {
 }
 
 async function onCancel() {
-  if (busy.value || props.block.status !== 'pending') return
+  if (busy.value || !interactive.value) return
   busy.value = true
   notice.value = ''
   try {

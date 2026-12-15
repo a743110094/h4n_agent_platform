@@ -3,7 +3,8 @@ import { computed } from 'vue'
 
 const props = defineProps({
   title: { type: String, default: '' },
-  status: { type: String, default: 'pending' },
+  // 默认按失效展示：缺失状态不能显示成"待填写"
+  status: { type: String, default: 'invalidated' },
   items: { type: Array, default: () => [] },
 })
 
@@ -14,11 +15,13 @@ const STATUS_LABEL = {
   invalidated: '已失效',
 }
 
-const pillClass = computed(() => (STATUS_LABEL[props.status] ? props.status : 'pending'))
-const pillText = computed(() => STATUS_LABEL[props.status] || props.status || '')
+/** 未知/缺失状态一律按失效展示（绝不显示成可填写的 pending） */
+const normalizedStatus = computed(() => (STATUS_LABEL[props.status] ? props.status : 'invalidated'))
+const pillClass = computed(() => normalizedStatus.value)
+const pillText = computed(() => STATUS_LABEL[normalizedStatus.value])
 const emptyText = computed(() => {
-  if (props.status === 'cancelled') return '此表单已取消，未提交任何内容'
-  if (props.status === 'invalidated') return '此表单已失效'
+  if (normalizedStatus.value === 'cancelled') return '此表单已取消，未提交任何内容'
+  if (normalizedStatus.value === 'invalidated') return '此表单已失效'
   return '未提交任何内容'
 })
 </script>

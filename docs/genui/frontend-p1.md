@@ -43,7 +43,23 @@
 - Vite alias：`web/vite.config.js` — `@genui → ../shared/genui`。
 - 源码仅 3 处：`web/src/modules/genui/shared.js`（`@genui/fields.js`）、`GenUIRenderer.vue`、`registry.js`（`@genui/catalog.js`）。
 
-## 5. 遗留风险 / 契约偏差
+## 5. 状态防御加固（收尾）
+
+- `guard.js` 新增 `checkGenuiStatus(payload)`：只有严格 `status === 'pending'` 才返回可交互；`submitted|cancelled|invalidated` 只读；缺失 / `null` / 空串 / 未知值 / 非字符串 → `{ok:false, status:'invalidated', interactive:false, reason}`。
+- `chat.js` `case 'genui'`：校验失败或状态守卫失败 → `{type:'genui', invalid:true, reason, title}`（不再 `status: data.status || 'pending'`）；合法状态原样落库。
+- `GenUICard.vue`：改用守卫结果决定 `interactive`；不可交互时 `degraded` 优先输出降级文字（未知/缺失 status），否则只读摘要；`onSubmit`/`onCancel` 用 `interactive` 拦截；未知状态只读兜底为 `已失效` pill。
+- `GenReadOnlySummary.vue`：`status` 缺省改为 `invalidated`，未知值统一按失效显示。
+- `sessions.js` `toTurns`：`call.genui` 原样透传（状态缺失/未知仍由守卫降级为只读，不回落成可提交）。
+
+### 收尾验证
+
+- 未知/缺失状态 `missing`/`null`/`empty`/`weird`/`number`、`schemaVersion=99`、非法 spec：`controls=0`、`fetch=0`、无 pageerror，显示文字降级原因。
+- `submitted`/`cancelled`/`invalidated`：只读摘要 + 对应 pill，`controls=0`、`fetch=0`。
+- 多选 `string[]`：`tags`（带 enum）勾选「邮件/企微」→ `tags: ["邮件","企微"]`；`keywords`（无 enum）输入 alpha/beta/gamma 回车成标签 → `keywords: ["alpha","beta","gamma"]`；`POST /v1/chat/stream` 的 `genuiAnswer.values` 与界面一致。
+- `AssistantMessage` 同屏混排普通消息（thinking/text/tool）与 submitted/cancelled/weird/missing/pending 卡片：普通 markdown 与 tool 卡片正常；仅 pending 卡片有输入控件（8 个）；其它卡片无控件、无 fetch；`render_ui` 工具预览未重复出卡。
+- `toTurns`+`layoutBlocks`+`checkGenuiStatus`（Node 跑构建产物）：pending→interactive=true；submitted/cancelled→interactive=false；missing/weird→invalidated、interactive=false；`genuiAnswer` 用户消息不产生气泡。
+
+## 6. 遗留风险 / 契约偏差
 
 - 后端 `src/http/server.js` 的 `Errors.badRequest(..., { code })` 在 `toAppError` 中被转成 `AppError({ code: 'BAD_REQUEST', details })`，顶层 `payload.error` 是 `BAD_REQUEST` 而不是 `invalid_values`；前端按 `error.details.code || error.code` 读取，当前可用。若后续统一顶层 code，前端无需改。
 - 后端 `skill_unavailable` / `genui_disabled` 未在契约错误码列表中列出，前端统一按"非 invalid_values 一律转只读失效"处理。
