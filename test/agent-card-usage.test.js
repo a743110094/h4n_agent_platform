@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createAgentRoutes } from '../src/http/routes/agents.js'
 import { createRunService } from '../src/agent/run-service.js'
 import { createRunDiagnostics } from '../src/telemetry/run-diagnostics.js'
-import { PrismaClient } from '@prisma/client'
+import { createPrismaClient } from '../src/persistence/prisma.js'
 
 const logger = { child() { return this }, info() {}, warn() {}, debug() {} }
 const list = (route, username) => route({ req: { method: 'GET' }, url: new URL('http://localhost/v1/agents?username=other'), subject: { username }, sendJson: (_, status, body) => { assert.equal(status, 200); return body } })
@@ -55,7 +55,7 @@ test('started runs snapshot effective session agent, not request hints; quota re
 
 // Opt in with a migrated test database. Only randomized fixture owners are written/deleted.
 test('Postgres counts retained run IDs, not events, across isolated owners and preset', { skip: !process.env.AGENT_USAGE_TEST_DB }, async t => {
-  const client = new PrismaClient({ datasourceUrl: process.env.AGENT_USAGE_TEST_DB })
+  const client = createPrismaClient({ config: { database: { url: process.env.AGENT_USAGE_TEST_DB } }, logger })
   const owner = randomUUID(), other = randomUUID(), d = createRunDiagnostics(client, logger)
   t.after(async () => { try { await client.cloudTaskRun.deleteMany({ where: { username: { in: [owner, other] } } }) } finally { await client.$disconnect() } })
   const start = async (username, chatAgentId, source = 'web') => {

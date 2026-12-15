@@ -43,6 +43,7 @@ RUN cd web && \
 
 # 拷入源码并构建前端
 COPY prisma/ ./prisma/
+COPY prisma.config.ts ./
 COPY src/ ./src/
 COPY web/ ./web/
 # 生成 Prisma Client（产物落在 node_modules/.prisma + @prisma/client）
@@ -84,8 +85,9 @@ COPY --from=build /build/package.json ./
 # 源码 + 前端产物
 COPY --from=build /build/src/ ./src/
 COPY --from=build /build/web/dist/ ./web/dist/
-# Prisma schema 与迁移：运行时 entrypoint 靠 `prisma migrate deploy` 建/升级表
+# Prisma schema、迁移与 config：运行时 entrypoint 靠 `prisma migrate deploy` 建/升级表
 COPY --from=build /build/prisma/ ./prisma/
+COPY --from=build /build/prisma.config.ts ./
 
 # 技能资产
 COPY managed-skills/ ./managed-skills/
