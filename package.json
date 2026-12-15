@@ -32,8 +32,8 @@
     "globals": "^16.0.0"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^0.99.1",
-    "@earendil-works/pi-coding-agent": "^0.99.1",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "openid-client": "^6.9.1",
@@ -42,6 +42,9 @@
   "overrides": {
     "@prisma/config": {
       "effect": "3.22.6"
+    },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.13"
     }
   }
 }
