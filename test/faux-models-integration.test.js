@@ -43,11 +43,12 @@ function installBrowser() {
 
 const cells = installBrowser()
 const app = await import('../web/src/stores/app.js')
-const { state, loadModels, setModel, send, compactCurrentSession, refreshModelAccess } = app
+const { state, loadModels, setModel, send, compactCurrentSession, refreshModelAccess, explicitModelId } = app
 
 const nativeFetch = globalThis.fetch
 let activeBase = ''
 const calls = []
+let refreshGate = null
 globalThis.fetch = async (url, init = {}) => {
   const raw = String(url)
   const method = init.method || 'GET'
@@ -56,8 +57,22 @@ globalThis.fetch = async (url, init = {}) => {
     try { body = JSON.parse(init.body) } catch { body = init.body }
   }
   calls.push({ method, path: raw, body })
+  if (refreshGate && raw.startsWith('/v1/models?refresh=1')) {
+    const gate = refreshGate
+    refreshGate = null
+    gate.started()
+    await gate.promise
+  }
   const target = raw.startsWith('/') ? `${activeBase}${raw}` : raw
   return nativeFetch(target, init)
+}
+
+function gateModelsRefresh() {
+  let start, release
+  const started = new Promise((resolve) => { start = resolve })
+  const promise = new Promise((resolve) => { release = resolve })
+  refreshGate = { started: start, promise }
+  return { started, release }
 }
 
 /** 真实模型上游网关：只在本机，记录每次上游调用并回 SSE。 */
@@ -107,6 +122,7 @@ function buildConfig() {
 function resetFrontendState(username = 'bob') {
   cells.clear()
   cells.set('ap.devUsername', username)
+  refreshGate = null
   Object.assign(state, {
     features: { memory: false, runResume: false, artifacts: false, projects: false, accounts: false, cron: false },
     health: null,
@@ -240,10 +256,15 @@ describe('真实本地 /v1/models HTTP × 前端模型选择集成', () => {
     assert.equal(state.modelId, 'real-b')
   })
 
-  test('真→假→真：假模式用 fauxModelId，显式真实选择保留并在切回后恢复，真实请求确实打到上游', async () => {
+  test('真→假→真：假模式用 fauxModelId，明确选择保存在本页并在切回后恢复，真实请求确实打到上游', async () => {
     resetFrontendState('bob')
+    // 旧全局值不是明确选择，不能被继承
     cells.set('ap.model', 'real-b')
     assert.equal(await loadModels(), true)
+    assert.equal(explicitModelId(), '', '旧 ap.model 不能当成本页明确选择')
+    assert.equal(state.modelId, 'real-a')
+    setModel('real-b')
+    assert.equal(explicitModelId(), 'real-b', '本页 setModel 才是明确选择')
     assert.equal(state.modelId, 'real-b')
 
     config.llm.faux = true
@@ -254,7 +275,7 @@ describe('真实本地 /v1/models HTTP × 前端模型选择集成', () => {
     assert.equal(posts('/v1/chat/stream').length, 1)
     assert.equal(posts('/v1/chat/stream')[0].body.model, 'ap-dev')
     assert.equal(gateway.seen.length, 0, '假模式不能触发真实上游')
-    assert.equal(cells.get('ap.model'), 'real-b', '假模式保留用户明确选过的真实模型')
+    assert.equal(explicitModelId(), 'real-b', '假模式保留用户明确选过的真实模型')
     assert.equal(state.modelMode, 'faux')
 
     config.llm.faux = false
@@ -263,7 +284,7 @@ describe('真实本地 /v1/models HTTP × 前端模型选择集成', () => {
     await send()
     assert.equal(posts('/v1/chat/stream').length, 1)
     assert.equal(posts('/v1/chat/stream')[0].body.model, 'real-b')
-    assert.equal(cells.get('ap.model'), 'real-b')
+    assert.equal(explicitModelId(), 'real-b')
     assert.equal(state.modelMode, 'real')
     assert.equal(state.modelId, 'real-b')
     assert.equal(gateway.seen.length, 1, '真实模式的正文真的调用了真实上游')
@@ -307,8 +328,9 @@ describe('真实本地 /v1/models HTTP × 前端模型选择集成', () => {
 
   test('权限收回：前端刷新后阻止聊天与压缩；绕过前端直发过时/无权模型也由后端 400 拒绝', async () => {
     resetFrontendState('bob')
-    cells.set('ap.model', 'real-b')
     assert.equal(await loadModels(), true)
+    setModel('real-b')
+    assert.equal(explicitModelId(), 'real-b')
     assert.equal(state.modelId, 'real-b')
 
     // 收回 vip 分组，bob 现在只能看到 real-a
@@ -376,5 +398,122 @@ describe('真实本地 /v1/models HTTP × 前端模型选择集成', () => {
     assert.equal(posts('/v1/compact').length, 1)
     assert.equal('model' in posts('/v1/compact')[0].body, false, '未明确选择时不传 model')
     assert.equal(gateway.seen.length, realCalls, '假模式压缩不能触发真实上游')
+  })
+
+  test('旧 ap.model 不是本页明确选择：假转真未明确选择时聊天与压缩都不触发真实请求', async () => {
+    resetFrontendState('bob')
+    cells.set('ap.model', 'real-b')
+    assert.equal(await loadModels(), true)
+    assert.equal(explicitModelId(), '', '旧全局值不能当成本页明确选择')
+    assert.equal(state.modelId, 'real-a')
+
+    config.llm.faux = true
+    calls.length = 0
+    state.draft = '假模型这一轮'
+    await send()
+    assert.equal(posts('/v1/chat/stream').length, 1)
+    assert.equal(posts('/v1/chat/stream')[0].body.model, 'ap-dev')
+    assert.equal(gateway.seen.length, 0)
+
+    config.llm.faux = false
+    calls.length = 0
+    state.draft = '旧键不能恢复真实请求'
+    await send()
+    assert.equal(posts('/v1/chat/stream').length, 0, '假转真无明确选择不能触发真实聊天')
+    assert.equal(state.modelId, '')
+    assert.equal(state.modelNeedsReselect, true)
+    assert.equal(state.draft, '旧键不能恢复真实请求')
+    assert.match(state.banner, /重新选择|没有明确选择/)
+    assert.equal(gateway.seen.length, 0)
+    assert.equal(explicitModelId(), '')
+
+    calls.length = 0
+    assert.equal(await compactCurrentSession(), false)
+    assert.equal(posts('/v1/compact').length, 0, '假转真无明确选择不能触发真实压缩')
+    assert.equal(state.compacting, false)
+    assert.equal(gateway.seen.length, 0)
+  })
+
+  test('共享存储换号：刷新前和 /v1/models 等待期间聊天、压缩都取消，草稿与附件保留', async () => {
+    const makeAttachment = () => ({ id: 'att-a', name: 'a.txt', kind: 'document', size: 3, text: 'aaa' })
+    for (const action of ['chat', 'compact']) {
+      for (const delayed of [false, true]) {
+        resetFrontendState('bob')
+        assert.equal(await loadModels(), true)
+        setModel('real-b')
+        calls.length = 0
+        const file = makeAttachment()
+        state.draft = '只属于 bob'
+        state.attachments = [file]
+        state.activeKey = delayed && action === 'compact' ? 'compact-faux' : 's1'
+        state.pendingNew = false
+
+        const gate = delayed ? gateModelsRefresh() : null
+        if (!delayed) cells.set('ap.devUsername', 'alice')
+        const pending = action === 'chat' ? send() : compactCurrentSession()
+        if (delayed) {
+          await gate.started
+          cells.set('ap.devUsername', 'alice')
+          gate.release()
+        }
+        const result = await pending
+        if (action === 'compact') assert.equal(result, false)
+        assert.equal(posts('/v1/chat/stream').length, 0, `${action}/${delayed}: 取消聊天请求`)
+        assert.equal(posts('/v1/compact').length, 0, `${action}/${delayed}: 取消压缩请求`)
+        assert.equal(state.draft, '只属于 bob', `${action}/${delayed}: 草稿保留`)
+        assert.deepEqual(state.attachments, [file], `${action}/${delayed}: 附件保留`)
+        assert.equal(state.compacting, false)
+        assert.equal(gateway.seen.length, 0)
+        if (delayed) {
+          assert.deepEqual(getModelsCalls().map((call) => call.path), ['/v1/models?refresh=1'])
+        } else {
+          assert.equal(getModelsCalls().length, 0, `${action}: 刷新前换号直接取消，不发 /v1/models`)
+        }
+      }
+    }
+  })
+
+  test('跨账号不继承明确选择；同账号另一页改旧全局键不影响本页选择', async () => {
+    resetFrontendState('bob')
+    assert.equal(await loadModels(), true)
+    setModel('real-b')
+    assert.equal(explicitModelId(), 'real-b')
+
+    // 同账号另一页只可能改共享存储里的旧全局键；本页明确选择不能被它覆盖
+    cells.set('ap.model', 'real-a')
+    calls.length = 0
+    state.draft = '同账号本页'
+    await send()
+    assert.equal(posts('/v1/chat/stream').length, 1)
+    assert.equal(posts('/v1/chat/stream')[0].body.model, 'real-b')
+    assert.equal(explicitModelId(), 'real-b')
+    assert.equal(gateway.seen.length, 1)
+    assert.equal(gateway.seen[0].body.model, 'real-b')
+
+    // 跨账号：共享存储里即便留着 bob 的旧值，alice 的新页面也不继承
+    resetFrontendState('alice')
+    cells.set('ap.model', 'real-b')
+    assert.equal(await loadModels(), true)
+    assert.deepEqual(state.models.map((model) => model.id), ['real-a'])
+    assert.equal(explicitModelId(), '')
+    assert.equal(state.modelId, 'real-a')
+
+    config.llm.faux = true
+    calls.length = 0
+    state.draft = 'alice 假模式'
+    await send()
+    assert.equal(posts('/v1/chat/stream').length, 1)
+    assert.equal(posts('/v1/chat/stream')[0].body.model, 'ap-dev')
+
+    config.llm.faux = false
+    calls.length = 0
+    state.draft = 'alice 切回真实不能继承'
+    await send()
+    assert.equal(posts('/v1/chat/stream').length, 0)
+    assert.equal(state.modelId, '')
+    assert.equal(state.modelNeedsReselect, true)
+    assert.equal(explicitModelId(), '')
+    assert.match(state.banner, /重新选择|没有明确选择/)
+    assert.equal(gateway.seen.length, 1, 'alice 的假转真阻止请求不能再触发真实上游')
   })
 })
