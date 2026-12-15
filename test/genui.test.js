@@ -131,7 +131,7 @@ describe('GenUI 闭环', () => {
       llm: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 1, extraPatterns: [] } },
       genui: { enabled: genuiEnabled, allowUsers },
     }
-    sessions = createMemorySessionStore()
+    sessions = createMemorySessionStore(testStorage)
     genuiStore = createGenuiStore({ storage: testStorage, logger: silent })
     registry = createRunRegistry()
     runService = createRunService({

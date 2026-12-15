@@ -48,7 +48,25 @@ export function createGenuiStore({ storage, logger = console }) {
 
     async get({ username, interactionId }) {
       if (!username || !interactionId) return null
-      return mapFor(username).get(String(interactionId))
+      const map = mapFor(username)
+      const record = await map.get(String(interactionId))
+      // 回滚期间数据库不可用或进程退出：只有未进入工具、未保存的预留会过期。
+      if (record?.reservedUntil <= Date.now()) {
+        const result = await this.revertConsumption({ username, interactionId, sessionKey: record.sessionKey, consumedBy: record.consumedBy })
+        return result.ok ? result.record : map.get(String(interactionId))
+      }
+      return record
+    },
+
+    async recordTool({ username, sessionKey, interactionId, consumedBy }, tool) {
+      const record = await mapFor(username).update(interactionId, current => {
+        if (current.sessionKey !== sessionKey || current.consumedBy !== consumedBy || current.historySaved) {
+          throw new Error('来源表单已失效')
+        }
+        const { reservedUntil: _lease, ...rest } = current
+        return { ...rest, execution: tool, ...(tool.artifactId ? { artifactId: tool.artifactId } : {}) }
+      })
+      if (!record) throw new Error('来源表单已删除')
     },
 
     /**
@@ -60,7 +78,7 @@ export function createGenuiStore({ storage, logger = console }) {
      * @param {string} [params.invalidReason] 由调用方在 schema 已变时传 'schema_changed'
      * @returns {Promise<{ok: boolean, code?: string, status?: string, record?: object}>}
      */
-    async consume({ username, interactionId, sessionKey, action, values, invalidReason }) {
+    async consume({ username, interactionId, sessionKey, action, values, invalidReason, reservedUntil }) {
       if (!username) throw new Error('genui.consume 缺少 username')
       const map = mapFor(username)
       const token = randomUUID()
@@ -89,6 +107,7 @@ export function createGenuiStore({ storage, logger = console }) {
           ...current,
           status: action === 'cancel' ? 'cancelled' : 'submitted',
           consumedBy: token,
+          ...(reservedUntil ? { reservedUntil } : {}),
           updatedAt: now,
           ...(action === 'cancel' ? { cancelledAt: now } : { submittedAt: now, values }),
         }
@@ -111,6 +130,7 @@ export function createGenuiStore({ storage, logger = console }) {
      * 只退回同一 token 的提交或取消，避免旧请求撤销之后的消费。
      * 已经跑起来的 run 失败（模型报错）**不会**走这里（由调用方用"是否收到
      * run_start 帧"判定）。
+     * 当前以持久化的工具执行标记和正文提交结果为准；仅启动但两者都没有时也可退回。
      */
     async revertConsumption({ username, interactionId, sessionKey, consumedBy }) {
       if (!username || !consumedBy) throw new Error('genui.revertConsumption 缺少 username 或 consumedBy')
@@ -121,8 +141,12 @@ export function createGenuiStore({ storage, logger = console }) {
         if (!current) { outcome = { ok: false, code: 'interaction_not_found' }; return current }
         if (current.sessionKey !== sessionKey) { outcome = { ok: false, code: 'forbidden' }; return current }
         if (current.consumedBy !== consumedBy) { outcome = { ok: false, code: 'not_owner' }; return current }
+        if (current.execution || current.historySaved) {
+          outcome = { ok: false, code: 'interaction_consumed' }
+          return current
+        }
         outcome = { ok: true }
-        const { consumedBy: _c, submittedAt: _s, cancelledAt: _a, values: _v, ...rest } = current
+        const { consumedBy: _c, submittedAt: _s, cancelledAt: _a, values: _v, reservedUntil: _lease, ...rest } = current
         return { ...rest, status: 'pending', updatedAt: now }
       })
       if (!next || !outcome?.ok) return { ok: false, code: outcome?.code || 'not_submitted' }
@@ -136,9 +160,11 @@ export function createGenuiStore({ storage, logger = console }) {
     async pendingArtifactConfig({ username, sessionKey }) {
       if (!username) return []
       const entries = await mapFor(username).entries()
-      return entries
-        .map(([, value]) => value)
-        .filter((row) => row?.status === 'pending' && row?.kind === 'artifact-config' && row?.sessionKey === sessionKey)
+      const cards = entries.map(([, value]) => value)
+        .filter(row => row?.kind === 'artifact-config' && row.sessionKey === sessionKey)
+      const current = await Promise.all(cards.map(row => row.reservedUntil <= Date.now()
+        ? this.get({ username, interactionId: row.interactionId }) : row))
+      return current.filter(row => row?.status === 'pending')
     },
 
     logger,

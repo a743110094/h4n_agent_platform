@@ -167,6 +167,8 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
    */
   let rejection = null
   let accepted = false
+  const owner = captureOwner()
+  let completed = false
   const live = reactive({
     role: 'assistant',
     blocks: [],
@@ -335,12 +337,17 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
             // 与历史走同一个格式化函数、同一份服务端算出来的数 —— 刷新前后不会变样
             live.meta = formatTurnStats(data.turnStats)
             live.stats = data.turnStats
+            completed = true
             // final 就是最后一帧，这一轮到此为止 —— 不要再等流关闭（见 settle）
             settle()
             break
           case 'error':
             live.error = data.message || '执行失败'
-            if (isRejection && data.genuiRolledBack) rejection = { code: 'busy', message: live.error }
+            if (isRejection) {
+              if (data.genuiOutcome === 'rolled_back') rejection = { code: 'busy', message: live.error }
+              else if (data.genuiOutcome === 'saved') completed = true
+              else rejection = { uncertain: true }
+            }
             break
           /**
            * 服务端说"接不上了"：缓冲撑爆过，中间少了帧。
@@ -433,7 +440,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
          * 流正常读完了。**但这不等于这一轮结束了** —— 也可能是刚接上又断了。
          * 只有 settle 过（收到 final）才算完，否则继续下一次重试。
          */
-        if (settled || resyncRequested) return
+        if (settled || resyncRequested || live.error) return
       } catch (error) {
         if (error.name === 'AbortError') return
         /**
@@ -481,7 +488,23 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     if (!settled && !resyncRequested && !controller.signal.aborted && !live.error && !rejection) {
       await resumeAfterDrop()
     }
-    if (isRejection && !accepted && !rejection) rejection = { uncertain: true }
+    if (isRejection && !completed && !rejection) rejection = { uncertain: true }
+    // 刷新接流时历史可能读到临时消费；旧帧不能覆盖后续重试的状态。
+    if (runId && !resyncRequested && isOwnerCurrent(owner)) {
+      const cards = state.turns.flatMap(turn => turn.blocks || []).filter(block => block.type === 'genui')
+      if (cards.length) {
+        const detail = await api.getSession(owner.activeKey).catch(() => null)
+        if (detail && isOwnerCurrent(owner) && (!state.live || state.live === live)) {
+          const saved = new Map((detail.messages || []).flatMap(m => m.toolCalls || []).filter(c => c.genui)
+            .map(c => [c.genui.interactionId, c.genui]))
+          for (const card of cards) {
+            const latest = saved.get(card.interactionId)
+            if (!latest) continue
+            Object.assign(card, { submittedValues: undefined, cancelled: false, unconfirmed: false, executed: false }, latest)
+          }
+        }
+      }
+    }
     // 兜底：出错、中止、连接断了都收不到 final
     settle()
     /**
@@ -567,9 +590,14 @@ async function answerGenui(block, answer) {
     if (!isOwnerCurrent(owner)) return retry()
     const detail = await api.getSession(key).catch(() => null)
     const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.genui?.interactionId === answer.interactionId)?.genui
+    if (!isOwnerCurrent(owner)) return retry()
+    if (saved?.unconfirmed) return { ok: false, code: 'busy', message: '表单状态未确认，请稍后刷新会话' }
     if (saved && saved.status !== 'pending') {
       block.status = saved.status
       block.submittedValues = saved.submittedValues
+      if (saved.executed || saved.status === 'invalidated') {
+        return { ok: false, code: 'rejected', message: saved.executed ? '工具已执行，历史未确认，请检查执行结果' : '表单已失效' }
+      }
       return { ok: true }
     }
     return { ok: false, code: 'busy', message: saved ? '未收到确认，请重试' : '结果未知，请检查网络后刷新确认' }

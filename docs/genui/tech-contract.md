@@ -165,7 +165,8 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 | `run_busy` | 429 | 准入失败：并发槽满 / 每用户并发满 / 配额不可用。**交互不消费、保持 pending**，可稍后重试 | 可重试，保留草稿 |
 
 - 一次性消费：`acceptGenuiAnswer` 在 `runService.execute` 之前调用；并发 N 个提交只有 1 个拿到 200，其余 409。
-- 提交和取消均在消费前检查准入。若消费后、首帧前抢槽失败，退回本次消费并返回 429 `run_busy`，可保留草稿重试；真正跑起来之后的失败不回滚。
+- 提交和取消均在消费前检查准入。若消费后、首帧前抢槽失败，退回本次消费并返回 429 `run_busy`，可保留草稿重试。工具执行前持久化执行标记；已进入工具或正文已保存的消费不回滚。其余失败按消费标识退回；数据库故障时，未执行且未保存的预留在运行超时后由下次读取回收。
+- 表单错误帧 `genuiOutcome`：`rolled_back` 可重试，`executed` 已进入工具、不可重复执行，`saved` 正文已保存，`unconfirmed` 状态未知。断流或结果未知时查询会话，不自动重发；历史卡 `unconfirmed` 表示临时预留，`executed` 表示已进入工具但未确认正文保存。
 - 取消 = 仅追加一条 `{interactionId, cancelled:true}` 控制项；不自动重发同一表单（系统提示明确要求模型不要重发；历史 status=cancelled 只读）。
 
 ### 6.2 历史：`GET /v1/sessions/:key`

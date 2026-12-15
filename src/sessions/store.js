@@ -112,13 +112,20 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         // 删除后同键重建可能恰好有相同行数；只有原卡的这次消费可以写回答案。
         if (row.genuiSource) {
           const { interactionId, consumedBy } = row.genuiSource
+          const where = { collection_owner_id: { collection: 'genui', owner: row.username, id: interactionId } }
           const source = await tx.kv.findUnique({
-            where: { collection_owner_id: { collection: 'genui', owner: row.username, id: interactionId } },
+            where,
             select: { payload: true },
           })
           if (source?.payload?.sessionKey !== row.sessionKey || source.payload.consumedBy !== consumedBy) {
             throw new Error('来源表单已失效，请刷新会话')
           }
+          // 与正文同时提交；过期回收若先拿到行锁，不能覆盖新一轮消费。
+          const { reservedUntil: _lease, ...payload } = source.payload
+          await tx.kv.update({
+            where: { ...where, payload: { path: ['consumedBy'], equals: consumedBy } },
+            data: { payload: { ...payload, historySaved: true } },
+          })
         }
         // 首轮也可能在生成表单后被删除，此时前后行数都是 0。
         if (row.interactionIds?.length) {

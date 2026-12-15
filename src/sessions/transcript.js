@@ -129,6 +129,8 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
     else if (answer?.cancelled === true) status = 'cancelled'
     else if (answer?.values) { status = 'submitted'; values = answer.values }
     genui.status = status
+    if (record?.reservedUntil) genui.unconfirmed = true
+    if (record?.execution && !record.historySaved) genui.executed = true
     if (status === 'submitted' && values) genui.submittedValues = sanitizeValuesForDisplay(genui.fields, values)
     if (status === 'cancelled') genui.cancelled = true
   }

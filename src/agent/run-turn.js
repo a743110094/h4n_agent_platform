@@ -374,6 +374,21 @@ export async function runTurn({
       startupWaitMs: mcpStartupWaitMs,
       logger,
     })
+    if (genuiSource) {
+      const source = { username, sessionKey, ...genuiSource }
+      // SDK 在执行工具前等待此钩子（含 MCP）；持久化失败必须阻止执行。
+      extensionFactories.unshift(pi => {
+        pi.on('tool_call', async ({ toolName, toolCallId }) => {
+          await genuiStore.recordTool(source, { toolName, toolCallId, state: 'started' })
+        })
+        pi.on('tool_result', async ({ toolName, toolCallId, details, isError }) => {
+          await genuiStore.recordTool(source, {
+            toolName, toolCallId, state: isError || details?.ok === false ? 'failed' : 'finished',
+            ...(toolName === 'artifact' && details?.artifact?.id ? { artifactId: details.artifact.id } : {}),
+          })
+        })
+      })
+    }
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,

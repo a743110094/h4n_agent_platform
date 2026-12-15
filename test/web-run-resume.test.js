@@ -83,7 +83,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   state.activeKey = 's'
   const block = { interactionId: 'g', status: 'pending', fields: [{ name: 'tags', type: 'string[]' }] }
   const send = () => cancel ? cancelGenuiInteraction(block) : submitGenuiAnswer(block, { tags: ['x'.repeat(500)] })
-  let posts = 0, reads = 0
+  let posts = 0, reads = 0, resumes = 0
   const { loadModels } = await import('../web/src/stores/models.js')
   const models = () => globalThis.Response.json({ user: { username: 'dev' }, models: [{ id: 'test' }], faux: false, fauxModelId: null })
   globalThis.fetch = async url => {
@@ -92,17 +92,29 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
       posts++
       if (posts === 1) throw new TypeError('offline')
       if (posts === 2) return new globalThis.Response('{}', { status: 503 })
-      if (posts === 3) return sseResponse([{ event: 'run_start', data: { runId: 'r' } }, { event: 'error', data: { genuiRolledBack: true, message: 'save failed' } }])
-      return sseResponse([{ event: 'run_start', data: { runId: 'r' } }, { event: 'error', data: { message: 'model failed' } }])
+      const start = { event: 'run_start', data: { runId: 'r' } }
+      if (posts === 3) return sseResponse([start, { event: 'error', data: { genuiOutcome: 'rolled_back', message: 'save failed' } }])
+      if (posts === 4) {
+        state.features.runResume = true
+        return sseResponse([start])
+      }
+      if (posts === 5) return sseResponse([start, { event: 'error', data: { genuiOutcome: 'unconfirmed', message: 'db offline' } }])
+      return sseResponse([start, { event: 'final', data: {} }])
+    }
+    if (url.includes('/runs/r/events')) {
+      resumes++
+      state.features.runResume = false
+      return globalThis.Response.json({ message: 'run gone' }, { status: 404 })
     }
     if (url.endsWith('/sessions/s')) {
       reads++
-      return globalThis.Response.json({ messages: [{ toolCalls: [{ genui: block }] }] })
+      const genui = posts === 5 ? { ...block, status: 'submitted', unconfirmed: true } : block
+      return globalThis.Response.json({ messages: [{ toolCalls: [{ genui }] }] })
     }
     return globalThis.Response.json({ sessions: [] })
   }
   assert.equal(await loadModels(), true)
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     assert.equal((await send()).ok, false)
     assert.equal(block.status, 'pending')
   }
@@ -110,7 +122,7 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
   if (!cancel) assert.equal(block.submittedValues.tags, 'x'.repeat(199) + '…')
   assert.equal((await send()).ok, false)
-  assert.deepEqual([posts, reads], [4, 2])
+  assert.deepEqual([posts, reads, resumes], [6, 4, 1])
   const unknown = { ...block, status: 'pending' }
   globalThis.fetch = async url => {
     if (url.startsWith('/v1/models')) return models()
@@ -120,6 +132,15 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   await (cancel ? cancelGenuiInteraction(unknown) : submitGenuiAnswer(unknown, {}))
   assert.equal(unknown.status, block.status)
   assert.deepEqual(unknown.submittedValues, block.submittedValues)
+  const { resumeActiveRun } = await import('../web/src/stores/chat.js')
+  state.turns = [{ blocks: [{ type: 'genui', ...block, unconfirmed: true }] }]
+  globalThis.fetch = async url => {
+    if (url.includes('/runs/')) return sseResponse([{ event: 'error', data: { genuiOutcome: 'rolled_back', interactionId: 'g' } }])
+    return globalThis.Response.json({ sessions: [], messages: [{ toolCalls: [{ genui: { interactionId: 'g', status: 'pending' } }] }] })
+  }
+  await resumeActiveRun({ runId: 'r', sessionKey: 's' })
+  assert.equal(state.turns[0].blocks[0].status, 'pending')
+  assert.equal(state.turns[0].blocks[0].submittedValues, undefined)
 })
 
 describe('首轮刷新', () => {

@@ -151,7 +151,7 @@ describe('GenUI 场景端到端', () => {
       llm: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 1, extraPatterns: [] } },
       genui: { enabled: genuiEnabled, allowUsers: [] },
     }
-    sessions = createMemorySessionStore()
+    sessions = createMemorySessionStore(testStorage)
     genuiStore = createGenuiStore({ storage: testStorage, logger: silent })
     artifacts = createArtifactStore({ config, storage: testStorage, logger: silent })
     registry = createRunRegistry()
@@ -242,11 +242,56 @@ describe('GenUI 场景端到端', () => {
     const retry = await postStream(body)
     assert.equal(retry.frames[0].event, 'run_start')
     assert.equal(retry.frames.at(-1).event, 'error')
-    assert.equal(retry.frames.at(-1).data.genuiRolledBack, true)
+    assert.equal(retry.frames.at(-1).data.genuiOutcome, 'rolled_back')
     assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
     sessions.save = save
     assert.equal((await postStream(body)).frames.at(-1).event, 'final')
     assert.equal((await postStream(body)).status, 409)
+  })
+
+  test('创建作品后正文保存冲突，重试不能再创建', async () => {
+    await setup()
+    const scope = { username: 'zhangsan', sessionKey: 'effect' }
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ sessionKey: scope.sessionKey, prompt: 'go' })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    scriptModel([() => fauxAssistantMessage([fauxToolCall('artifact', {
+      action: 'create', kind: 'markdown', title: '新', files: [{ path: 'README.md', content: '# ok' }],
+    })], { stopReason: 'toolUse' })])
+    sessions.save = async () => { throw new Error('会话已更新') }
+    const values = { kind: 'markdown', title: '新', language: null, entry: 'README.md', scope: '测试' }
+    const body = { sessionKey: scope.sessionKey, genuiAnswer: { interactionId, values } }
+    const failed = await postStream(body)
+    assert.equal(failed.frames.at(-1).data.genuiOutcome, 'executed')
+    assert.equal((await postStream(body)).status, 409)
+    const list = await artifacts.list(scope)
+    assert.equal(list.length, 1)
+    const record = await genuiStore.get({ ...scope, interactionId })
+    assert.equal(record.execution.artifactId, list[0].id)
+    assert.equal(record.execution.state, 'finished')
+    assert.equal(record.reservedUntil, undefined)
+  })
+
+  test('保存和回滚同时失败，重启后预留到期才允许重试', async () => {
+    await setup()
+    const sessionKey = 'rollback-outage'
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ sessionKey, prompt: 'go' })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const body = { sessionKey, genuiAnswer: { interactionId, cancelled: true } }
+    const save = sessions.save
+    const revert = genuiStore.revertConsumption
+    sessions.save = genuiStore.revertConsumption = async () => { throw new Error('database offline') }
+    const failed = await postStream(body)
+    assert.equal(failed.frames.at(-1).data.genuiOutcome, 'unconfirmed')
+    sessions.save = save
+    genuiStore.revertConsumption = revert
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.unconfirmed, true)
+    const username = 'zhangsan'
+    await testStorage.mapFor('genui', username).update(interactionId, row => ({ ...row, reservedUntil: Date.now() - 1 }))
+    const restarted = createGenuiStore({ storage: testStorage })
+    assert.equal((await restarted.get({ username, interactionId })).status, 'pending')
+    assert.equal((await postStream(body)).frames.at(-1).event, 'final')
   })
 
   test('同快照长轮先保存，短轮不能假保存留下作品闸门', async () => {

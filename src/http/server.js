@@ -1502,7 +1502,10 @@ export function createServer({
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
         if (!stream) {
-          const rollback = await runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted })
+          const rollback = await runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted }).catch(error => {
+            reqLogger.warn('退回表单失败', { message: error.message })
+            throw new AppError('表单状态未确认，请稍后刷新会话', { status: 503, code: 'rollback_failed', retryable: true })
+          })
           if (rollback.ok && appError.status === 429) {
             throw new AppError(appError.message, { code: 'run_busy', status: 429, retryable: true, details: { code: 'run_busy' } })
           }

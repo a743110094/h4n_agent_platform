@@ -292,6 +292,7 @@ export function createRunService({
     if (!record) throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
     if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该交互不属于这个会话')
     if (record.status !== 'pending') {
+      if (record.reservedUntil) throw new GenuiRejection('run_busy', '表单状态未确认，请稍后刷新会话', { status: 409 })
       throw new GenuiRejection('interaction_consumed', `该表单已${record.status === 'cancelled' ? '取消' : '提交'}，不能重复操作`, { status: 409 })
     }
 
@@ -345,6 +346,7 @@ export function createRunService({
 
     const consumed = await genuiStore.consume({
       username, interactionId, sessionKey,
+      reservedUntil: Date.now() + ((config.runtime?.configSnapshot() ?? config).limits.runTimeoutMs || 600000),
       action: cancelled ? 'cancel' : 'submit',
       ...(cancelled ? {} : { values }),
     })
@@ -398,7 +400,7 @@ export function createRunService({
      * 要传给 execute 的本轮用户消息（`{"genuiAnswer":{…}}`）。失败：抛 AppError，
      * `details` 带 `code` 与 `fieldErrors`（invalid_values 可修复；其余转只读失效）。
      *
-     * 以下规则仅适用于答案已保存的情况；未保存时按 consumedBy 退回本次消费。
+     * 以下规则仅适用于工具已开始执行或答案已保存的情况；其余失败按 consumedBy 退回本次消费。
      * 消费后 execute 失败（并发满/模型报错）不回滚：交互已被用户确认，重新提交
      * 只会得到 interaction_consumed。这是有意的——"最多执行一次"优先于"失败可重试"。
      */
@@ -956,13 +958,16 @@ export function createRunService({
         for (const id of unsaved) await invalidate(id).catch(err => runLogger.warn('表单失效失败', { message: err.message }))
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
         diagnostics?.finish(runId, error.code || 'INTERNAL', error.message)
-        const rollback = genuiSource && started && !historySaved
-          ? await genuiStore.revertConsumption({ username, sessionKey, ...genuiSource })
+        let outcome = historySaved ? 'saved' : 'unconfirmed'
+        if (genuiSource && started && !historySaved) {
+          const rollback = await genuiStore.revertConsumption({ username, sessionKey, ...genuiSource })
             .catch(err => runLogger.warn('退回表单失败', { message: err.message }))
-          : null
+          if (rollback?.ok) outcome = 'rolled_back'
+          else if (rollback?.code === 'interaction_consumed') outcome = 'executed'
+        }
         emit('error', {
           runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable),
-          ...(rollback?.ok ? { genuiRolledBack: true } : {}),
+          ...(genuiSource ? { genuiOutcome: outcome, interactionId: genuiSource.interactionId } : {}),
         })
         throw error
       } finally {
