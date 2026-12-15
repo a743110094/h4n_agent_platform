@@ -129,11 +129,29 @@ export function createDbBroker({ modelStore, users, logger }) {
   }
 }
 
+/**
+ * 假模型走自己的 api/provider 标识，**不能**复用 `openai-completions`。
+ *
+ * pi-ai 的 compat 注册表是按 api 全局分发的：拿 `openai-completions` 注册假 provider
+ * 会把真实调用也顶掉，开关关掉之后 `getApiProvider('openai-completions')` 仍然是假流。
+ * 用一个独立 api 让真假两套分发同时存在，按每条模型记录自己的 api 选择，不做全局切换。
+ */
+export const FAUX_API = 'ap-faux'
+export const FAUX_PROVIDER = 'ap-faux'
+
 /** 离线开发用：不碰任何外部服务 */
 export function createFauxBroker({ fauxModel }) {
   return {
     async getLlmAccess() {
-      return { models: [{ model: fauxModel.id, server: fauxModel.baseUrl, key: '', contextWindow: fauxModel.contextWindow, maxTokens: fauxModel.maxTokens, input: ['text'], reasoning: false }], apiKey: '', user: null }
+      return {
+        models: [{
+          model: fauxModel.id, server: fauxModel.baseUrl, key: '',
+          contextWindow: fauxModel.contextWindow, maxTokens: fauxModel.maxTokens,
+          input: ['text'], reasoning: false,
+          api: fauxModel.api || FAUX_API, provider: fauxModel.provider || FAUX_PROVIDER,
+        }],
+        apiKey: '', user: null,
+      }
     },
     invalidate() {},
   }
@@ -154,8 +172,8 @@ export function createLazyFauxBroker() {
   async function build() {
     const { registerFauxProvider, fauxAssistantMessage } = await import('@earendil-works/pi-ai/compat')
     const faux = registerFauxProvider({
-      api: 'openai-completions',
-      provider: 'ap-gateway',
+      api: FAUX_API,
+      provider: FAUX_PROVIDER,
       models: [{ id: 'ap-dev', name: '本地开发假模型', contextWindow: 128000, maxTokens: 4096 }],
       tokensPerSecond: 45,
     })
@@ -193,7 +211,15 @@ export function createLazyFauxBroker() {
  */
 export function createSwitchableBroker({ config, real, faux }) {
   return {
-    getLlmAccess: (subject) => (config.llm?.faux ? faux : real).getLlmAccess(subject),
+    /**
+     * 一次调用只路由一次，并把这次决定随凭据一起返回。
+     * 上层（标题、压缩、聊天）都用同一份 access 快照，不再各自读一次开关。
+     */
+    async getLlmAccess(subject) {
+      const routedFaux = config.llm?.faux === true
+      const access = await (routedFaux ? faux : real).getLlmAccess(subject)
+      return { ...access, faux: routedFaux }
+    },
     // 假模型没有缓存；开关关回去之后要用的仍是真模型那份缓存，所以只失效它
     invalidate: (subject) => real.invalidate?.(subject),
   }

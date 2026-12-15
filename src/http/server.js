@@ -1379,6 +1379,12 @@ export function createServer({
       if (!body.prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
 
       const sessionKey = assertSessionKey(body.sessionKey || 'main')
+      /**
+       * 显式指定了模型就在开 SSE **之前**按当前凭据快照校验一次：
+       * 旧页面留下的过时模型 ID 应得到一个正经 400，而不是「流打开了再回一帧 error」。
+       * 请求进入 execute 后仍会按同一份快照再校验一次，防止校验与执行之间切换。
+       */
+      if (body.model) await runService.assertModelAccess?.({ subject, modelId: body.model })
 
       const stream = openSse(res)
       try {
