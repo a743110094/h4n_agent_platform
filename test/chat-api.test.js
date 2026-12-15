@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { parseTranscript, deriveTitle } from '../src/sessions/transcript.js'
-import { toClientFrames, createFrameEncoder } from '../src/agent/events.js'
+import { toClientFrames, createFrameEncoder, extractUsage } from '../src/agent/events.js'
 import { createMemorySessionStore as createMemoryStore } from './helpers/memory-session-store.js'
 import { createServer } from '../src/http/server.js'
 
@@ -287,6 +287,52 @@ describe('流式帧', () => {
     s.feed({ type: 'message_end', message: { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] } })
     assert.deepEqual(s.frames, [])
   })
+
+  /**
+   * usage 帧必须把三个 token 字段给全。
+   *
+   * 它们是**同一次请求**里互斥的切片：prompt 总量 = input + cacheRead + cacheWrite。
+   * cacheWrite 从前被丢掉了，于是"输入 3.1k / 缓存读取 3.5k"这种完全正常的缓存命中，
+   * 既加不出真实 prompt 量，也看不出缓存写入到底发生过没有 —— 排查时只能靠猜。
+   */
+  test('usage 帧给全 input / cacheRead / cacheWrite —— 三者互斥，加起来才是 prompt 总量', () => {
+    const frames = collect({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: '好' }],
+        usage: { input: 3100, output: 120, cacheRead: 3500, cacheWrite: 800 },
+      },
+    })
+    assert.deepEqual(frames.find((f) => f.type === 'usage').data, {
+      input: 3100, output: 120, cacheRead: 3500, cacheWrite: 800,
+    })
+  })
+
+  /** 网关不报某一项时必须显式给 null，而不是凭空补个 0（“没报”和“真的是 0”是两件事） */
+  test('usage 缺字段时给 null，不补 0', () => {
+    const frames = collect({
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: '好' }], usage: { input: 10, output: 2 } },
+    })
+    assert.deepEqual(frames.find((f) => f.type === 'usage').data, {
+      input: 10, output: 2, cacheRead: null, cacheWrite: null,
+    })
+  })
+
+  /**
+   * extractUsage 是**整轮之和**：一次 run 有工具循环就会发好几次请求，
+   * 每次都要重发完整前缀（cacheRead 的主要来源）。所以它回答的是“这一轮总共花了多少”，
+   * 不是“某一次请求多大”—— 后者要看单条 usage 帧。
+   */
+  test('extractUsage 把一轮里多次模型调用相加，cacheWrite 也算进去', () => {
+    const usage = extractUsage([
+      { type: 'message_end', message: { usage: { input: 100, output: 10, cacheRead: 800, cacheWrite: 900 } } },
+      { type: 'tool_execution_end' },
+      { type: 'message_end', message: { usage: { input: 40, output: 20, cacheRead: 900, cacheWrite: 0 } } },
+    ])
+    assert.deepEqual(usage, { input: 140, output: 30, cacheRead: 1700, cacheWrite: 900 })
+  })
 })
 
 /* ─────────── HTTP 接口 ─────────── */
@@ -453,7 +499,7 @@ describe('静态资源', () => {
    * 只有装到真服务端上才露出来。
    */
   test('界面自己的地址刷新之后还在（回同一份 index.html）', async () => {
-    for (const path of ['/c/s_abc', '/artifacts', '/artifacts/a_1', '/admin', '/admin/usage']) {
+    for (const path of ['/c/s_abc', '/artifacts', '/artifacts/a_1', '/admin', '/admin/usage', '/skills']) {
       const response = await fetch(`${server.base}${path}`)
       assert.equal(response.status, 200, `${path} 刷新之后该回界面`)
       assert.match(response.headers.get('content-type'), /text\/html/, path)

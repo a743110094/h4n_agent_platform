@@ -32,7 +32,9 @@ const DESCRIPTION = [
   '- forget：删掉包含指定文本的条目（text 参数）。',
   '',
   '不要记：密码/token 等凭据、一次性琐事、可以随时查到的机制细节。',
-  '当前会话如果属于某个项目，读写的是**该项目的**记忆；scope="personal" 可强制写进个人记忆。',
+  '当前会话如果属于某个项目，默认读写的是**该项目的**记忆；scope="personal" 可强制写进个人记忆；',
+  'scope="session" 写进**会话记忆**（只对本次对话有用、但值得提醒自己记下来的东西）。',
+  '会话记忆与项目记忆都可以在界面「记忆管理」里一键加入个人记忆。',
 ].join('\n')
 
 const SCHEMA = {
@@ -52,8 +54,8 @@ const SCHEMA = {
     text: { type: 'string', description: 'action=forget 时要删掉的条目内容（包含匹配即可）' },
     scope: {
       type: 'string',
-      enum: ['auto', 'personal'],
-      description: 'auto=当前作用域（在项目里就是项目记忆，默认）/ personal=强制写进个人记忆',
+      enum: ['auto', 'personal', 'session'],
+      description: 'auto=当前作用域（在项目里就是项目记忆，默认）/ personal=个人记忆 / session=本次会话的会话记忆',
     },
   },
   required: ['action'],
@@ -71,6 +73,7 @@ export function registerMemoryTool(api) {
 
       const action = String(params?.action || '').trim()
       const personal = params?.scope === 'personal'
+      const session = params?.scope === 'session'
 
       if (action === 'search') {
         const query = String(params?.query || '').trim()
@@ -83,12 +86,14 @@ export function registerMemoryTool(api) {
         const own = await memory.read()
         // 项目会话里把个人那一份也带上：不然"我是谁"这种问题在项目里反而答不上来
         const mine = memory.scope === 'project' ? await memory.readPersonal() : null
+        const current = memory.hasSession ? await memory.readSession() : null
         return jsonResult({
           ok: true,
           scope: memory.scope,
           content: own.content,
           count: own.count,
           ...(mine ? { personal: { content: mine.content, count: mine.count } } : {}),
+          ...(current ? { session: { content: current.content, count: current.count } } : {}),
         })
       }
 
@@ -97,11 +102,14 @@ export function registerMemoryTool(api) {
           .map((fact) => String(fact || '').trim())
           .filter(Boolean)
         if (!facts.length) return jsonResult({ ok: false, error: 'remember 需要非空的 facts 数组' })
-        const added = personal ? await memory.rememberPersonal(facts) : await memory.remember(facts)
+        if (session && !memory.hasSession) return jsonResult({ ok: false, error: '本次运行没有会话记忆（不在会话内）' })
+        const added = session
+          ? await memory.rememberSession(facts)
+          : personal ? await memory.rememberPersonal(facts) : await memory.remember(facts)
         return jsonResult({
           ok: true,
           added,
-          scope: personal ? 'personal' : memory.scope,
+          scope: session ? 'session' : personal ? 'personal' : memory.scope,
           // added=0 不是失败，是"这些都已经记过了"。不说清楚模型会重试几次
           note: added ? undefined : '这些事实已经在记忆里了（自动去重），无需重复记录',
         })

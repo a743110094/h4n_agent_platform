@@ -30,6 +30,28 @@ afterEach(() => {
   else globalThis.location = original
 })
 
+test('智能体应用有独立地址', () => {
+  assert.deepEqual(parsePath('/agents/'), { name: 'agents' })
+  assert.equal(pathFor({ view: 'agents' }), '/agents')
+})
+
+test('记忆管理有独立地址', () => {
+  assert.deepEqual(parsePath('/memory'), { name: 'memory' })
+  assert.equal(pathFor({ view: 'memory' }), '/memory')
+})
+
+test('技能目录有独立地址', () => {
+  assert.deepEqual(parsePath('/skills'), { name: 'skills' })
+  assert.deepEqual(parsePath('/skills/'), { name: 'skills' })
+  assert.equal(pathFor({ view: 'skills' }), '/skills')
+})
+
+test('定时任务有独立地址', () => {
+  assert.deepEqual(parsePath('/cron'), { name: 'cron' })
+  assert.deepEqual(parsePath('/cron/'), { name: 'cron' })
+  assert.equal(pathFor({ view: 'cron' }), '/cron')
+})
+
 describe('地址 → 路由', () => {
   test('/s/<token> 认出来，并把 token 取干净', () => {
     assert.deepEqual(parsePath('/s/s_112233445566778899aabbcc'), {
@@ -63,6 +85,7 @@ describe('地址 → 路由', () => {
   test('管理台：不认识的页名落回第一页', () => {
     assert.deepEqual(parsePath('/admin'), { name: 'admin', tab: 'users' })
     for (const tab of ADMIN_TABS) assert.equal(parsePath(`/admin/${tab}`).tab, tab)
+    assert.deepEqual(parsePath('/admin/market'), { name: 'admin', tab: 'market' })
     assert.equal(parsePath('/admin/nope').tab, 'users')
   })
 
@@ -118,6 +141,7 @@ describe('状态 → 地址', () => {
   test('市场与管理台', () => {
     assert.equal(pathFor({ ...base, view: 'market' }), MARKET_PATH)
     assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'usage' }), '/admin/usage')
+    assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'market' }), '/admin/market')
     assert.equal(pathFor({ ...base, view: 'admin', adminTab: 'nope' }), '/admin/users')
   })
 
@@ -132,6 +156,9 @@ describe('状态 → 地址', () => {
       [{ ...base, view: 'artifacts' }, 'artifacts'],
       [{ ...base, view: 'artifacts', artifactDetail: { meta: { id: 'a_1' } } }, 'artifacts'],
       [{ ...base, view: 'market' }, 'market'],
+      [{ ...base, view: 'memory' }, 'memory'],
+      [{ ...base, view: 'cron' }, 'cron'],
+      [{ ...base, view: 'skills' }, 'skills'],
       [{ ...base, view: 'admin', adminTab: 'groups' }, 'admin'],
     ]
     for (const [state, name] of cases) {

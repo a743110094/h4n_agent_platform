@@ -1,0 +1,71 @@
+# auth-oidc Specification
+
+## Purpose
+TBD - created by archiving change add-oidc-sso-login. Update Purpose after archive.
+## Requirements
+### Requirement: 独立登录方式开关
+系统 SHALL 提供两个独立的布尔型开关「是否开启密码登录」「是否开启 OIDC 登录」，二者存于系统配置表、可在后台修改、可同时开启；至少开启一种登录方式，否则启动校验失败并拒绝启动。
+
+#### Scenario: 两者都开
+- **WHEN** 密码登录与 OIDC 登录均开启
+- **THEN** 登录页同时呈现密码表单与「SSO 登录」入口，两种方式都可用。
+
+#### Scenario: 只开 OIDC
+- **WHEN** 仅开启 OIDC 登录
+- **THEN** 登录页不渲染密码表单，只显示「SSO 登录」入口；直接调用密码登录接口返回 404/不可用；平台受保护接口接受经 OIDC exchange 签发的内部 JWT。
+
+#### Scenario: 只开密码
+- **WHEN** 仅开启密码登录
+- **THEN** 登录页不显示 SSO 入口；OIDC 登录端点返回 404。
+
+#### Scenario: 全部关闭
+- **WHEN** 管理员尝试关闭唯一启用的登录方式
+- **THEN** 更新被拒绝且原配置保持不变；启动校验也拒绝两种都关闭的配置。
+
+#### Scenario: OIDC 回调成功
+- **WHEN** 前端地址带有效一次性 `oidc_code`
+- **THEN** 前端用 exchange 接口兑换内部 JWT、存入既有登录态并继续启动，随后移除 code 参数。
+
+### Requirement: OIDC 授权跳转
+系统 SHALL 提供发起 OIDC 登录的端点，生成带防伪参数的授权地址并重定向到 IdP。授权请求必须包含 state、nonce 与 PKCE(code_challenge)，参数取自系统配置（issuer、client_id、redirect_uri、scopes）。
+
+#### Scenario: 发起登录
+- WHEN 用户点击「SSO 登录」或访问登录发起端点且 OIDC 已开启
+- THEN 服务端 302 跳转到 IdP 的 authorize 地址，state/nonce 写入受保护的会话态（如签名 Cookie），code_challenge 使用 S256。
+
+#### Scenario: OIDC 未开启
+- WHEN OIDC 开关关闭时访问登录发起端点
+- THEN 返回 404，不暴露 OIDC 配置。
+
+### Requirement: OIDC 回调校验与建会话
+系统 SHALL 在回调端点校验 state 与 nonce、用授权码换取令牌、验证 id_token 的签名与 iss/aud/exp，验证通过后签发与密码登录同一套内部会话令牌（JWT），并把浏览器重定向回前端应用。
+
+#### Scenario: 校验通过
+- WHEN 回调携带合法 code 与匹配的 state/nonce，id_token 验签通过
+- THEN 建立平台会话（签发内部 JWT 并写入前端可用的登录态），重定向回应用主页；登录后的鉴权与角色逻辑与密码登录完全一致。
+
+#### Scenario: 校验失败
+- WHEN state/nonce 不匹配，或 id_token 验签失败、iss/aud/exp 不符，或换取令牌出错
+- THEN 拒绝登录，重定向回登录页并带错误提示，不签发任何会话。
+
+### Requirement: OIDC 用户开通策略
+系统 SHALL 通过配置项控制「IdP 认证通过但平台无此账号」时的行为：`auto`（自动创建普通用户）或 `reject`（拒绝并返回 403）。
+
+#### Scenario: 自动开通
+- WHEN 开通策略为 auto 且平台无匹配账号
+- THEN 按 id_token 的稳定标识（sub）与邮箱自动创建普通用户（包括首个 OIDC 用户），随后正常签发会话。
+
+#### Scenario: 拒绝未开通
+- WHEN 开通策略为 reject 且平台无匹配账号
+- THEN 返回 403 提示"账号未开通，请联系管理员"，不创建账号、不签发会话。
+
+#### Scenario: 身份匹配
+- WHEN 已存在按 sub 或邮箱匹配的账号
+- THEN 复用该账号登录，不重复创建；账号被禁用时拒绝登录。
+
+### Requirement: 角色由平台管理
+系统 SHALL 仅用 OIDC 认定身份，不采纳 IdP claims 中的角色映射；账号角色（admin/user）由平台管理台维护。
+
+#### Scenario: IdP 携带角色 claim
+- WHEN id_token 中含 groups/roles 等 claim
+- THEN 平台的账号角色不因此改变，仍取平台库中该账号的角色。

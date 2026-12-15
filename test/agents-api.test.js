@@ -53,6 +53,7 @@ async function startServer(dataDir, { config = buildConfig(dataDir) } = {}) {
       listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
     },
     store, agents,
+    mcp: { listAvailable: async ({ username }) => username === 'u1' ? [{ id: 'docs', name: 'Docs' }] : [] },
     metrics: { snapshot: () => ({}) },
   })
   await app.listen(0)
@@ -103,6 +104,9 @@ describe('增删改查', () => {
     const list = await api.get('/v1/agents')
     assert.equal(list.body.agents.length, 1)
     assert.equal(list.body.agents[0].id, id)
+    assert.equal(list.body.agents[0].usageCount, null)
+    assert.equal(list.body.presetUsageCount, null)
+    assert.equal(list.body.usageHistoryPartial, false)
 
     const read = await api.get(`/v1/agents/${id}`)
     assert.equal(read.body.agent.systemPrompt, '只读查询')
@@ -132,6 +136,85 @@ describe('增删改查', () => {
 })
 
 describe('版本与乐观锁', () => {
+  test('起始配置按版本保存，拒绝无效输入且兼容旧快照', async () => {
+    const fields = { starterPrompts: ['一', '二', '三', '四', '五'], welcomeWords: '👋'.repeat(200), knowledgeBaseIds: ['kb1'] }
+    const created = await api.post('/v1/agents', { name: '助手', ...fields })
+    assert.equal(created.status, 201)
+    const id = created.body.agent.id
+    const url = `/v1/agents/${id}`
+    for (const invalid of [{ starterPrompts: [...fields.starterPrompts, '六'] }, { welcomeWords: fields.welcomeWords + '你' }, { starterPrompts: [' '] }, { knowledgeBaseIds: [1] }, { knowledgeBaseIds: 'kb1' }, { welcomeWords: null }]) {
+      assert.equal((await api.patch(url, { version: 1, ...invalid })).status, 400)
+    }
+    const updated = await api.patch(url, { version: 1, name: '助手二' })
+    assert.equal(updated.status, 200)
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(updated.body.agent[key], value)
+    const empty = { starterPrompts: [], welcomeWords: '', knowledgeBaseIds: [] }
+    assert.equal((await api.patch(url, { version: 2, ...empty })).status, 200)
+    const latest = (await api.get(url)).body.agent
+    const old = (await api.get(`${url}?version=1`)).body.agent
+    for (const key of Object.keys(fields)) {
+      assert.deepEqual(latest[key], empty[key])
+      assert.deepEqual(old[key], fields[key])
+    }
+    await testStorage.mapFor('agent_versions', 'u1').put(`${id}@1`, { name: '旧快照', version: 1 })
+    const legacy = (await api.get(`${url}?version=1`)).body.agent
+    for (const key of Object.keys(fields)) assert.deepEqual(legacy[key], empty[key])
+  })
+
+  test('card profile limits, version inheritance and list privacy', async () => {
+    const domain = '🌱'.repeat(24)
+    const tags = ['🌱'.repeat(12), '二', '三', '四', '五']
+    const created = await api.post('/v1/agents', {
+      name: '助手', domain, tags, starterPrompts: ['first', 'private second'],
+      mcpServerIds: ['docs'], systemPrompt: 'private role', knowledgeBaseIds: ['private kb'],
+    })
+    assert.equal(created.status, 201)
+    const url = `/v1/agents/${created.body.agent.id}`
+    for (const invalid of [{ domain: domain + '字' }, { domain: null }, { tags: '一' }, { tags: [...tags, '六'] }, { tags: [tags[0] + '字'] }, { tags: [' '] }, { tags: [1] }]) {
+      assert.equal((await api.post('/v1/agents', { name: '无效', ...invalid })).status, 400)
+      assert.equal((await api.patch(url, { version: 1, ...invalid })).status, 400)
+    }
+    const update = await api.patch(url, { version: 1, description: 'edited' })
+    assert.equal(update.body.agent.domain, domain)
+    assert.deepEqual(update.body.agent.tags, tags)
+    const [card] = (await api.get('/v1/agents')).body.agents
+    assert.deepEqual(card, {
+      id: created.body.agent.id, name: '助手', description: 'edited', archived: false,
+      createdAt: created.body.agent.createdAt, updatedAt: update.body.agent.updatedAt, currentVersion: 2,
+      domain, tags, taskExample: 'first', connectorCount: 1, author: 'u1', usageCount: null,
+      resources: { connectors: ['Docs'], skills: [], knowledgeBaseIds: ['private kb'] },
+    })
+    assert.deepEqual((await api.get('/v1/agents', 'u2')).body.agents, [])
+    assert.equal((await api.patch(url, { version: 1, tags: [] })).status, 409)
+    const cleared = { domain: '', tags: [], starterPrompts: [], mcpServerIds: [] }
+    assert.equal((await api.patch(url, { version: 2, ...cleared })).status, 200)
+    const [latest] = (await api.get('/v1/agents')).body.agents
+    assert.equal(latest.domain, '')
+    assert.deepEqual(latest.tags, [])
+    assert.equal(latest.taskExample, '')
+    assert.equal(latest.connectorCount, 0)
+    const old = (await api.get(`${url}?version=1`)).body.agent
+    assert.equal(old.domain, domain)
+    assert.deepEqual(old.tags, tags)
+  })
+
+  test('MCP bindings validate catalog membership and remain versioned', async () => {
+    const forged = { name: 'x', username: 'u1', mcpServerIds: ['docs'] }
+    assert.equal((await api.post('/v1/agents', forged, 'u2')).status, 400)
+    const other = await api.post('/v1/agents', { name: 'other' }, 'u2')
+    assert.equal((await api.patch(`/v1/agents/${other.body.agent.id}`, { ...forged, version: 1 }, 'u2')).status, 400)
+    for (const mcpServerIds of [null, 'docs', [1], [''], [' docs'], ['docs', 'docs'], ['missing']]) {
+      assert.equal((await api.post('/v1/agents', { name: 'x', mcpServerIds })).status, 400)
+    }
+    const { body, status } = await api.post('/v1/agents', { name: 'x', mcpServerIds: ['docs'] })
+    assert.equal(status, 201)
+    const url = `/v1/agents/${body.agent.id}`
+    assert.equal((await api.patch(url, { version: 1, mcpServerIds: ['missing'] })).status, 400)
+    assert.deepEqual((await api.patch(url, { version: 1, name: 'y' })).body.agent.mcpServerIds, ['docs'])
+    assert.deepEqual((await api.patch(url, { version: 2, mcpServerIds: [] })).body.agent.mcpServerIds, [])
+    assert.deepEqual((await api.get(`${url}?version=1`)).body.agent.mcpServerIds, ['docs'])
+  })
+
   test('PATCH 不带 version 是 400', async () => {
     const created = await api.post('/v1/agents', { name: 'x' })
     const response = await api.patch(`/v1/agents/${created.body.agent.id}`, { systemPrompt: '改' })

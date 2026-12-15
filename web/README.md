@@ -6,11 +6,12 @@
 ```bash
 npm ci
 npm run build     # → web/dist，agent 直接当静态目录服务
-npm run dev       # Vite 起在 5273，把 /v1 与 /healthz 代理到 127.0.0.1:8080 的 agent
+npm run dev       # Vite 起在 5273，把 /v1 与 /healthz 代理到本机 agent（端口取 $PORT，默认 8787）
 ```
 
-改完前端**必须重新 build**，否则页面还是上一次的产物。日常开发用 `npm run dev`
-更省事：热更新，接口打到真的 agent 上。
+改完前端**必须重新 build**，否则页面还是上一次的产物。日常开发不要这样：在仓库根目录
+`npm run dev:all`（= `bin/dev.sh`）会同时起后端 `node --watch` 和 Vite，改 `.vue` 热更新、
+改后端代码自动重启，然后访问 <http://127.0.0.1:5273> 即可，全程不用 build。
 
 镜像里这一步由 `Dockerfile` 的构建阶段做（`npm ci && npm run build`，然后把
 `node_modules` 删掉）。`dist/` 不进 git —— 构建产物进版本库只会带来"改了前端忘了
@@ -32,6 +33,9 @@ src/
     MarketPage.vue            /market（也是访客直接打开的那页）
     AdminPage.vue             /admin/<tab>
     SharePage.vue             /s/<token>
+    ConnectorsPage.vue        /connectors
+    MemoryPage.vue            /memory
+    SkillsPage.vue            /skills（技能目录，按来源分类）
 
   modules/                    ⇦ 一个领域 = 它的组件 + 它自己的纯逻辑
     chat/
@@ -46,7 +50,7 @@ src/
       highlight.js            代码高亮
     sessions/components/      侧栏 · 会话行 · 项目抽屉
     account/components/       登录框 · 我的账号
-    panels/components/        技能 · 记忆 · 定时任务 · 调试
+    panels/components/        调试
 
   components/                 ⇦ 跨领域的通用件（新增之前先问一句"真的谁都会用吗"）
     AppIcon · AppDialog · SidePanel · ImageLightbox
@@ -88,12 +92,17 @@ src/
 | `/c/<sessionKey>` | 某一条对话 |
 | `/artifacts`、`/artifacts/<id>` | 作品库；带 id 的直接摊开那一份 |
 | `/market` | 作品市场。**访客也能直接打开**（那时候是不带侧栏的独立页） |
-| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` |
+| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` / `audit`（审计台账） |
+| `/connectors` | 生态连接器 |
+| `/memory` | 记忆管理 |
+| `/skills` | 技能目录（企业内部 / 外部市场来源） |
+| `/cron` | 定时任务（清单与维护） |
 | `/s/<token>` | 分享页（公开） |
 
 没有引 vue-router：需要的只有"状态变了改地址"和"地址变了改状态"两条，
 都在 `lib/route.js`（翻译）和 `stores/app.js` 的「地址栏」一节（同步）里。
-抽屉（技能、记忆、定时任务、账号…）**故意不进地址** —— 它们是顺手翻一眼，不是一个去处。
+抽屉（账号…）**故意不进地址** —— 它们是顺手翻一眼，不是一个去处。
+技能、定时任务曾经也是抽屉，现在都搬成了独立的一页（要浏览、维护，不是翻一眼）。
 
 ⚠️ **加一条新地址要改两边**：`lib/route.js` 认它，`src/http/server.js` 的 `APP_PATHS`
 也要放行它回 `index.html`。只改前端的表现是"应用里点得进去，按 F5 就 404"，

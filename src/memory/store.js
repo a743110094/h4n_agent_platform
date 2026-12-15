@@ -99,21 +99,44 @@ function normalizeReplace(content) {
 }
 
 /**
+ * 三个作用域，编码进 `docs` 的 `scope` 列：
+ *
+ *   个人  scope=''              —— 这个人的所有会话都带
+ *   项目  scope=<projectId>     —— 只有该项目下的会话带
+ *   会话  scope=sess_<hash>     —— 只属于某一条对话，会话删了就没有
+ *
+ * 会话那一份不能直接用 sessionKey 拼：sessionKey 最长 128 字符，而文档表的
+ * scope 列是 VARCHAR(64)。哈希之后定长 37 且同一 sessionKey 永远得到同一个键，
+ * 读、写、删三条路径都从这里取，不会出现"写完却删不掉"的孤儿。
+ */
+function sessionScope(sessionKey) {
+  const key = String(sessionKey || '')
+  // 与 HTTP 层的 sessionKey 校验同口径（那里允许到 128 字符，哈希后落盘才放得下）
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) throw new Error('sessionKey 不能作为记忆作用域')
+  return `sess_${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
+}
+
+/**
  * @param {object} params
  * @param {object} params.config  需要 config.memory.enabled / config.dataDir
  */
 export function createMemoryStore({ config, storage }) {
   requireStorage(storage, 'createMemoryStore')
-  const enabled = config.memory?.enabled !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => currentConfig().memory?.enabled !== false
 
   /**
-   * 调用方的 `{ username, projectId }` → 后端的 `{ username, scope }`。
+   * 调用方的 `{ username, projectId, sessionKey }` → 后端的 `{ username, scope }`。
    *
-   * `projectId` 为空就是个人作用域。刻意只在这一处转换：越界检查（文件驱动下是
+   * 两个 id 都为空就是个人作用域。刻意只在这一处转换：越界检查（文件驱动下是
    * 路径拼接，mysql 下是列值）只做一次，多一个拼的地方就多一处要记得校验的地方。
    */
-  function scopeOf({ username, projectId = '' }) {
-    return { username, scope: projectId ? assertSegment(projectId, 'projectId') : '' }
+  function scopeOf({ username, projectId = '', sessionKey = '' }) {
+    if (projectId && sessionKey) throw new Error('projectId 与 sessionKey 只能二选一')
+    const scope = sessionKey
+      ? sessionScope(sessionKey)
+      : projectId ? assertSegment(projectId, 'projectId') : ''
+    return { username, scope }
   }
 
   const readRaw = (scope) => storage.docs.read(scopeOf(scope))
@@ -121,11 +144,11 @@ export function createMemoryStore({ config, storage }) {
   const removeRaw = (scope) => storage.docs.remove(scopeOf(scope))
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     /** 带进系统提示的那一份（截到上限，留最近的） */
     async recall(scope) {
-      if (!enabled) return ''
+      if (!isEnabled()) return ''
       const body = (await readRaw(scope)).trim()
       return body ? capTail(body, RECALL_MAX_CHARS) : ''
     },
@@ -137,7 +160,7 @@ export function createMemoryStore({ config, storage }) {
      * "抓到 3 条但全是重复"和"抓到 3 条全是新的"是完全不同的两件事。
      */
     async capture(scope, facts, at = Date.now()) {
-      if (!enabled) return 0
+      if (!isEnabled()) return 0
       const existing = await readRaw(scope)
       const { body, added } = foldCapture(existing, facts, at)
       if (!added) return 0
@@ -146,13 +169,13 @@ export function createMemoryStore({ config, storage }) {
     },
 
     async query(scope, keyword, limit = 20) {
-      if (!enabled) return []
+      if (!isEnabled()) return []
       return queryBullets(await readRaw(scope), keyword, limit)
     },
 
     /** 原文 + revision。界面编辑与模型改写都必须先拿它，回写时带上 */
     async read(scope) {
-      const content = enabled ? await readRaw(scope) : ''
+      const content = isEnabled() ? await readRaw(scope) : ''
       return { content, revision: revisionOf(content), bytes: Buffer.byteLength(content), count: bullets(content).length }
     },
 
@@ -161,7 +184,7 @@ export function createMemoryStore({ config, storage }) {
      * 传空串表示"清空"，此时直接删文件，别留一个空文件让 recall 每次白读一遍。
      */
     async replace(scope, content, revision) {
-      if (!enabled) return false
+      if (!isEnabled()) return false
       const current = await readRaw(scope)
       if (revision !== undefined && revisionOf(current) !== revision) return false
       const next = normalizeReplace(content)
@@ -180,7 +203,7 @@ export function createMemoryStore({ config, storage }) {
      * 让模型整段重写只为删一行，是在拿全部记忆赌它这次抄得全对。
      */
     async forget(scope, text) {
-      if (!enabled) return 0
+      if (!isEnabled()) return 0
       const current = await readRaw(scope)
       if (!current) return 0
       const target = normalize(text)
@@ -196,6 +219,46 @@ export function createMemoryStore({ config, storage }) {
       if (!body || !bullets(body).length) await removeRaw(scope)
       else await writeRaw(scope, body)
       return removed
+    },
+
+    /**
+     * 把 source 里的若干条搬到 / 复制到 target。
+     *
+     * 界面上那三个「一键加入」按钮都走这一条路径，**不要在 HTTP 层拼两次读写** ——
+     * 「读 target → 合并 → 写 target → 改 source」中间任何一步失败都会让两边都处于
+     * 不一致状态，而这一步放在这里能保证合并和迁移用的是同一套去重规则。
+     *
+     * 会话记忆 → 个人 / 项目，项目记忆 → 个人。目标去重后没有新增的，`move` 也不会删源。
+     */
+    async promote({ from, to, items, move = false }) {
+      if (!isEnabled()) return { added: 0, moved: 0 }
+      const chosen = new Set((items || []).map(normalize).filter(Boolean))
+      if (!chosen.size) return { added: 0, moved: 0 }
+      const source = await readRaw(from)
+      const picked = bullets(source).filter((line) => chosen.has(normalize(line)))
+      if (!picked.length) return { added: 0, moved: 0 }
+
+      const { body, added } = foldCapture(await readRaw(to), picked, Date.now())
+      if (added) await writeRaw(to, `${body}\n`)
+
+      let moved = 0
+      if (move && added) {
+        const kept = []
+        for (const line of source.split('\n')) {
+          if (isBullet(line) && chosen.has(normalize(line))) { moved += 1; continue }
+          kept.push(line)
+        }
+        const next = normalizeReplace(kept.join('\n'))
+        if (!next || !bullets(next).length) await removeRaw(from)
+        else await writeRaw(from, next)
+      }
+      return { added, moved }
+    },
+
+    /** 会话删了，它那份会话记忆跟着走（否则是一份谁也访问不到的孤儿） */
+    async dropSession({ username, sessionKey }) {
+      if (!isEnabled() || !sessionKey) return
+      await storage.docs.dropScope({ username, scope: sessionScope(sessionKey) })
     },
 
   }

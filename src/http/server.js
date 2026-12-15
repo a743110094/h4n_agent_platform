@@ -15,12 +15,15 @@ import { fileURLToPath } from 'node:url'
 import { normalizeAttachments } from '../agent/attachments.js'
 import { AppError, Errors, toAppError } from '../errors.js'
 import { validateCredentials, signToken } from '../identity/password-auth.js'
+import * as oidcModule from '../identity/oidc.js'
 import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
+import { createAuditRoutes } from './routes/audit.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
+import { createMcpRoutes } from './routes/mcp.js'
 import { createAgentRoutes } from './routes/agents.js'
 import { createCronRoutes } from './routes/crons.js'
 import { applyGenuiStatus, collectGenuiInteractions, parseTranscript } from '../sessions/transcript.js'
@@ -55,7 +58,7 @@ const DEFAULT_WEB_DIR = path.resolve(__dirname, '../../web/dist')
  * 白名单是多一行维护换一次说得清的失败 —— 前端加一条新地址时这里要跟着加，
  * 忘了的话表现很明确：应用里点得进去，刷新就 404。
  */
-const APP_PATHS = [/^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
+const APP_PATHS = [/^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
 
 function isAppPath(pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
@@ -119,6 +122,7 @@ function sendJson(res, status, payload) {
     ...(requestId ? { 'x-request-id': requestId } : {}),
   })
   res.end(body)
+  return true // 子路由以返回值告知分发器请求已处理。
 }
 
 async function readJsonBody(req, limitBytes) {
@@ -215,11 +219,30 @@ async function serveStatic(res, pathname, { webDir, confineTo = webDir } = {}) {
   return true
 }
 
+export function createOidcExchange(now = Date.now) {
+  const codes = new Map()
+  return {
+    issueOidcCode(payload) {
+      for (const [k, v] of codes) if (v.until <= now()) codes.delete(k)
+      const code = randomUUID()
+      codes.set(code, { ...payload, until: now() + 60_000 })
+      return code
+    },
+    consumeOidcCode(code, browser) {
+      const entry = codes.get(code)
+      if (!entry || !browser || entry.browser !== browser) return null
+      codes.delete(code)
+      return entry.until > now() ? entry : null
+    },
+  }
+}
+
 export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
-  artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
-  agents = null, mailer = null, genuiStore = null,
+  artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
+  mcp = null, agents = null, mailer = null, settings = null, audit = null, menu = null,
+  auditOperations = null, auditTaskRuns = null, genuiStore = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -243,29 +266,43 @@ export function createServer({
    * `enabled=false` 时建成 null 而不是建一个"额度无限"的限流器：后者仍然会为
    * 每个 key 在 Map 里留一条，关掉限流反而多出一片可以被灌的内存。
    */
-  const rateLimitConfig = config.auth.password?.rateLimit
-  const loginLimits = rateLimitConfig?.enabled
-    ? {
-      ip: createRateLimiter({
-        windowMs: rateLimitConfig.ipWindowMs,
-        max: rateLimitConfig.ipMax,
-        baseBlockMs: rateLimitConfig.baseBlockMs,
-        maxBlockMs: rateLimitConfig.maxBlockMs,
-      }),
-      user: createRateLimiter({
-        windowMs: rateLimitConfig.userWindowMs,
-        max: rateLimitConfig.userMax,
-        baseBlockMs: rateLimitConfig.baseBlockMs,
-        maxBlockMs: rateLimitConfig.maxBlockMs,
-      }),
+  let limiterPolicy, limiters
+  function currentLoginLimits() {
+    const policy = config.auth.password?.rateLimit
+    if (policy !== limiterPolicy && (!limiterPolicy || !policy || Object.keys(policy).some(key => policy[key] !== limiterPolicy[key]))) {
+      limiters = policy?.enabled ? {
+        ip: createRateLimiter({ ...policy, windowMs: policy.ipWindowMs, max: policy.ipMax }),
+        user: createRateLimiter({ ...policy, windowMs: policy.userWindowMs, max: policy.userMax }),
+      } : null
     }
-    : null
+    limiterPolicy = policy
+    return limiters
+  }
 
   /**
    * 账号与管理台那一整块（见 ./routes/accounts.js）。
    * 在这里建一次而不是每个请求建一次 —— 它只是把依赖闭包起来，没有 per-request 状态。
    */
-  const accountRoutes = createAccountRoutes({ config, identity, users, groups, modelStore, usage })
+  const accountRoutes = createAccountRoutes({
+    config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, mailer, audit, menu,
+    // 菜单配置页要拿它判断"本部署有没有启用这一项"，与 healthz 宣告的是同一份
+    features: featureFlags,
+  })
+
+  /* ── OIDC 一次性 code：回调换 token 用。存进程内 Map，60s TTL，用后即删 ── */
+  const oidcStates = new Map()
+  const { issueOidcCode, consumeOidcCode } = createOidcExchange()
+
+  /** Only validated ID-token claims enter account resolution. */
+  async function resolveOidcUser({ info, oidcCfg }) {
+    if (info.claims?.iss !== oidcCfg.issuer) return null
+    return users.resolveOidc({ issuer: info.claims.iss, sub: info.sub,
+      usernameHint: info.claims[oidcCfg.usernameClaim || 'preferred_username'],
+      nickname: info.nickname,
+      oidcId: info.oidcId,
+      verifiedEmail: info.claims.email_verified === true ? info.email : '', auto: oidcCfg.provisioning === 'auto' })
+  }
+
   /**
    * 按领域拆出来的其余几块（见 ./routes/）。
    *
@@ -273,10 +310,17 @@ export function createServer({
    * 成立的（前缀匹配谁先谁后、鉴权在哪一行之后），重排不会报错，
    * 只会让某条路由被别人提前吃掉 —— 而现象是"接口写好了却永远调不通"。
    */
-  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config })
+  /**
+   * 管理审计的查询（操作台账 + 任务运行）。挂在 `/v1/admin/audit/` 下 ——
+   * **必须在 accountRoutes 之前**：那一块收 `/v1/admin/` 整个前缀，
+   * 排在后面的话这两条会被它当成"没有这个接口"回 404。
+   */
+  const auditRoutes = createAuditRoutes({ operations: auditOperations, taskRuns: auditTaskRuns, users })
+  const artifactRoutes = createArtifactRoutes({ artifacts, shares, config, audit })
   const projectRoutes = createProjectRoutes({ projects, store, config })
-  const agentRoutes = createAgentRoutes({ agents, config })
-  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config })
+  const mcpRoutes = createMcpRoutes({ mcp, config })
+  const agentRoutes = createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger })
+  const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config, audit })
 
   /**
    * 429 要带 `Retry-After` 头 —— 不带的话客户端只能靠猜，而猜出来的多半是
@@ -290,25 +334,62 @@ export function createServer({
    * 注册细则。单测构造的 config 未必带这一段，给一份与 config.js 默认值一致的兜底 ——
    * 少了它，`config.auth.password.register.verifyEmail` 会在老用例里读到 undefined 上的属性。
    */
-  const registerPolicy = {
-    requireEmail: false,
-    verifyEmail: false,
-    codeTtlMinutes: 15,
-    resendIntervalSeconds: 60,
-    emailDomains: [],
-    ...(config.auth.password?.register || {}),
-  }
+  const registerPolicy = () => config.auth.password?.register || {}
+  const registerVerifyEmail = () => Boolean(registerPolicy().verifyEmail && (config.runtime || mailer?.enabled))
 
   /**
-   * 这个部署到底走不走"验证码激活"这条路。
+   * 这个部署开了哪些能力。
    *
-   * 开关开着但没有发信能力时**退回不验证**，而不是让注册整个失败：
-   * 后者意味着一次发信配置疏忽会把注册页面变成一个只会报 500 的按钮。
-   * 生产上这个组合已经在配置校验那里被拦掉了（见 config.js），
-   * 所以这条退路只会在开发和单测里被走到。
+   * 三处在读它：healthz（前端据此决定画不画那些块）、`/v1/menu`（菜单里那些项
+   * 先要"这个部署有没有这个东西"）、以及管理台的菜单配置页（"本部署未启用"）。
+   * **必须只有这一份**：三处各算一次的话，最先对不上的是最后加的那一处 ——
+   * 而表现是界面上有一个谁也点不开的入口，或者菜单里少一项、healthz 却说有这个功能。
    */
-  function registerVerifyEmail() {
-    return Boolean(registerPolicy.verifyEmail && mailer?.enabled)
+  function featureFlags() {
+    return {
+      sessionStore: store.driver,
+      genui: Boolean(config.genui?.enabled),
+      // memory 这一层要么整体在、要么整体不在：`file` 之外的驱动也能用，
+      // 因为它落的是 DATA_DIR，与会话驱动无关
+      memory: Boolean(memory?.enabled),
+      projects: Boolean(projects?.enabled),
+      mcp: Boolean(mcp?.enabled),
+      agents: Boolean(agents?.enabled),
+      cron: Boolean(crons?.enabled),
+      cronScheduler: Boolean(scheduler?.enabled),
+      cronCredentialMode: config.cron.credentialMode,
+      artifacts: Boolean(artifacts?.enabled),
+      // 分开两个开关：能不能生成链接、能不能上广场，是两个决定（见 shares.js）
+      artifactShare: Boolean(shares?.enabled),
+      artifactMarket: Boolean(shares?.marketEnabled),
+      // 界面据此决定画不画「注册」「改密」「用户管理」
+      accounts: Boolean(users),
+      // 登录方式：前端据此渲染密码表单和/或「SSO 登录」按钮
+      passwordLogin: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false,
+      oidcLogin: config.auth.mode !== 'dev' && Boolean(config.auth.oidc?.enabled),
+      register: config.auth.mode !== 'dev' && config.auth.password?.enabled !== false && Boolean(users) && Boolean(config.auth.password?.allowRegister),
+      /**
+       * 注册表单要不要画邮箱那一栏、提交之后是不是还有一步验证码。
+       *
+       * 必须由服务端说：前端自己猜的话，两边配置一错位的表现是
+       * "注册完就卡在一个不存在的输入框上"，或者"填完提交才被告知邮箱必填"。
+       *
+       * `registerVerifyEmail` 还要求发信真的可用 —— 开关开着但没配发信账号时，
+       * 界面不该把人领到一个注定收不到信的流程里（配置校验也会拦这种组合，
+       * 见 config.js；这里再判一次是因为 mailer 可以不注入）。
+       */
+      registerEmail: Boolean(registerPolicy().requireEmail || registerPolicy().verifyEmail),
+      registerVerifyEmail: registerVerifyEmail(),
+      // 管理台的「Token 用量」那一页。只有管理员看得到那一页，但这个宣告是公开的：
+      // 它说的是"这个部署记不记账"，不是"谁用了多少"
+      usage: Boolean(usage?.enabled),
+      /**
+       * 断线之后能不能接回还在跑的那一轮。前端据此决定要不要在流断掉时
+       * 去试重连 —— 没有这个宣告的话，它只能盲试一次注定 404 的请求，
+       * 而那次失败会盖掉真正该显示的"连接断了"。
+       */
+      runResume: typeof runService.attach === 'function',
+    }
   }
 
   function rejectRateLimited(res, message, retryAfterMs) {
@@ -347,7 +428,7 @@ export function createServer({
     const reqLogger = logger.child({ requestId, traceId })
 
     try {
-      await route({ req, res, url, reqLogger })
+      await route({ req, res, url, reqLogger, traceId, requestId })
     } catch (error) {
       const appError = toAppError(error)
       if (appError.status >= 500) reqLogger.error('请求失败', { path: url.pathname, code: appError.code, message: appError.message })
@@ -357,7 +438,7 @@ export function createServer({
     }
   })
 
-  async function route({ req, res, url, reqLogger }) {
+  async function route({ req, res, url, reqLogger, traceId, requestId }) {
     // ---------- 无需身份 ----------
     if (url.pathname === '/healthz') {
       return sendJson(res, 200, {
@@ -371,56 +452,111 @@ export function createServer({
         webUi: config.webUi,
         // 界面据此决定要不要画「项目 / 记忆 / 定时任务」这几块。
         // 没有它，关掉的能力会以"点了没反应"的形式出现，而不是干脆不显示。
-        features: {
-          sessionStore: store.driver,
-          // memory 这一层要么整体在、要么整体不在：`file` 之外的驱动也能用，
-          // 因为它落的是 DATA_DIR，与会话驱动无关
-          memory: Boolean(memory?.enabled),
-          projects: Boolean(projects?.enabled),
-          agents: Boolean(agents?.enabled),
-          cron: Boolean(crons?.enabled),
-          cronScheduler: Boolean(scheduler?.enabled),
-          cronCredentialMode: config.cron.credentialMode,
-          artifacts: Boolean(artifacts?.enabled),
-          // 分开两个开关：能不能生成链接、能不能上广场，是两个决定（见 shares.js）
-          artifactShare: Boolean(shares?.enabled),
-          artifactMarket: Boolean(shares?.marketEnabled),
-          // 界面据此决定画不画「注册」「改密」「用户管理」
-          accounts: Boolean(users),
-          register: Boolean(users) && Boolean(config.auth.password?.allowRegister),
-          /**
-           * 注册表单要不要画邮箱那一栏、提交之后是不是还有一步验证码。
-           *
-           * 必须由服务端说：前端自己猜的话，两边配置一错位的表现是
-           * "注册完就卡在一个不存在的输入框上"，或者"填完提交才被告知邮箱必填"。
-           *
-           * `registerVerifyEmail` 还要求发信真的可用 —— 开关开着但没配发信账号时，
-           * 界面不该把人领到一个注定收不到信的流程里（配置校验也会拦这种组合，
-           * 见 config.js；这里再判一次是因为 mailer 可以不注入）。
-           */
-          registerEmail: Boolean(registerPolicy.requireEmail || registerPolicy.verifyEmail),
-          registerVerifyEmail: registerVerifyEmail(),
-          // 管理台的「Token 用量」那一页。只有管理员看得到那一页，但这个宣告是公开的：
-          // 它说的是"这个部署记不记账"，不是"谁用了多少"
-          usage: Boolean(usage?.enabled),
-          /**
-           * 断线之后能不能接回还在跑的那一轮。前端据此决定要不要在流断掉时
-           * 去试重连 —— 没有这个宣告的话，它只能盲试一次注定 404 的请求，
-           * 而那次失败会盖掉真正该显示的"连接断了"。
-           */
-          runResume: typeof runService.attach === 'function',
-          /**
-           * GenUI 表单卡片。公开宣告的是"这个部署有没有开这个能力"，
-           * 灰度是按用户的 —— 精确到人看 `/v1/auth/me` 或历史接口的 genui 字段。
-           */
-          genui: Boolean(config.genui?.enabled),
-        },
+        features: featureFlags(),
         // 只有 postgres 一种，报出来是给运维确认"我确实连着库"
         storage: 'postgres',
+        ...(settings ? { configuration: settings.status() } : {}),
       })
     }
     if (url.pathname === '/metrics.json') {
       return sendJson(res, 200, metrics.snapshot())
+    }
+
+    // ---------- OIDC 单点登录（auth.oidc.enabled 时生效）----------
+    /**
+     * 三条：发起、回调、换 token。同前面那块一样用**列举法**，不用前缀。
+     *
+     * 流程：/oidc/login 302 到 IdP → IdP 回 /oidc/callback → 校验后生成一次性
+     * 短期 code，302 回前端 `/?oidc_code=...` → 前端 POST /oidc/exchange 用 code
+     * 换内部 JWT。token 不放进 URL（否则会进浏览器历史/日志）。
+     */
+    if (url.pathname === '/v1/auth/oidc/login'
+      || url.pathname === '/v1/auth/oidc/callback'
+      || url.pathname === '/v1/auth/oidc/exchange') {
+      if (!config.auth.oidc?.enabled) {
+        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前未开启 OIDC 登录' })
+      }
+      const oidcCfg = config.auth.oidc
+      const cookieName = '__Host-ap_oidc'
+      const readCookie = (name) => {
+        const raw = String(req.headers.cookie || '')
+        for (const part of raw.split(';')) {
+          const i = part.indexOf('=')
+          if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim()
+        }
+        return ''
+      }
+      const setCookie = (value, maxAge) => {
+        res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`)
+      }
+
+      // Only the opaque transaction handle leaves the server.
+      if (req.method === 'GET' && url.pathname === '/v1/auth/oidc/login') {
+        try {
+          const built = await oidcModule.buildAuthUrl({
+            issuer: oidcCfg.issuer, clientId: oidcCfg.clientId, clientSecret: oidcCfg.clientSecret,
+            redirectUri: oidcCfg.redirectUri, scopes: oidcCfg.scopes,
+          })
+          const handle = randomUUID()
+          for (const [k, v] of oidcStates) if (v.until <= Date.now()) oidcStates.delete(k)
+          oidcStates.set(handle, { state: built.state, nonce: built.nonce, v: built.codeVerifier, until: Date.now() + 600_000 })
+          setCookie(handle, 600)
+          res.writeHead(302, { Location: built.url, 'Cache-Control': 'no-store' })
+          return res.end()
+        } catch (error) {
+          reqLogger.warn('OIDC 发起登录失败', oidcModule.errorLogFields(error))
+          res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent('OIDC 登录发起失败，请联系管理员'), 'Cache-Control': 'no-store' })
+          return res.end()
+        }
+      }
+
+      // 回调：校验 + 换 token + 落账号 + 发一次性 code
+      if (req.method === 'GET' && url.pathname === '/v1/auth/oidc/callback') {
+        const fail = (msg) => { res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent(msg), 'Cache-Control': 'no-store' }); res.end() }
+        if (!users) return fail('本部署未启用账号存储，无法用 OIDC 登录')
+        const handle = readCookie(cookieName)
+        const saved = oidcStates.get(handle)
+        oidcStates.delete(handle)
+        setCookie('', 0)
+        if (!saved || saved.until <= Date.now() || saved.state !== url.searchParams.get('state')) return fail('登录状态已失效，请重试')
+        if (url.searchParams.get('error')) return fail('IdP 返回错误：' + (url.searchParams.get('error_description') || url.searchParams.get('error')))
+
+        try {
+          const fullUrl = `${config.auth.oidc.redirectUri}?${url.searchParams.toString()}`
+          const info = await oidcModule.handleCallback({
+            issuer: oidcCfg.issuer, clientId: oidcCfg.clientId, clientSecret: oidcCfg.clientSecret,
+            redirectUri: oidcCfg.redirectUri, currentUrl: fullUrl,
+            state: saved.state, nonce: saved.nonce, codeVerifier: saved.v,
+            nicknameClaim: oidcCfg.nicknameClaim,
+            idClaim: oidcCfg.idClaim,
+          })
+          const resolved = await resolveOidcUser({ info, oidcCfg })
+          if (!resolved) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
+          const state = await users.authState(resolved.username, { issuer: info.claims.iss, sub: info.sub })
+          if (!state || state.disabled) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
+          const oidcTtlSec = config.auth.password.sessionTtlHours * 3600
+          const { token, expiresAt } = signToken(resolved.username, identity.passwordSecret, oidcTtlSec, state?.tokenVersion || 0)
+          const browser = randomUUID()
+          const code = issueOidcCode({ token, expiresAt, username: resolved.username, browser })
+          setCookie(browser, 60)
+          reqLogger.info('OIDC 登录成功', { username: resolved.username })
+          res.writeHead(302, { Location: '/?oidc_code=' + encodeURIComponent(code), 'Cache-Control': 'no-store' })
+          return res.end()
+        } catch (error) {
+          reqLogger.warn('OIDC 回调校验失败', oidcModule.errorLogFields(error))
+          return fail('OIDC 登录校验失败，请重试')
+        }
+      }
+
+      // 换 token：一次性 code → 内部 JWT
+      if (req.method === 'POST' && url.pathname === '/v1/auth/oidc/exchange') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const entry = consumeOidcCode(String(body?.code || ''), readCookie(cookieName))
+        if (!entry) return sendJson(res, 400, { error: 'BAD_REQUEST', message: 'code 无效或已过期，请重新登录' })
+        setCookie('', 0)
+        res.setHeader('Cache-Control', 'no-store')
+        return sendJson(res, 200, { ok: true, token: entry.token, expiresAt: entry.expiresAt, username: entry.username })
+      }
     }
 
     // ---------- 账号密码登录（AUTH_MODE=password 时生效）----------
@@ -439,8 +575,8 @@ export function createServer({
       || url.pathname === '/v1/auth/register'
       || url.pathname === '/v1/auth/activate'
       || url.pathname === '/v1/auth/activation/resend') {
-      if (config.auth.mode !== 'password') {
-        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前 AUTH_MODE 不支持密码登录' })
+      if (config.auth.mode !== 'password' || config.auth.password?.enabled === false) {
+        return sendJson(res, 404, { error: 'NOT_FOUND', message: '当前未开启密码登录' })
       }
 
       /**
@@ -450,6 +586,7 @@ export function createServer({
        * （见 rate-limit.js 文件头），放到校验之后再限流，等于每个被拒的请求
        * 也已经把那份代价付掉了，闸门形同虚设。
        */
+      const loginLimits = currentLoginLimits()
       if (loginLimits) {
         const ip = clientIp(req, { trustProxy: config.trustProxy })
         const gate = loginLimits.ip.consume(`${ip}|${url.pathname}`)
@@ -467,7 +604,7 @@ export function createServer({
         return { body: body || {}, username }
       }
 
-      const ttlSec = config.auth.password.sessionTtlHours * 3600
+      const ttlSec = () => config.auth.password.sessionTtlHours * 3600
 
       if (req.method === 'POST' && url.pathname === '/v1/auth/login') {
         const { body, username } = await readCredentials()
@@ -554,6 +691,7 @@ export function createServer({
           // 日志里记下真实原因（禁用 / 密码错 / 无此人），**响应里一律同一句** ——
           // 区分开就等于告诉撞库的人"这个用户名是对的，继续猜密码"
           reqLogger.warn('密码登录失败', { username, reason })
+          await audit?.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: username, action: 'auth.login', target: username, result: 'failure', metadata: { reason } }).catch((error) => reqLogger.error('认证审计写入失败', { err: error?.message }))
           if (reason === 'disabled') throw Errors.unauthenticated('该账号已被禁用')
           throw Errors.unauthenticated('用户名或密码错误')
         }
@@ -565,8 +703,9 @@ export function createServer({
         // 令牌里要带上当前代数，之后每个请求据此判断它还算不算数
         // （见 src/identity/index.js）。没接账号存储时是 0，行为与从前一致。
         const version = users ? (await users.authState(username))?.tokenVersion || 0 : 0
-        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
         reqLogger.info('密码登录成功', { username })
+        await audit?.append({ ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId, actor: username, action: 'auth.login', target: username, result: 'success' }).catch((error) => reqLogger.error('认证审计写入失败', { err: error?.message }))
         return sendJson(res, 200, { ok: true, token, expiresAt, username })
       }
 
@@ -629,7 +768,7 @@ export function createServer({
         const verifying = registerVerifyEmail()
         const email = typeof body.email === 'string' ? body.email.trim() : ''
         // 要验证码就必然要邮箱 —— 没有邮箱就没有地方发信
-        if ((registerPolicy.requireEmail || verifying) && !email) throw Errors.badRequest('邮箱必填')
+        if ((registerPolicy().requireEmail || verifying) && !email) throw Errors.badRequest('邮箱必填')
 
         try {
           // 第一个注册进来的人是管理员：全新部署里总得有人能管别人，
@@ -666,7 +805,7 @@ export function createServer({
           // 新账号的代数就是 0，但还是从存储里取 —— 免得将来 create 改了初值，
           // 这里签出一张一进门就对不上号的令牌
           const version = (await users.authState(username))?.tokenVersion || 0
-          const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+          const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
           reqLogger.info('注册成功', { username, role: user.role })
           return sendJson(res, 201, { ok: true, user, token, expiresAt, username })
         } catch (error) {
@@ -717,7 +856,7 @@ export function createServer({
         }
 
         const version = (await users.authState(username))?.tokenVersion || 0
-        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec, version)
+        const { token, expiresAt } = signToken(username, identity.passwordSecret, ttlSec(), version)
         reqLogger.info('账号激活成功', { username, role: result.user.role })
         return sendJson(res, 200, { ok: true, user: result.user, token, expiresAt, username })
       }
@@ -860,6 +999,7 @@ export function createServer({
 
     // ---------- 以下都需要服务端校验过的身份 ----------
     const subject = await identity.resolve(req)
+    const auditContext = { ipAddress: clientIp(req, { trustProxy: config.trustProxy }), requestId, traceId }
     reqLogger.debug('请求', { path: url.pathname, username: subject.username, credentialSource: subject.credentialSource })
 
     /**
@@ -891,13 +1031,40 @@ export function createServer({
       })
     }
 
+    /* ─────────────── 侧栏菜单 ─────────────── */
+    /**
+     * 这个人的侧栏该有哪些入口。**前端一个菜单项都不写死**，全看这份清单：
+     * 加一项、藏一项、调顺序都只在服务端做（见 src/menu/store.js）。
+     *
+     * 过滤（开关 / 功能有没有开 / 是不是只给管理员）已经在这里做完了 ——
+     * 这些判据再在前端写一遍，两边迟早会有一处对不上。
+     *
+     * 没注入 menu store（单测）时回空数组而不是报错：那种部署本来就没有菜单，
+     * 而一条 500 会把"侧栏是空的"变成一个看起来像故障的现象。
+     */
+    if (req.method === 'GET' && url.pathname === '/v1/menu') {
+      if (!menu) return sendJson(res, 200, { items: [] })
+      const me = users ? await users.get(subject.username) : null
+      const items = await menu.visible({
+        features: featureFlags(),
+        isAdmin: me?.role === 'admin',
+      })
+      return sendJson(res, 200, { items })
+    }
+
     /* ─────────────── 账号（改密 / 管理）─────────────── */
     /**
      * 这一整块（改密 + `/v1/admin/*`）搬到了 ./routes/accounts.js。
      * **位置不能动**：它要在鉴权之后（每条都要 subject），
      * 而 `/v1/admin/` 的前缀匹配又要早于下面那些具体路径。
      */
-    if (await accountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (req.method === 'GET' && url.pathname === '/v1/session-observability' && diagnostics) return sendJson(res, 200, await diagnostics.session(subject.username, url.searchParams.get('sessionKey'), url.searchParams))
+    const diagnosticRun = /^\/v1\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
+    if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
+    // The agent router owns /v1/admin/agent-market/featured and checks the stored role.
+    if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
+    if (await auditRoutes({ req, res, url, subject, sendJson })) return
+    if (await accountRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 模型清单：只回可公开字段，llmToken 永不下发
     if (req.method === 'GET' && url.pathname === '/v1/models') {
@@ -1101,11 +1268,12 @@ export function createServer({
          */
         if (body.agentId !== undefined) {
           const agentId = String(body.agentId || '')
-          const clean = agentId && (await agents?.get({ username: subject.username, agentId }))
-          if (agentId && !clean) throw Errors.notFound(`agent 不存在：${agentId}`)
+          const currentVersion = agentId.startsWith('market_')
+            ? (await agents?.listMarket())?.find(card => card.id === agentId)?.currentVersion
+            : agentId && (await agents?.get({ username: subject.username, agentId }))?.head.currentVersion
+          if (agentId && !currentVersion) throw Errors.notFound(`agent 不存在：${agentId}`)
           patch.agentId = agentId
-          // 指向当时那一版：agent 之后改了，老会话不会静默变成新角色
-          patch.agentVersion = clean ? clean.head.currentVersion : 0
+          patch.agentVersion = currentVersion || 0
         }
         if (Object.keys(patch).length === 2) {
           throw Errors.badRequest('没有可更新的字段（title / pinned / archived / projectId / agentId）')
@@ -1126,9 +1294,13 @@ export function createServer({
         await shares?.revokeForSession?.({ username: subject.username, sessionKey }).catch((error) => {
           reqLogger.warn('会话作品分享清理失败', { sessionKey, err: error?.message })
         })
-        // 作品同理：它们只在这条会话的面板里露面，会话没了就再也点不到了
+        // 会话作品同理：它们只在这条会话的面板里露面，会话没了就再也点不到了
         await artifacts?.removeSession?.({ username: subject.username, sessionKey }).catch((error) => {
           reqLogger.warn('会话作品清理失败', { sessionKey, err: error?.message })
+        })
+        // 会话记忆也一样：会话都没了，留着就是一份谁也访问不到的孤立文档
+        await memory?.dropSession?.({ username: subject.username, sessionKey }).catch((error) => {
+          reqLogger.warn('会话记忆清理失败', { sessionKey, err: error?.message })
         })
         return sendJson(res, 200, { ok: true })
       }
@@ -1136,21 +1308,54 @@ export function createServer({
 
     /* ─────────────── 作品 ─────────────── */
     // 这一块搬到了 ./routes/artifacts.js（顺序保持不变）
-    if (await artifactRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody, readArtifactOr404 })) return
+    if (await artifactRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody, readArtifactOr404 })) return
 
     /* ─────────────── 项目 ─────────────── */
     // 这一块搬到了 ./routes/projects.js（顺序保持不变）
     if (await projectRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
-    if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
+    if (await mcpRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
 
     /* ─────────────── 长期记忆 ─────────────── */
 
-    if (url.pathname === '/v1/memory') {
+    if (url.pathname === '/v1/memory' || url.pathname === '/v1/memory/promote') {
       if (!memory?.enabled) throw Errors.notFound('本部署未启用长期记忆（MEMORY_ENABLED=0）')
       const projectId = url.searchParams.get('projectId') || ''
+      const rawSessionKey = url.searchParams.get('sessionKey') || ''
+      const sessionKey = rawSessionKey ? assertSessionKey(rawSessionKey) : ''
+      if (projectId && sessionKey) throw Errors.badRequest('projectId 与 sessionKey 只能二选一')
+      const scope = sessionKey ? 'session' : projectId ? 'project' : 'personal'
+      const target = { username: subject.username, projectId, sessionKey }
+
+      /**
+       * 把记忆从一个作用域提升到另一个。
+       * 界面上「会话记忆 → 项目/个人」「项目记忆 → 个人」的那几个按钮都调它。
+       *
+       * 放到服务端而不是让前端读两份再写两份：中间任何一步失败都会让两边不一致，
+       * 而且合并去重的规则应该与抓取、工具写入完全一致（都是 foldCapture）。
+       */
+      if (url.pathname === '/v1/memory/promote') {
+        if (req.method !== 'POST') throw Errors.badRequest('只支持 POST')
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const fromProject = String(body?.from?.projectId || '')
+        const rawFromSession = String(body?.from?.sessionKey || '')
+        const fromSession = rawFromSession ? assertSessionKey(rawFromSession) : ''
+        const toProject = String(body?.to?.projectId || '')
+        if (fromProject && fromSession) throw Errors.badRequest('from 里 projectId 与 sessionKey 只能二选一')
+        if (!fromProject && !fromSession) throw Errors.badRequest('from 需要 projectId 或 sessionKey')
+        if (toProject && fromProject && toProject === fromProject) throw Errors.badRequest('不能提升到同一个作用域')
+        const items = (Array.isArray(body?.items) ? body.items : []).map((item) => String(item || '')).filter(Boolean)
+        if (!items.length) throw Errors.badRequest('items 不能为空')
+        const result = await memory.promote({
+          from: { username: subject.username, projectId: fromProject, sessionKey: fromSession },
+          to: { username: subject.username, projectId: toProject },
+          items,
+          move: Boolean(body?.move),
+        })
+        return sendJson(res, 200, { ok: true, ...result })
+      }
 
       if (req.method === 'GET') {
-        return sendJson(res, 200, { scope: projectId ? 'project' : 'personal', projectId, ...(await memory.read({ username: subject.username, projectId })) })
+        return sendJson(res, 200, { scope, projectId, sessionKey, ...(await memory.read(target)) })
       }
 
       /**
@@ -1162,22 +1367,23 @@ export function createServer({
       if (req.method === 'PUT') {
         const body = await readJsonBody(req, config.limits.bodyLimitBytes)
         if (typeof body.content !== 'string') throw Errors.badRequest('content 必须是字符串')
-        const ok = await memory.replace({ username: subject.username, projectId }, body.content, body.revision)
+        const ok = await memory.replace(target, body.content, body.revision)
         if (!ok) throw Errors.conflict('记忆已被另一处修改，请重新加载后再保存')
-        // 形状与 GET 保持一致（含 scope/projectId）：前端保存完直接拿它刷新本地状态，
+        // 形状与 GET 保持一致（含 scope/projectId/sessionKey）：前端保存完直接拿它刷新本地状态，
         // 不用为"保存的返回"和"读取的返回"各写一套解析
         return sendJson(res, 200, {
           ok: true,
-          scope: projectId ? 'project' : 'personal',
+          scope,
           projectId,
-          ...(await memory.read({ username: subject.username, projectId })),
+          sessionKey,
+          ...(await memory.read(target)),
         })
       }
     }
 
     /* ─────────────── 定时任务 ─────────────── */
     // 这一块搬到了 ./routes/crons.js（顺序保持不变）
-    if (await cronRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody })) return
+    if (await cronRoutes({ req, res, url, reqLogger, subject, auditContext, sendJson, readJsonBody })) return
 
     // 中止
     if (req.method === 'POST' && /^\/v1\/runs\/[^/]+\/abort$/.test(url.pathname)) {
@@ -1230,6 +1436,8 @@ export function createServer({
       let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
+          traceId,
+          requestId,
           subject,
           sessionKey,
           prompt,
@@ -1375,6 +1583,7 @@ export function createServer({
        * 前端收到这一帧就去重新加载会话。
        */
       if (subscription.truncated) {
+        diagnostics?.event(runId, 'sse_gap')
         stream.current.send('resync', { runId, reason: 'buffer-truncated' })
         stream.current.end()
         subscription.unsubscribe()

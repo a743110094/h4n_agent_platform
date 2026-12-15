@@ -1,6 +1,6 @@
 /**
  * 账号与管理台的路由：改自己的密码，以及 `/v1/admin/*` 那一整块
- * （管人、管分组、管模型、看用量）。
+ * （管人、管分组、管模型、看用量、配界面菜单）。
  *
  * ── 为什么把它从 server.js 里搬出来 ────────────────────────────────────
  *
@@ -19,16 +19,22 @@
  */
 import { AppError, Errors } from '../../errors.js'
 import { signToken } from '../../identity/password-auth.js'
+import { assertEmail } from '../../identity/user-store.js'
+import { BY_CODE } from '../../settings/store.js'
 import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
+import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
 
 /**
  * @param {object} deps createServer 注入进来的那些
  * @returns {(ctx) => Promise<boolean>} ctx 带 req / res / url / reqLogger / subject
  *   以及 server.js 里那两个响应辅助函数
  */
-export function createAccountRoutes({ config, identity, users, groups, modelStore, usage }) {
+export function createAccountRoutes({
+  config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, mailer = null, audit = null,
+  menu = null, features = () => ({}),
+}) {
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -46,7 +52,28 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     return { prices, currency: config.limits?.usageCurrency || 'USD' }
   }
 
-  return async function handleAccountRoutes({ req, res, url, reqLogger, subject, sendJson, readJsonBody }) {
+  return async function handleAccountRoutes({ req, res, url, reqLogger, subject, auditContext = {}, sendJson, readJsonBody }) {
+  const record = (event) => audit?.append({ ...auditContext, actor: subject.username, ...event })
+  /**
+   * 管理操作审计（`ap_admin_audit_operation`）里的**操作者**。
+   *
+   * 与上面 `record` 记的那张表分工不同：`record` 记"谁调了哪个接口"，
+   * 这里记"谁的什么东西从什么变成了什么"，那一行由 store 在变更成功处写。
+   * store 认不出人（它没有请求上下文），所以操作者由这一层传进去。
+   *
+   * `name` 是显示名快照：账号后来改了昵称或被删，审计记录仍应显示当时那个名字。
+   *
+   * 只查一次：一次 PATCH 可能同时改 role 与 groupId，两处都要操作者，
+   * 而这个人这一整条请求里不会变。`nickname` 为空时退回 username ——
+   * 界面那一栏空着与"数据缺失"长得一样。
+   */
+  let operatorMemo = null
+  async function operator() {
+    if (operatorMemo) return operatorMemo
+    const me = await users.get(subject.username).catch(() => null)
+    operatorMemo = { id: subject.username, name: me?.nickname || subject.username }
+    return operatorMemo
+  }
   /* ─────────────── 账号（改密 / 管理）─────────────── */
 
   /**
@@ -74,7 +101,10 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           oldPassword: body.oldPassword,
           newPassword: body.newPassword,
         })
-        if (!result.ok) throw Errors.badRequest(result.error || '改密失败')
+        if (!result.ok) {
+          await record({ action: 'auth.password_change', target: subject.username, result: 'denied', metadata: { reason: 'old_password_invalid' } })
+          throw Errors.badRequest(result.error || '改密失败')
+        }
 
         /**
          * 改密会把 tokenVersion 推一格（见 user-store.setPassword），于是
@@ -95,6 +125,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         const fresh = signToken(subject.username, identity.passwordSecret, ttl, version)
 
         reqLogger.info('用户改密成功，其余会话已失效', { username: subject.username })
+        await record({ action: 'auth.password_change', target: subject.username })
         return sendJson(res, 200, {
           ok: true,
           // 这个字段从前一直是 false（那时确实收不回来）。现在是真的了 ——
@@ -112,6 +143,57 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
     /* ── 以下要管理员 ── */
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
+    const diagnosticRun = /^\/v1\/admin\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
+    if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], null, url.searchParams))
+    if (url.pathname === '/v1/admin/connector-allowed-urls') return handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody })
+    if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({ req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username, mcp, config, sendJson, readJsonBody })
+
+    if (url.pathname === '/v1/admin/settings') {
+      if (!settings) throw Errors.notFound('本部署未启用系统配置')
+      const payload = (module = '') => ({ ok: true, items: settings.listForAdmin(module), meta: settings.status() })
+      if (req.method === 'GET') return sendJson(res, 200, payload(url.searchParams.get('module') || ''))
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        const code = String(body?.code || '')
+        const event = { action: body?.clear ? 'admin.settings.clear' : body?.reset ? 'admin.settings.reset' : 'admin.settings.write' }
+        if (BY_CODE.has(code)) event.target = code
+        try {
+          if (body?.clear) await settings.clear(code)
+          else if (body?.reset) await settings.resetToDefault(code)
+          else await settings.set(code, body?.value)
+        } catch (error) {
+          await record({ ...event, result: 'denied' })
+          throw Errors.badRequest(error.message)
+        }
+        await record(event)
+        return sendJson(res, 200, payload())
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/admin/settings/refresh') {
+      if (!settings) throw Errors.notFound('本部署未启用系统配置')
+      try { await settings.refresh() } catch {
+        await record({ action: 'admin.settings.refresh', result: 'error' })
+        return sendJson(res, 503, { ok: false, error: 'SETTINGS_REFRESH_FAILED', message: '配置刷新失败，仍在使用上一次有效配置', meta: settings.status() })
+      }
+      await record({ action: 'admin.settings.refresh' })
+      return sendJson(res, 200, { ok: true, meta: settings.status() })
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/admin/settings/test-email') {
+      if (!mailer?.enabled) throw Errors.badRequest('请先配置 SMTP 主机及发件人')
+      const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+      let to
+      try { to = assertEmail(body?.to) } catch (error) { throw Errors.badRequest(error.message) }
+      try {
+        const sent = await mailer.send({ to, subject: 'AgentPod 测试邮件', text: '如果你收到了这封邮件，AgentPod 的 SMTP 配置可用。' })
+        if (sent?.logged) throw Errors.badRequest('当前为日志传输，未实际发送邮件')
+      } catch (error) {
+        await record({ action: 'admin.settings.test_email', result: 'error' })
+        if (error instanceof AppError) throw error
+        throw Errors.upstream('测试邮件发送失败，请检查 SMTP 主机、端口、TLS 和发信凭据')
+      }
+      await record({ action: 'admin.settings.test_email' })
+      return sendJson(res, 200, { ok: true })
+    }
 
     /**
      * 账号清单，**分页**。
@@ -132,6 +214,24 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
      *           而实际上第一页里还有三个 —— 现象是几个本该能点的按钮
      *           无缘无故变灰。
      */
+    if (req.method === 'GET' && url.pathname === '/v1/admin/audit') {
+      if (!audit) throw Errors.notFound('审计存储未启用')
+      const limit = Number(url.searchParams.get('limit')) || 50
+      const from = url.searchParams.get('from') || ''
+      const to = url.searchParams.get('to') || ''
+      if ((from && !Number.isFinite(Date.parse(from))) || (to && !Number.isFinite(Date.parse(to)))) throw Errors.badRequest('时间筛选格式无效')
+      return sendJson(res, 200, { events: await audit.page({ actor: url.searchParams.get('actor') || '', action: url.searchParams.get('action') || '', from, to, cursor: url.searchParams.get('cursor') || '', limit }) })
+    }
+
+    if (req.method === 'GET' && url.pathname === '/v1/admin/audit') {
+      if (!audit) throw Errors.notFound('审计存储未启用')
+      const limit = Number(url.searchParams.get('limit')) || 50
+      const from = url.searchParams.get('from') || ''
+      const to = url.searchParams.get('to') || ''
+      if ((from && !Number.isFinite(Date.parse(from))) || (to && !Number.isFinite(Date.parse(to)))) throw Errors.badRequest('时间筛选格式无效')
+      return sendJson(res, 200, { events: await audit.page({ actor: url.searchParams.get('actor') || '', action: url.searchParams.get('action') || '', from, to, cursor: url.searchParams.get('cursor') || '', limit }) })
+    }
+
     if (req.method === 'GET' && url.pathname === '/v1/admin/users') {
       const [found, stats] = await Promise.all([
         users.page({
@@ -168,8 +268,9 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
            */
           ...(typeof body.email === 'string' ? { email: body.email.trim() } : {}),
           ...(typeof body.groupId === 'string' ? { groupId: body.groupId } : {}),
-        })
+        }, { trustEmail: true })
         reqLogger.info('管理员创建账号', { by: subject.username, username: created.username, group: created.groupId })
+        await record({ action: 'admin.user.create', target: created.username, metadata: { role: created.role, groupId: created.groupId } })
         return sendJson(res, 201, { ok: true, user: created })
       } catch (error) {
         throw Errors.badRequest(error.message)
@@ -326,6 +427,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         try {
           const created = await modelStore.create(body)
           reqLogger.info('管理员新增模型', { by: subject.username, model: created.model })
+          await record({ action: 'admin.model.create', target: created.model })
           return sendJson(res, 201, { ok: true, model: created })
         } catch (error) {
           throw Errors.badRequest(error.message)
@@ -338,6 +440,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           const updated = await modelStore.update(modelId, body)
           if (!updated) throw Errors.notFound('模型配置不存在')
           reqLogger.info('管理员修改模型', { by: subject.username, model: updated.model })
+          await record({ action: 'admin.model.update', target: updated.model, metadata: { fields: Object.keys(body).filter((key) => !['apiKey', 'token', 'secret'].includes(key)) } })
           return sendJson(res, 200, { ok: true, model: updated })
         } catch (error) {
           if (error instanceof AppError) throw error
@@ -348,6 +451,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
       if (req.method === 'DELETE' && modelId) {
         if (!(await modelStore.remove(modelId))) throw Errors.notFound('模型配置不存在')
         reqLogger.info('管理员删除模型', { by: subject.username, id: modelId })
+        await record({ action: 'admin.model.delete', target: modelId })
         /**
          * **用量台账不动。** 那些行按 model_id 记着，模型配置删了不代表历史用量
          * 不存在了 —— 账单还要对。管理台的用量页照样列得出它（与"账号已删除"
@@ -427,6 +531,7 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
         try {
           const created = await groups.create(body)
           reqLogger.info('管理员新建分组', { by: subject.username, group: created.name })
+          await record({ action: 'admin.group.create', target: created.id, metadata: { name: created.name } })
           return sendJson(res, 201, { ok: true, group: created })
         } catch (error) {
           throw Errors.badRequest(error.message)
@@ -436,8 +541,9 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
       if (req.method === 'PATCH' && groupId) {
         const body = await readJsonBody(req, config.limits.bodyLimitBytes)
         try {
-          const updated = await groups.update(groupId, body)
+          const updated = await groups.update(groupId, body, { actor: await operator() })
           if (!updated) throw Errors.notFound('分组不存在')
+          await record({ action: 'admin.group.update', target: updated.id })
           return sendJson(res, 200, { ok: true, group: updated })
         } catch (error) {
           if (error instanceof AppError) throw error
@@ -454,12 +560,67 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
          * 那些人能用的模型会**突然从"分组内可见"退化成"只剩公开的"**，
          * 而如果这时候摘引用的那几步失败了，库里就永久留着一批悬空 id。
          * 先摘引用的话，最坏情况是分组还在、引用没了 —— 一个能重试的状态。
+         *
+         * `groupName` 由这一层查好传下去：删完之后再也查不到这个名字，
+         * 而审计记录里"从哪个分组移出"必须写得出来。逐对象记录发生在
+         * `clearGroup` 内部 —— 那里才知道到底动了哪些人。
          */
-        const detachedUsers = users ? await users.clearGroup(groupId) : 0
+        const removed = await groups.get(groupId)
+        const detachedUsers = users
+          ? await users.clearGroup(groupId, { actor: await operator(), groupName: removed?.name || '' })
+          : 0
         const detachedModels = modelStore ? await modelStore.dropGroup(groupId) : 0
         await groups.remove(groupId)
         reqLogger.info('管理员删除分组', { by: subject.username, id: groupId, detachedUsers, detachedModels })
+        await record({ action: 'admin.group.delete', target: groupId, metadata: { detachedUsers, detachedModels } })
         return sendJson(res, 200, { ok: true, detachedUsers, detachedModels })
+      }
+
+      throw Errors.notFound('没有这个接口')
+    }
+
+    /* ══════════ 界面菜单 ══════════ */
+
+    /**
+     * 侧栏菜单的配页（显示 / 隐藏 + 先后顺序）。
+     *
+     * 这一块**不是权限**（见 src/menu/store.js 文件头）：藏一项只是不画那个入口，
+     * 接口该拦的照旧自己拦。所以这里只需要"是管理员"，不需要任何更细的东西。
+     *
+     * 清单本身在服务端代码里（MENU_CATALOG），这里只能改它的两个字段；
+     * 加一项/删一项要走代码而不是这个接口 —— 理由同样在那个文件头。
+     */
+    if (url.pathname === '/v1/admin/menu') {
+      if (!menu) throw Errors.notFound('本部署没有启用界面菜单配置')
+
+      if (req.method === 'GET') {
+        return sendJson(res, 200, {
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
+      }
+
+      if (req.method === 'PATCH') {
+        const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+        try {
+          await menu.patch(body.items, { actor: subject.username })
+        } catch (error) {
+          if (error instanceof AppError) throw error
+          throw Errors.badRequest(error.message)
+        }
+        reqLogger.info('管理员修改界面菜单', { by: subject.username })
+        return sendJson(res, 200, {
+          ok: true,
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
+      }
+
+      if (req.method === 'DELETE') {
+        const cleared = await menu.reset({ actor: subject.username })
+        reqLogger.info('管理员重置界面菜单', { by: subject.username, cleared })
+        return sendJson(res, 200, {
+          ok: true,
+          items: await menu.adminList({ features: features(), isAdmin: true }),
+        })
       }
 
       throw Errors.notFound('没有这个接口')
@@ -484,13 +645,13 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
           if (body.disabled && target === subject.username) {
             throw Errors.badRequest('不能禁用自己 —— 那样就再没人能把它打开了')
           }
-          updated = await users.setDisabled({ username: target, disabled: body.disabled })
+          updated = await users.setDisabled({ username: target, disabled: body.disabled, actor: await operator() })
         }
         if (typeof body.role === 'string') {
           if (target === subject.username && body.role !== 'admin') {
             throw Errors.badRequest('不能撤销自己的管理员身份')
           }
-          updated = await users.setRole({ username: target, role: body.role })
+          updated = await users.setRole({ username: target, role: body.role, actor: await operator() })
         }
         if (typeof body.newPassword === 'string') {
           if (!(await users.resetPassword({ username: target, newPassword: body.newPassword }))) {
@@ -506,9 +667,24 @@ export function createAccountRoutes({ config, identity, users, groups, modelStor
            * 不校验的话，一个手滑打错的 id 会安静地写进去，而现象是那个人
            * 能用的模型变少了 —— 界面上他有个分组名显示不出来，
            * 但谁也不会立刻把这两件事联系起来。
+           *
+           * 分组**名**也在这里取好：这一层才知道这次是从哪个组换到哪个组，
+           * 而 store 只拿到两个 id。取名字不能放在变更之后 ——
+           * 那时旧分组可能已经被另一个管理员删了。
            */
-          if (body.groupId && !(await groups?.get(body.groupId))) throw Errors.badRequest('分组不存在')
-          updated = await users.setGroup({ username: target, groupId: body.groupId })
+          const [previous, toGroup] = await Promise.all([
+            users.get(target),
+            body.groupId ? groups?.get(body.groupId) : null,
+          ])
+          const fromGroup = previous?.groupId ? await groups?.get(previous.groupId) : null
+          if (body.groupId && !toGroup) throw Errors.badRequest('分组不存在')
+          updated = await users.setGroup({
+            username: target,
+            groupId: body.groupId,
+            actor: await operator(),
+            fromGroupName: fromGroup?.name || '',
+            toGroupName: toGroup?.name || '',
+          })
           if (!updated) throw Errors.notFound('用户不存在')
         }
         if (!updated) throw Errors.badRequest('没有可更新的字段（disabled / role / newPassword / groupId）')

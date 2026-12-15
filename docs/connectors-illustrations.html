@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>生态连接器 · Canvas 插画选稿</title>
+<style>
+  :root { color-scheme: light; --bg:#fafafa; --paper:#fff; --ink:#16161b; --sub:#62626d; --edge:#e4e4eb; --accent:#5143c5; }
+  :root[data-theme=dark] { color-scheme:dark; --bg:#101014; --paper:#18181f; --ink:#f2f1f8; --sub:#aaa9b7; --edge:#31313c; --accent:#b2a8ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+  main { max-width:1140px; margin:auto; padding:32px clamp(16px,4vw,40px); }
+  header,.caption { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  h1,h2,p,figure { margin:0; }
+  h1 { font-size:clamp(22px,4vw,30px); line-height:1.3; }
+  header p { margin-top:6px; color:var(--sub); }
+  button { font:inherit; color:inherit; background:var(--paper); border:1px solid var(--edge); border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+  #choice { margin:14px 0; color:var(--accent); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(390px,100%),1fr)); gap:14px; }
+  figure { border:1px solid var(--edge); border-radius:14px; background:var(--paper); overflow:hidden; }
+  figure:has(button[aria-pressed=true]) { border-color:var(--accent); }
+  .banner { display:grid; position:relative; align-items:center; min-height:120px; padding:12px 0 12px 16px; grid-template-columns:minmax(105px, 35%) minmax(0,1fr); background:color-mix(in srgb,var(--accent) 6%,var(--paper)); }
+  .banner strong { font-size:16px; }
+  .banner p { color:var(--sub); font-size:11px; }
+  canvas { display:block; width:100%; height:auto; }
+  figcaption { padding:10px 13px; }
+  .caption h2 { font-size:14px; }
+  figcaption p { color:var(--sub); font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>生态连接器 · 插画选稿</h1><p>左侧为平台，中间突出连接器，右侧是可扩展的业务系统。10 个构图方向供选择。</p></div>
+    <button id="theme" type="button" aria-pressed="false">深色预览</button>
+  </header>
+  <p id="choice" role="status">尚未选稿</p>
+  <div class="grid" id="grid"></div>
+</main>
+<script type="module">
+const W = 360, H = 138;
+const dark = () => document.documentElement.dataset.theme === 'dark';
+const palette = () => dark()
+  ? ['#b4a4ff','#74e1d1','#f7b777','#5c527b','#292541','#181624','#f1edff']
+  : ['#5c46cc','#087c79','#b65227','#a99dcf','#e4ddfc','#f2eefc','#211947'];
+
+function paint(canvas, draw) {
+  const dpr = Math.max(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(W*dpr); canvas.height = Math.round(H*dpr);
+  const c = canvas.getContext('2d');
+  c.scale(canvas.width/W,canvas.height/H); c.lineCap='round'; c.lineJoin='round';
+  const [violet,mint,amber,edge,fill,paper,ink] = palette();
+  function path(points,color=violet,width=1.5,face) {
+    c.beginPath(); points.forEach(([x,y],i)=>i ? c.lineTo(x,y) : c.moveTo(x,y));
+    if (face) { c.closePath(); c.fillStyle=face; c.fill(); }
+    c.strokeStyle=color; c.lineWidth=width; c.stroke();
+  }
+  function box(x,y,w,h,r=7,face=paper,color=edge) {
+    c.beginPath(); c.roundRect(x,y,w,h,r); c.fillStyle=face; c.fill(); c.strokeStyle=color; c.lineWidth=1.2; c.stroke();
+  }
+  function oval(x,y,rx,ry,color=edge,width=1,face,rotation=0) {
+    c.beginPath(); c.ellipse(x,y,rx,ry,rotation,0,Math.PI*2);
+    if (face) { c.fillStyle=face; c.fill(); }
+    c.strokeStyle=color; c.lineWidth=width; c.stroke();
+  }
+  function curve(x,y,x1,y1,x2,y2,x3,y3,color=violet,width=2) {
+    c.beginPath(); c.moveTo(x,y); c.bezierCurveTo(x1,y1,x2,y2,x3,y3); c.strokeStyle=color; c.lineWidth=width; c.stroke();
+  }
+  function star(x,y,r,color=violet) {
+    path([[x,y-r],[x+r*.24,y-r*.24],[x+r,y],[x+r*.24,y+r*.24],[x,y+r],[x-r*.24,y+r*.24],[x-r,y],[x-r*.24,y-r*.24]],color,1,color);
+  }
+  const dot=(x,y,r=3,color=violet)=>oval(x,y,r,r,color,1,color);
+  function glyph(x,y,type,color=violet) {
+    if (type==='spark') { path([[x,y-8],[x+2,y-2],[x+8,y],[x+2,y+2],[x,y+8],[x-2,y+2],[x-8,y],[x-2,y-2]],color,1,color); return; }
+    if (type==='data') { oval(x,y-5,7,3,color,1.4); path([[x-7,y-5],[x-7,y+5],[x-4,y+8],[x+4,y+8],[x+7,y+5],[x+7,y-5]],color); return; }
+    if (type==='doc') { box(x-6,y-8,12,16,2,paper,color); for (const n of [-3,1,5]) path([[x-3,y+n],[x+3,y+n]],color,1); return; }
+    path([[x-4,y-8],[x-4,y-2]],color); path([[x+4,y-8],[x+4,y-2]],color);
+    path([[x-7,y-2],[x+7,y-2],[x+5,y+4],[x,y+7],[x-5,y+4],[x-7,y-2]],color);
+    path([[x,y+7],[x,y+10]],color);
+  }
+  function tile(x,y,type,color=violet,size=34) { box(x-size/2,y-size/2,size,size,8,paper,color); glyph(x,y,type,color); }
+  function label(value,x,y,color=ink,size=9) { c.fillStyle=color; c.font=`600 ${size}px ui-monospace, monospace`; c.textAlign='center'; c.fillText(value,x,y); }
+  draw({c,violet,mint,amber,edge,fill,paper,ink,path,box,oval,dot,curve,star,glyph,tile,label});
+}
+
+const drafts = [
+  ['城市地铁','线路导视｜平台经由中间连接器枢纽，接入多种业务系统。',({path,oval,label,tile,violet,mint,amber,paper})=>{
+    path([[77,69],[139,69]],mint,2.5); path([[218,69],[289,69]],violet,2.5);
+    path([[183,65],[232,65],[254,36],[301,36]],mint,2); path([[183,69],[301,69]],violet,2); path([[183,73],[232,73],[254,101],[301,101]],amber,2);
+    for(const [x,y,color] of [[98,69,mint],[119,69,mint],[250,36,mint],[279,36,mint],[278,69,violet],[251,101,amber],[280,101,amber]])oval(x,y,2.8,2.8,color,1.3,paper);
+    tile(57,69,'spark',violet,34); label('平台',57,96,violet,6.5); tile(163,69,'plug',violet,46); label('连接器',163,105,violet,7);
+    tile(310,36,'data',mint,22); tile(310,69,'doc',violet,22); tile(310,101,'spark',amber,22);
+  }],
+  ['河流汇海','柔性流线｜平台输出经连接器转换，再分发给不同系统。',({curve,box,glyph,label,violet,mint,amber,fill,edge})=>{
+    box(29,45,42,48,11,fill,violet);glyph(50,63,'spark');label('平台',50,82,violet,6);
+    for(const [y,color] of [[35,mint],[69,violet],[103,amber]])curve(72,y,108,y,112,69,145,69,color,1.9);
+    box(139,40,70,58,14,fill,violet);box(150,49,48,40,10,fill,edge);glyph(174,62,'plug',violet);label('连接器',174,82,violet,6.2);
+    for(const [y,color,type] of [[35,mint,'data'],[69,violet,'doc'],[103,amber,'spark']]){curve(210,69,243,69,242,y,281,y,color,1.9);box(284,y-10,22,20,5,fill,color);glyph(295,y,type,color);}
+  }],
+  ['林间分流','有机枝脉｜平台通过连接器分枝，延展到各类服务。',({curve,oval,dot,label,violet,mint,amber,fill})=>{
+    oval(47,69,19,19,violet,1.6,fill);label('平台',47,72,violet,6.5);curve(67,69,94,69,105,69,128,69,violet,2.4);
+    oval(151,69,24,24,violet,1.6,fill);label('连接器',151,72,violet,6);
+    [[175,68,216,67,238,37,293,37,mint],[175,69,216,69,241,69,293,69,violet],[175,70,216,72,238,101,293,101,amber]].forEach((a,i)=>curve(...a,[mint,violet,amber][i],2));
+    [[293,37,mint],[293,69,violet],[293,101,amber]].forEach(([x,y,color])=>{oval(x,y,10,8,color,1.2,fill);dot(x,y,2,color);});
+  }],
+  ['轨道编队','行星节点｜连接器作为独立中继，平台与异构系统环绕协作。',({oval,path,dot,star,label,violet,mint,amber,edge,fill})=>{
+    path([[62,69],[129,69]],violet,1.7);path([[208,69],[298,69]],mint,1.7);
+    oval(51,69,17,17,violet,1.3,fill);star(51,67,6,violet);label('平台',51,96,violet,6);
+    oval(169,69,43,43,edge,1,undefined,-.25);oval(169,69,29,29,violet,1.4,fill);star(169,65,9,violet);label('连接器',169,85,violet,6);
+    [[245,34,mint],[284,53,amber],[280,92,violet],[240,106,mint],[222,41,amber]].forEach(([x,y,color])=>{oval(x,y,8,7,color,1.2,fill);dot(x,y,2,color);});
+  }],
+  ['蜂巢网络','模块拼接｜平台与系统之间由连接器模块组合、扩展。',({path,label,violet,mint,amber,fill,paper,edge})=>{
+    const hex=(x,y,r,color,face)=>{const pts=[];for(let i=0;i<6;i++){const a=Math.PI/3*i;pts.push([x+Math.cos(a)*r,y+Math.sin(a)*r]);}path(pts,color,1.4,face);};
+    hex(49,69,22,violet,paper);label('平台',49,72,violet,6);path([[72,69],[133,69]],edge,2);hex(151,69,17,mint,fill);path([[168,69],[195,69]],edge,2);
+    hex(220,69,25,violet,paper);label('连接器',220,72,violet,5.7);path([[245,69],[278,69]],edge,2);
+    for(const [x,y,color] of [[292,41,mint],[292,69,violet],[292,97,amber]]){path([[278,69],[x-10,y]],color,1.5);hex(x,y,10,color,fill);}
+  }],
+  ['织布机','结构织造｜连接器是经纬交点，平台能力由此编织进业务系统。',({path,box,oval,label,violet,mint,amber,fill,edge,paper})=>{
+    box(30,48,52,42,9,fill,violet);label('平台',56,72,violet,7);
+    for(let i=0;i<4;i++){const y=31+i*25;path([[84,y],[135,y],[158,69]],[mint,violet,amber,mint][i],1.5);}
+    box(144,43,44,52,8,paper,violet);label('连接器',166,65,violet,5.8);path([[160,76],[172,76]],violet,1.5);
+    for(let i=0;i<4;i++){const y=31+i*25;path([[188,69],[216,y],[280,y]],[mint,violet,amber,mint][i],1.5);oval(278,y,3,3,[mint,violet,amber,mint][i],1);}
+  }],
+  ['折纸枢纽','纸艺地图｜连接器以独立形态置于平台和业务系统之间。',({c,path,box,star,label,violet,mint,amber,fill,paper,edge})=>{
+    box(32,51,47,37,6,paper,violet);label('平台',55,73,violet,7);path([[80,69],[129,69]],edge,1.5);
+    c.save();c.translate(166,69);c.rotate(Math.PI/4);box(-22,-22,44,44,4,fill,violet);c.restore();star(166,64,8,violet);label('连接器',166,83,violet,5.8);path([[190,69],[258,69]],edge,1.5);
+    for(const [x,y,color] of [[280,37,mint],[302,69,amber],[280,101,violet]]){path([[258,69],[x-10,y]],color,1.5);box(x-10,y-10,20,20,4,paper,color);}
+  }],
+  ['星图导航','轻量导览｜连接器明确位于平台与多个目的地之间。',({path,oval,star,label,violet,mint,amber,edge,fill})=>{
+    path([[67,69],[134,69]],violet,1.8);path([[201,69],[260,69]],edge,1.5);oval(48,69,19,19,violet,1.4,fill);star(48,66,6,violet);label('平台',48,96,violet,6);
+    oval(168,69,34,34,violet,1.5,fill);star(168,65,9,violet);label('连接器',168,87,violet,5.7);
+    for(const [x,y,color] of [[284,36,mint],[307,69,amber],[284,102,violet]]){path([[260,69],[x-12,y]],color,1.4);star(x,y,7,color);}
+  }],
+  ['地层剖面','分层架构｜平台、连接器、业务系统层次清晰，可持续增加。',({path,box,label,dot,violet,mint,amber,edge,fill,paper})=>{
+    path([[40,34],[91,34],[109,69],[151,69]],mint,1.7);path([[40,69],[151,69]],violet,1.7);path([[40,103],[91,103],[109,69]],amber,1.7);box(28,58,37,22,5,paper,violet);label('平台',46,72,violet,5.5);
+    box(148,46,50,46,9,fill,violet);label('连接器',173,72,violet,6);path([[199,69],[244,69]],edge,1.6);path([[244,69],[267,37],[306,37]],mint,1.6);path([[244,69],[306,69]],violet,1.6);path([[244,69],[267,101],[306,101]],amber,1.6);
+    for(const [x,y,color] of [[313,37,mint],[313,69,violet],[313,101,amber]]){box(x-8,y-8,16,16,4,paper,color);dot(x,y,2,color);}
+  }],
+  ['城市街区','等距街区｜平台和外部系统由可见的连接器设施衔接。',({path,box,star,label,violet,mint,amber,edge,fill,paper})=>{
+    const building=(x,y,color,h)=>{path([[x,y-h],[x+17,y-h+4],[x,y-h+8],[x-17,y-h+4],[x,y-h]],color,1.1,paper);path([[x-17,y-h+4],[x-17,y],[x,y+5],[x,y-h+8]],color,1,fill);path([[x,y-h+8],[x+17,y-h+4],[x+17,y],[x,y+5]],color,1,paper);};
+    building(55,82,violet,23);label('平台',55,98,violet,5.5);path([[74,78],[126,68]],violet,1.5);box(125,52,46,35,7,paper,violet);star(148,64,6,violet);label('连接器',148,80,violet,5.5);path([[173,68],[220,68]],edge,1.4);
+    building(246,73,mint,28);building(291,91,amber,39);building(327,65,violet,21);
+  }],
+];
+
+if (drafts.length !== 10 || new Set(drafts.map(([name])=>name)).size !== drafts.length) {
+  throw new Error('选稿页需要 10 个名称不同的插画版本。');
+}
+
+const grid=document.querySelector('#grid');
+const choice=document.querySelector('#choice');
+const canvases=[];
+for(const [index,[name,description,draw]] of drafts.entries()) {
+  const number=String(index+1).padStart(2,'0');
+  const figure=document.createElement('figure');
+  figure.innerHTML=`<div class="banner"><div><strong>生态连接器</strong><p>连接平台与多种业务系统</p></div><canvas role="img" aria-label="${name}插画" width="360" height="138"></canvas></div><figcaption><div class="caption"><h2>${number} · ${name}</h2><button type="button" aria-label="选择 ${number} ${name}" aria-pressed="false">选这版</button></div><p>${description}</p></figcaption>`;
+  const button=figure.querySelector('button');
+  button.onclick=()=>{
+    for(const previous of grid.querySelectorAll('button[aria-pressed=true]')) previous.setAttribute('aria-pressed','false');
+    button.setAttribute('aria-pressed','true');
+    choice.textContent=`已选：${number} · ${name}`;
+  };
+  grid.append(figure);
+  canvases.push([figure.querySelector('canvas'),draw]);
+}
+const redraw=()=>canvases.forEach(([canvas,draw])=>paint(canvas,draw));
+const theme=document.querySelector('#theme');
+theme.onclick=()=>{
+  document.documentElement.dataset.theme=dark()?'light':'dark';
+  theme.setAttribute('aria-pressed',String(dark()));
+  redraw();
+};
+redraw();
+</script>
+</body>
+</html>

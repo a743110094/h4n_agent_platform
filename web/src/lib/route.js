@@ -20,12 +20,17 @@
  *   /c/<sessionKey>      某一条对话
  *   /artifacts           作品库
  *   /artifacts/<id>      作品库，并摊开某一份
+ *   /connectors          生态连接器
+ *   /memory              记忆管理（个人 / 项目 / 会话三层）
+ *   /cron                定时任务（清单与维护）
+ *   /skills              技能目录（按来源分类）
  *   /market              作品市场（**也是访客能直接打开的那条**）
  *   /admin/<tab>         管理台的某一页
  *   /s/<token>           分享页（公开）
  *
- * 抽屉（技能、记忆、定时任务、账号…）**故意不进地址**：它们是"在当前这页上顺手翻一眼"，
+ * 抽屉（账号…）**故意不进地址**：它们是"在当前这页上顺手翻一眼"，
  * 不是一个去处。进了地址就得回答"分享一条带抽屉的链接是什么意思"，而那件事没人需要。
+ * 技能、定时任务从抽屉搬出来之后进入了地址 —— 它们是各要浏览、维护的一整页。
  *
  * 服务端那边对应的是 src/http/server.js 里那段"把 index.html 回给这几条路径"——
  * 两边都改才算数：这里认了但服务端没回 HTML，直接访问或刷新会得到 404。
@@ -39,7 +44,7 @@ export function shareUrl(token) {
 export const MARKET_PATH = '/market'
 
 /** 管理台认得的几页。地址里写了别的（手改、旧链接）一律落到第一页，而不是空白 */
-export const ADMIN_TABS = ['users', 'models', 'groups', 'usage']
+export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'market', 'audit', 'settings', 'menu']
 
 /** 坏编码不该让整个界面白屏：解不开就按原样用，交给下游当"查无此物" */
 function decode(value) {
@@ -55,6 +60,9 @@ function decode(value) {
  *
  * @returns {{name: 'share', token: string}
  *   | {name: 'market'}
+ *   | {name: 'connectors'}
+ *   | {name: 'memory'}
+ *   | {name: 'skills'}
  *   | {name: 'artifacts', artifactId: string}
  *   | {name: 'admin', tab: string}
  *   | {name: 'chat', sessionKey: string}}
@@ -63,11 +71,17 @@ function decode(value) {
 export function parsePath(pathname = location.pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
 
+  if (path === '/agents') return { name: 'agents' }
+  if (path === '/connectors') return { name: 'connectors' }
+  if (path === '/memory') return { name: 'memory' }
+  if (path === '/cron') return { name: 'cron' }
+  if (path === '/skills') return { name: 'skills' }
   if (path === MARKET_PATH) return { name: 'market' }
   if (path.startsWith('/s/')) return { name: 'share', token: decode(path.slice('/s/'.length)) }
   if (path === '/artifacts' || path.startsWith('/artifacts/')) {
     return { name: 'artifacts', artifactId: decode(path.slice('/artifacts/'.length)) }
   }
+  if (path === '/admin/mcp') return { name: 'connectors' }
   if (path === '/admin' || path.startsWith('/admin/')) {
     const tab = path.slice('/admin/'.length)
     return { name: 'admin', tab: ADMIN_TABS.includes(tab) ? tab : ADMIN_TABS[0] }
@@ -86,6 +100,11 @@ export function parsePath(pathname = location.pathname) {
  */
 export function pathFor(state) {
   if (state.view === 'admin') return `/admin/${ADMIN_TABS.includes(state.adminTab) ? state.adminTab : ADMIN_TABS[0]}`
+  if (state.view === 'agents') return '/agents'
+  if (state.view === 'connectors') return '/connectors'
+  if (state.view === 'memory') return '/memory'
+  if (state.view === 'cron') return '/cron'
+  if (state.view === 'skills') return '/skills'
   if (state.view === 'market') return MARKET_PATH
   if (state.view === 'artifacts') {
     const id = state.artifactDetail?.meta?.id

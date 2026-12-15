@@ -28,6 +28,7 @@ import { createRunModelRuntime } from "../models/run-runtime.js"
 import { Errors, toAppError } from '../errors.js'
 import { buildPromptContent, describeAttachments } from './attachments.js'
 import { buildTools } from './tools.js'
+import { buildMcpExtensions, excludedHostTools } from './mcp.js'
 import { SANDBOX_WORKSPACE_ROOT } from './sandbox-files.js'
 import { installRetryPolicy, compilePatterns } from '../models/retry.js'
 import { toSandboxSkills, attachSkillMaterialization } from './skill-materializer.js'
@@ -149,6 +150,8 @@ function lastTurnStats(jsonl) {
  * @param {(handle: {abort: Function}) => void}  [params.onStart]
  * @param {number} [params.timeoutMs]
  * @param {object} [params.retry]       { enabled, maxRetries, baseDelayMs, extraPatterns }
+ * @param {object} [params.mcpServers]  本轮的 MCP 服务器明文配置（由 run-service 读库算好），空 = 不挂 MCP
+ * @param {number} [params.mcpStartupWaitMs]
  * @param {object} [params.logger]
  */
 export async function runTurn({
@@ -181,6 +184,7 @@ export async function runTurn({
    * 测试里也能直接塞一段假提示进来看它有没有生效。
    */
   contextPrompts = [],
+  agentPrompt,
   /**
    * 这一轮结束后要不要驻留沙盒（见 docs/SANDBOX-LIFECYCLE.md）。
    *
@@ -195,6 +199,8 @@ export async function runTurn({
   extraTools = [],
   /** 插件注册的 before/after_tool_call 钩子。对**全部**工具生效，见 src/tools/plugin-api.js */
   toolHooks = null,
+  audit = null,
+  auditContext = {},
   onFrame = () => {},
   onStart = () => {},
   getFrameSeq,
@@ -207,6 +213,13 @@ export async function runTurn({
    */
   compaction = { enabled: true, reserveTokens: 0, keepRecentTokens: 0 },
   timeoutMs = 10 * 60 * 1000,
+  /**
+   * 本轮的 MCP 服务器配置。收的是**算好的明文对象**，与 contextPrompts 同一个理由：
+   * runTurn 只跑一轮，不该知道配置存在哪儿、怎么脱敏。
+   */
+  mcpServers = null,
+  mcpAllowedUrls = [],
+  mcpStartupWaitMs,
   logger = console,
 }) {
   if (!username) throw Errors.internal('runTurn 缺少 username —— 隔离契约 #4')
@@ -221,12 +234,7 @@ export async function runTurn({
   const cwd = path.join(workRoot, 'workspace')
   const agentDir = path.join(workRoot, 'agent')
   const sessionDir = path.join(workRoot, 'sessions')
-  await Promise.all([
-    mkdir(cwd, { recursive: true }),
-    mkdir(agentDir, { recursive: true }),
-    mkdir(sessionDir, { recursive: true }),
-  ])
-
+  let sandboxSession = null
   let session = null
   let timedOut = false
   const events = []
@@ -235,11 +243,11 @@ export async function runTurn({
   // 但只要申请过就必须在 finally 里收尾。
   // sessionKey 要传进去：驻留下来的沙盒是**按会话**认领的（同一个人的两个会话
   // 各有各的工作区，串了就是串号）。
-  const sandboxSession = sandbox?.createSession
-    ? sandbox.createSession({ runId, username, sessionKey })
-    : sandbox // 兼容测试里直接传入的假沙盒
-
   try {
+    for (const dir of [cwd, agentDir, sessionDir]) await mkdir(dir, { recursive: true })
+    sandboxSession = sandbox?.createSession
+      ? sandbox.createSession({ runId, username, sessionKey })
+      : sandbox
     // ---- 1. 会话水合：只读这个 username 自己的那一条 ----
     const saved = await store.load({ username, sessionKey })
     let sessionManager
@@ -287,6 +295,7 @@ export async function runTurn({
     // ---- 3. 工具：内置本地执行工具全关，只给沙盒版 + 移植过来的 AP 工具（隔离契约 #2）----
     const runContext = {
       runId, username, skillLibsDir,
+      ...auditContext,
       credentialEnv: sandboxCredentialEnv || {},
     }
 
@@ -331,7 +340,7 @@ export async function runTurn({
       stageFiles,
       logger,
     })
-    const tools = buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger })
+    const tools = buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger, audit })
 
     /**
      * 技能清单进系统提示。
@@ -341,14 +350,26 @@ export async function runTurn({
      * `toSandboxSkills` 改写过路径的那份 —— 位置写成相对工作区根，
      * 这样模型 read 到的和 bash 里 cd 进去的是沙盒里的同一份。
      */
-    const agentPrompt = contextPrompts.find((prompt) => prompt?.startsWith('## 当前 agent：'))
+    /**
+     * MCP 扩展。
+     *
+     * ⚠️ `noExtensions: true` **不能因为挂了扩展就去掉** —— 它挡的是磁盘上的扩展
+     * （见 pi 的 core/resource-loader.js），inline 工厂照载。去掉它等于把宿主机的
+     * 扩展扫进多租户会话，隔离契约 #2 当场破掉。
+     */
+    const extensionFactories = await buildMcpExtensions({
+      allowedUrls: mcpAllowedUrls,
+      mcpServers,
+      agentDir,
+      startupWaitMs: mcpStartupWaitMs,
+      logger,
+    })
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
       settingsManager,
-      ...(agentPrompt
-        ? { systemPrompt: `You are the assistant defined below. Follow this role for every response.\n\n${agentPrompt}` }
-        : {}),
+      systemPrompt: agentPrompt,
+      ...(extensionFactories.length ? { extensionFactories } : {}),
       noExtensions: true, noSkills: true,
       skillsOverride: () => ({ skills: toSandboxSkills(usableSkills), diagnostics: [] }),
       /**
@@ -361,15 +382,11 @@ export async function runTurn({
         ...(hasSandbox ? [workspacePrompt()] : []),
         // 紧挨着沙盒说明：讲的是同一件事的下一层——这个沙盒是新的还是上一轮那个
         ...(resumed ? [continuityPrompt(resumed)].filter(Boolean) : []),
-        ...contextPrompts.filter((prompt) => prompt && prompt !== agentPrompt),
+        ...contextPrompts.filter(Boolean),
       ],
     })
     await resourceLoader.reload()
 
-    if (agentPrompt && sessionManager.getLeafId()) {
-      sessionManager.resetLeaf()
-      sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: '以下按角色定义回答：' }], timestamp: Date.now() })
-    }
     const created = await createAgentSession({
       cwd,
       agentDir,
@@ -380,9 +397,24 @@ export async function runTurn({
       sessionManager,
       resourceLoader,
       noTools: 'builtin', // ← 不要改。见隔离契约 #2
+      excludeTools: excludedHostTools(tools),
       customTools: tools,
     })
     session = created.session
+    // Fail closed on SDK changes: inactive tools are reachable from codemode.
+    if (session.getAllTools().some(tool => tool.sourceInfo?.source === 'builtin')) {
+      throw new Error('Host builtin in agent tool registry')
+    }
+
+    /**
+     * 扩展的 `session_start` 就在这里发出去 —— MCP 扩展是在这个时刻开始连服务器的。
+     * 没有这一行，配了服务器也不会连（工具永远不出现，而且**没有任何报错**）。
+     *
+     * Binding may partially register tools before failing. Abort rather than run a partial registry.
+     */
+    if (extensionFactories.length) {
+      await session.bindExtensions({})
+    }
 
     // 补上网关特有的可重试错误特征。pi 的正则只认 429/5xx 这类标准说法，
     // 而我们的网关把偶发故障回成 400 + 中文文案，一条都匹配不上。
@@ -479,6 +511,11 @@ export async function runTurn({
     throw toAppError(error)
   } finally {
     // ---- 6. 清场：进程里不留这个用户的任何东西（隔离契约 #3/#5）----
+    try {
+      await session?.extensionRunner?.emit({ type: 'session_shutdown', reason: 'quit' })
+    } catch {
+      logger.warn?.('Extension shutdown failed', { runId })
+    }
     try {
       await session?.dispose()
     } catch (error) {

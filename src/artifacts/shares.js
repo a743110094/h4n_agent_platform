@@ -154,10 +154,13 @@ function toMarketCard({ meta, pointer }) {
  */
 export function createShareStore({ config, storage, logger = console, artifacts }) {
   requireStorage(storage, 'createShareStore')
-  const settings = config.artifacts || {}
-  // 作品功能本身关掉时，分享无从谈起 —— 别让它变成一个"开着但永远 404"的开关
-  const enabled = settings.enabled !== false && settings.sharing !== false
-  const marketEnabled = enabled && settings.market !== false
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const isEnabled = () => {
+    const artifacts = currentConfig().artifacts || {}
+    // 作品功能本身关掉时，分享无从谈起
+    return artifacts.enabled !== false && artifacts.sharing !== false
+  }
+  const isMarketEnabled = () => isEnabled() && currentConfig().artifacts?.market !== false
 
   /** 全局指针表。整个数据层里唯一一处不按 username 分区的地方，理由见文件头 */
   const map = storage.globalMap('shares')
@@ -175,6 +178,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
    * @returns {Promise<{pointer, meta} | null>}
    */
   async function resolve(token) {
+    if (!isEnabled()) return null
     let key
     try {
       key = assertShareToken(token)
@@ -220,8 +224,8 @@ export function createShareStore({ config, storage, logger = console, artifacts 
   }
 
   return {
-    enabled,
-    marketEnabled,
+    get enabled() { return isEnabled() },
+    get marketEnabled() { return isMarketEnabled() },
 
     /**
      * 开一条分享链接。**幂等**：已经分享过就原样返回那一条。
@@ -230,7 +234,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
      * "分享"之后无声地失效 —— 而他做的这个动作，字面意思是"分享"，不是"换个地址"。
      */
     async create({ username, artifactId }) {
-      if (!enabled) throw new Error('本部署未启用作品分享')
+      if (!isEnabled()) throw new Error('本部署未启用作品分享')
       const id = assertSegment(artifactId, '作品 id')
       const meta = await artifacts.get({ username, id })
       if (!meta) return null
@@ -261,7 +265,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
 
     /** 上/下市场，以及改那句简介。没开分享链接时不允许 —— 市场条目点开就是分享页 */
     async setMarket({ username, artifactId, market, summary }) {
-      if (!marketEnabled) throw new Error('本部署未启用作品市场')
+      if (!isMarketEnabled()) throw new Error('本部署未启用作品市场')
       const id = assertSegment(artifactId, '作品 id')
       const meta = await artifacts.get({ username, id })
       if (!meta) return null
@@ -302,7 +306,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
      * 比留给读路径去自愈干净 —— 后者只在有人恰好访问那条死链时才触发。
      */
     async revokeForSession({ username, sessionKey }) {
-      if (!enabled || !sessionKey) return 0
+      if (!isEnabled() || !sessionKey) return 0
       const list = await artifacts.list({ username, sessionKey })
       let count = 0
       for (const meta of list) {
@@ -315,7 +319,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
 
     /** 作品被单独删掉时同理。调用方在**删之前**调，那时还查得到 share.token */
     async revokeForArtifact({ username, artifactId }) {
-      if (!enabled) return false
+      if (!isEnabled()) return false
       const meta = await artifacts.get({ username, id: artifactId }).catch(() => null)
       if (!meta?.share?.token) return false
       await forget(meta.share.token, '作品已删除')
@@ -332,7 +336,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
      * 而不是"我这份东西的第 3 版"。作者改进之后访客刷新就能看到新的。
      */
     async open(token) {
-      if (!enabled) return null
+      if (!isEnabled()) return null
       const found = await resolve(token)
       if (!found) return null
       const { pointer, meta } = found
@@ -373,7 +377,7 @@ export function createShareStore({ config, storage, logger = console, artifacts 
      * 顺带把已经失效的条目清掉 —— 扫都扫到了。
      */
     async listMarket({ q = '', kind = '' } = {}) {
-      if (!marketEnabled) return []
+      if (!isMarketEnabled()) return []
       const keyword = String(q || '').trim().toLowerCase()
       const items = []
       for (const pointer of await map.all()) {

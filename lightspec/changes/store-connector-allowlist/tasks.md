@@ -1,0 +1,3 @@
+- [x] Add empty PostgreSQL allowlist and document SQL maintenance.
+- [x] Read grants for catalog writes, listing and each run; remove environment policy.
+- [x] Verify exact matching and revocation with targeted tests.

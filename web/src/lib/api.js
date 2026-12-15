@@ -39,8 +39,30 @@ export function clearSsoRetryMarker() {
 /** password 模式下 401 时由前端弹登录框，不跳 SSO */
 let needLoginCallback = null
 
-export function onNeedLogin(callback) {
+export function loginMethods(health) {
+  const mode = health?.authMode ?? getCachedAuthMode()
+  const features = health?.features || {}
+  return {
+    password: mode !== 'dev' && (features.passwordLogin ?? (mode === 'password')),
+    oidc: mode !== 'dev' && features.oidcLogin === true,
+  }
+}
+
+export function takeOidcCallback() {
+  const url = new URL(location.href)
+  const code = url.searchParams.get('oidc_code')
+  const error = url.searchParams.get('oidc_error')
+  if (code === null && error === null) return null
+  url.searchParams.delete('oidc_code')
+  url.searchParams.delete('oidc_error')
+  history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  return { code, error }
+}
+
+let usesLoginOverlay = () => false
+export function onNeedLogin(callback, enabled = () => false) {
   needLoginCallback = callback
+  usesLoginOverlay = enabled
 }
 
 /**
@@ -56,12 +78,12 @@ export function onNeedLogin(callback) {
  */
 function handleUnauthorized(status, payload, sentToken) {
   if (status !== 401 || redirecting) return ''
-  if (sentToken && sentToken !== getAuthToken()) return ''
+  if (sentToken !== getAuthToken()) return ''
 
   // password 模式：清掉过期 token，通知前端弹登录框
-  if (payload?.details?.authMode === 'password') {
+  if (payload?.details?.authMode === 'password' || usesLoginOverlay()) {
     setAuthToken('')
-    setCachedAuthMode('password')
+    if (payload?.details?.authMode === 'password') setCachedAuthMode('password')
     needLoginCallback?.()
     return '需要登录'
   }
@@ -210,7 +232,8 @@ function toApiError(response, payload, text, { method = 'GET', path = '', sentTo
     requestId: payload?.requestId || response.headers.get('x-request-id') || '',
     traceId: response.headers.get('x-trace-id') || '',
   })
-  const redirectMessage = handleUnauthorized(response.status, payload, sentToken)
+  const redirectMessage = path === '/v1/auth/oidc/exchange' || path === '/v1/auth/login'
+    ? '' : handleUnauthorized(response.status, payload, sentToken)
   return new ApiError(redirectMessage || payload?.message || text || `HTTP ${response.status}`, {
     code: payload?.code || '',
     status: response.status,
@@ -292,6 +315,14 @@ const q = (params) => {
 }
 
 export const api = {
+  sessionObservability: (sessionKey, cursor) => request(`/v1/session-observability${q({ sessionKey, cursor: cursor ?? undefined })}`),
+  runDiagnostics: (runId, admin, afterSeq) => request(`/v1/${admin ? 'admin/' : ''}runs/${encodeURIComponent(runId)}/diagnostics${q({ afterSeq: afterSeq ?? undefined, limit: 50 })}`),
+  getConnectorGrants: () => request('/v1/admin/connector-allowed-urls'),
+  addConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'POST', body: { url } }),
+  removeConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'DELETE', body: { url } }),
+  getMcpCatalog: () => request('/v1/mcp/catalog'),
+  getMcp: () => request('/v1/admin/connectors'),
+  putMcp: (body) => request('/v1/admin/connectors', { method: 'PUT', body }),
   health: () => request('/healthz'),
   login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
   /**
@@ -332,6 +363,24 @@ export const api = {
    * 管理员接口。前端画不画入口由 `/v1/auth/me` 回的 `account.role` 决定，
    * 但**真正的判定在服务端** —— 这里少判一次只是界面难看，服务端少判一次是越权。
    */
+  /**
+   * 审计台账。**三套端点**，回答三个不同的问题：
+   *
+   *   /v1/admin/audit/operations  「谁把谁的什么改成了什么」—— 账号 / 分组变更，页码分页
+   *   /v1/admin/audit/task-runs   「那次任务运行为什么失败」—— 运行主表，页码分页
+   *   /v1/admin/audit             「谁调了哪个管理接口」—— ap_audit_event，**游标分页**
+   *
+   * 第三条是旧接口，审计页的「系统配置」子页签用它：系统配置的变更只落在
+   * ap_audit_event，前两套的写入点没有覆盖配置项。它与前两套的响应形状也不同
+   * （`{ events }`、没有 total / page），所以由 store 里单独一条路径处理。
+   *
+   * 时间参数是 ISO8601 UTC 字符串；筛选一律在服务端做，前端只负责把条件原样递过去。
+   */
+  adminListAuditOperations: (params = {}) => request(`/v1/admin/audit/operations${q(params)}`),
+  adminGetAuditOperation: (id) => request(`/v1/admin/audit/operations/${encodeURIComponent(id)}`),
+  adminListAuditTaskRuns: (params = {}) => request(`/v1/admin/audit/task-runs${q(params)}`),
+  adminGetAuditTaskRun: (id) => request(`/v1/admin/audit/task-runs/${encodeURIComponent(id)}`),
+  adminListAudit: (params = {}) => request(`/v1/admin/audit${q(params)}`),
   /**
    * 账号清单，**分页**（与会话列表同一套：回 `{ items, hasMore, nextCursor }`
    * 形状的东西，界面画「加载更多」）。
@@ -386,6 +435,19 @@ export const api = {
     request(`/v1/admin/usage/user/${encodeURIComponent(username)}${q({ days, modelId })}`),
   adminModelTrend: (modelId, days) =>
     request(`/v1/admin/usage/model/${encodeURIComponent(modelId)}${q({ days })}`),
+
+  /**
+   * 侧栏菜单。**界面一个菜单项都不写死** —— 加项、藏项、调顺序都在服务端（见 /v1/admin/menu）。
+   *
+   * 回的是已经过滤好的清单：功能没开的、只有管理员能看的，都不在里面。
+   * 前端拿到的每一项只够把自己画出来（label / icon / kind / target / badge），
+   * 不包含任何配置字段。
+   */
+  menu: () => request('/v1/menu'),
+  /** 管理台「菜单」页：完整清单（隐了的、本部署没有的都在），带开关与顺序 */
+  adminListMenu: () => request('/v1/admin/menu'),
+  adminPatchMenu: (items) => request('/v1/admin/menu', { method: 'PATCH', body: { items } }),
+  adminResetMenu: () => request('/v1/admin/menu', { method: 'DELETE' }),
   models: (refresh = false) => request(`/v1/models${refresh ? '?refresh=1' : ''}`),
   skills: () => request('/v1/skills'),
 
@@ -407,15 +469,27 @@ export const api = {
    * Agent（带专长技能的角色）。
    * 传入 version 的 PATCH 是乐观锁：对不上服务端回 409，details 里带当前版本号。
    */
+  agentMarket: () => request('/v1/agent-market'),
+  publishAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'POST', body: { version } }),
+  unpublishAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'DELETE' }),
+  setAgentFeatured: (id, featured) => request('/v1/admin/agent-market/featured', { method: 'PATCH', body: { id, featured } }),
   listAgents: (params = {}) => request(`/v1/agents${q(params)}`),
   getAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}${q({ version })}`),
   createAgent: (body) => request('/v1/agents', { method: 'POST', body }),
   updateAgent: (id, body) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
   deleteAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getMemory: (projectId = '') => request(`/v1/memory${q({ projectId })}`),
-  saveMemory: (projectId, content, revision) =>
-    request(`/v1/memory${q({ projectId })}`, { method: 'PUT', body: { content, revision } }),
+  /**
+   * 记忆。
+   *
+   * 三层作用域用参数区分：projectId（项目）/ sessionKey（会话）/ 都不传（个人）。
+   * 三者只能传一个，服务端会拒绝两个都传。
+   */
+  getMemory: ({ projectId = '', sessionKey = '' } = {}) => request(`/v1/memory${q({ projectId, sessionKey })}`),
+  saveMemory: ({ projectId = '', sessionKey = '' } = {}, content, revision) =>
+    request(`/v1/memory${q({ projectId, sessionKey })}`, { method: 'PUT', body: { content, revision } }),
+  /** 把若干条事实从一个作用域提升到另一个。服务端负责去重合并 */
+  promoteMemory: (body) => request('/v1/memory/promote', { method: 'POST', body }),
 
   /**
    * 作品。
@@ -443,6 +517,17 @@ export const api = {
   runCron: (id) => request(`/v1/crons/${encodeURIComponent(id)}/run`, { method: 'POST' }),
 
   abort: (runId) => request(`/v1/runs/${encodeURIComponent(runId)}/abort`, { method: 'POST' }),
+
+  /** OIDC 一次性 code 兑换内部 JWT（code 来自回调 URL，浏览器重定向后由前端 POST） */
+  oidcExchange: (code) => request('/v1/auth/oidc/exchange', { method: 'POST', body: { code } }),
+
+  /** 系统配置：读取、刷新运行时配置、更新、恢复默认及邮件连通性检查（仅管理员） */
+  adminListSettings: (module = '') => request(`/v1/admin/settings${module ? '?module=' + encodeURIComponent(module) : ''}`),
+  adminRefreshSettings: () => request('/v1/admin/settings/refresh', { method: 'POST' }),
+  adminSetSetting: (code, value) => request('/v1/admin/settings', { method: 'POST', body: { code, value } }),
+  adminClearSetting: (code) => request('/v1/admin/settings', { method: 'POST', body: { code, clear: true } }),
+  adminResetSetting: (code) => request('/v1/admin/settings', { method: 'POST', body: { code, reset: true } }),
+  adminTestEmail: (to) => request('/v1/admin/settings/test-email', { method: 'POST', body: { to } }),
 }
 
 /** 免登录的那几条。单独一个对象，免得哪天有人顺手把它们挪进上面那个带身份的封装里 */
@@ -464,6 +549,7 @@ export const publicApi = {
  */
 export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], genuiAnswer = null, signal }, onFrame) {
   const trace = startTrace()
+  const sentToken = getAuthToken()
   const response = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
@@ -487,7 +573,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream' })
+    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream', sentToken })
   }
 
   await readSseStream(response, onFrame, trace)
@@ -563,6 +649,7 @@ async function readSseStream(response, onFrame, { startedAt, trace }) {
  */
 export async function resumeRun({ runId, from = 0, signal }, onFrame) {
   const trace = startTrace()
+  const sentToken = getAuthToken()
   const response = await fetch(`/v1/runs/${encodeURIComponent(runId)}/events?from=${from}`, {
     method: 'GET',
     credentials: 'include',
@@ -574,7 +661,7 @@ export async function resumeRun({ runId, from = 0, signal }, onFrame) {
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events` })
+    throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events`, sentToken })
   }
 
   await readSseStream(response, onFrame, trace)

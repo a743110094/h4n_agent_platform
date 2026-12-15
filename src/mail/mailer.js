@@ -23,16 +23,13 @@ import { sendMail } from './smtp.js'
  * @param {(mail) => Promise<any>} [params.transport] 覆盖真实发信。**只给测试用**
  */
 export function createMailer({ config, logger = console, transport = null }) {
-  const mail = config.mail || {}
-  const useLog = mail.transport === 'log'
-  /**
-   * 能不能发信。注入了 transport（测试）或走 log 传输时恒为 true；
-   * 真发信则要求至少有服务器地址和发件人 —— 少一个都发不出去，
-   * 与其在运行时抛，不如让调用方一开始就知道这条路是关的。
-   */
-  const enabled = Boolean(transport) || useLog || Boolean(mail.host && mail.from)
+  // Runtime config replaces nested groups per revision, so resolve mail at send time.
+  const currentMail = () => config.runtime?.configSnapshot?.().mail || config.mail || {}
 
   async function send({ to, subject, text = '', html = '' }) {
+    const mail = currentMail()
+    const useLog = mail.transport === 'log'
+    const enabled = Boolean(transport) || useLog || Boolean(mail.host && mail.from)
     if (!enabled) throw new Error('本部署没有配置发信账号（MAIL_SMTP_HOST / MAIL_FROM）')
     if (transport) return transport({ to, subject, text, html })
     if (useLog) {
@@ -58,8 +55,13 @@ export function createMailer({ config, logger = console, transport = null }) {
   }
 
   return {
-    enabled,
-    transport: transport ? 'custom' : mail.transport,
+    get enabled() {
+      const mail = currentMail()
+      return Boolean(transport) || mail.transport === 'log' || Boolean(mail.host && mail.from)
+    },
+    get transport() {
+      return transport ? 'custom' : currentMail().transport
+    },
     send,
 
     /**

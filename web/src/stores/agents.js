@@ -19,6 +19,7 @@
  * 因为自动重试等于把对方刚写的内容盖掉。这里的做法是把它当一次明确的失败报出来，
  * 让用户自己决定要不要在对方的基础上改。
  */
+import { watch } from 'vue'
 import { api } from '../lib/api.js'
 import { reportLoadError, showBanner } from './ui.js'
 import { AGENT_KEY, state } from './state.js'
@@ -26,21 +27,61 @@ import { startNewSession } from './sessions.js'
 
 /** 当前选中的 agent 头记录。空串或查不到时返回 null（= 通用 agent） */
 export function currentAgent() {
-  return state.agents.find((agent) => agent.id === state.agentId) || null
+  const list = !state.agentId || state.agentId.startsWith('market_') ? state.marketAgents : state.agents
+  return list.find(agent => agent.id === state.agentId) || null
 }
 
+let refreshSequence = 0
+// Both private cards and the market's ownership/usage fields are account-scoped.
+watch(() => state.user?.username, () => {
+  ++refreshSequence
+  state.agents = []
+  state.marketAgents = []
+  state.agentMarketStatus = 'idle'
+  state.marketUsageHistoryPartial = false
+  state.usageHistoryPartial = false
+  state.presetUsageCount = null
+}, { flush: 'sync' })
 export async function refreshAgents() {
+  const sequence = ++refreshSequence
   if (!state.features.agents) return
-  try {
-    const { agents } = await api.listAgents()
-    state.agents = agents || []
-    // 选中的那个被删了：退回通用，而不是卡在一个查不到的 id 上
-    if (state.agentId && !state.agents.some((agent) => agent.id === state.agentId)) {
+  const user = state.user?.username
+  const current = () => sequence === refreshSequence && user === state.user?.username
+  const resetMissing = list => {
+    if (state.pendingNew && state.agentId && !list.some(agent => agent.id === state.agentId)) {
       state.agentId = ''
       localStorage.removeItem(AGENT_KEY)
     }
-  } catch (error) {
-    reportLoadError('agent 列表加载失败', error)
+  }
+  state.agentMarketStatus = 'loading'
+  await Promise.all([loadMarket(), loadPrivate()])
+
+  async function loadMarket() {
+    try {
+      const data = await api.agentMarket()
+      if (!current()) return
+      if (!Array.isArray(data?.agents)) throw Error('无市场数据')
+      state.marketAgents = data.agents
+      state.marketUsageHistoryPartial = Boolean(data.usageHistoryPartial)
+      state.agentMarketStatus = 'ready'
+      if (state.agentId.startsWith('market_')) resetMissing(data.agents)
+    } catch {
+      if (!current()) return
+      state.marketAgents = []
+      state.agentMarketStatus = 'unavailable'
+    }
+  }
+  async function loadPrivate() {
+    try {
+      const { agents, presetUsageCount, usageHistoryPartial } = await api.listAgents()
+      if (!current()) return
+      state.usageHistoryPartial = Boolean(usageHistoryPartial)
+      state.presetUsageCount = presetUsageCount ?? null
+      state.agents = agents || []
+      if (!state.agentId.startsWith('market_')) resetMissing(state.agents)
+    } catch (error) {
+      if (current()) reportLoadError('智能体应用列表加载失败', error)
+    }
   }
 }
 
@@ -74,29 +115,25 @@ export function setAgent(agentId) {
  * @returns {Promise<object|null>} 含 content 的完整记录，失败回 null
  */
 export async function loadAgent(agentId = state.agentId, version) {
-  if (!agentId) return null
+  if (!agentId || agentId.startsWith('market_')) return null
   try {
     const { agent } = await api.getAgent(agentId, version)
     return agent || null
   } catch (error) {
-    reportLoadError('agent 读取失败', error)
+    reportLoadError('智能体应用读取失败', error)
     return null
   }
 }
 
-/**
- * 新建。建完直接选中它，并开一条新对话 —— 否则"刚建好却还在用旧的"
- * 看起来就像没建成。
- */
-export async function createAgent(name) {
+/** 新建只更新个人列表，不切换聊天。 */
+export async function createAgent(name, mcpServerIds = []) {
   if (!name?.trim()) return null
   try {
-    const { agent } = await api.createAgent({ name: name.trim() })
+    const { agent } = await api.createAgent({ name: name.trim(), mcpServerIds })
     await refreshAgents()
-    switchAgent(agent.id)
     return agent
   } catch (error) {
-    showBanner(`创建 agent 失败：${error.message}`)
+    showBanner(`创建智能体应用失败：${error.message}`)
     return null
   }
 }
@@ -121,7 +158,7 @@ export async function saveAgent(agentId, patch, version) {
       await refreshAgents()
       return { ok: false, conflict: true, currentVersion: error.details?.currentVersion }
     }
-    showBanner(`保存 agent 失败：${error.message}`)
+    showBanner(`保存智能体应用失败：${error.message}`)
     return { ok: false }
   }
 }
@@ -131,10 +168,9 @@ export async function deleteAgent(agentId = state.agentId) {
   try {
     await api.deleteAgent(agentId)
     await refreshAgents()
-    if (state.agentId === agentId) switchAgent('')
     return true
   } catch (error) {
-    showBanner(`删除 agent 失败：${error.message}`)
+    showBanner(`删除智能体应用失败：${error.message}`)
     return false
   }
 }

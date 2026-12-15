@@ -377,7 +377,7 @@ export function createHttpSandbox({ config, logger }) {
    *
    * @returns 租约 | null（null = 用新的，不是错误）
    */
-  async function attachLease(handle, { runId, username }) {
+  async function attachLease(handle, { runId, username, onLeaseConflict }) {
     let res
     try {
       res = await fetch(`${handle.workerBase}/v1/leases/${handle.leaseId}/attach`, {
@@ -398,6 +398,7 @@ export function createHttpSandbox({ config, logger }) {
     }
 
     if (!res.ok) {
+      if (res.status === 409) onLeaseConflict?.()
       // 404 = 驻留超时/被抢占/节点重启过；409 = 同会话的另一个 run 正用着；
       // 401/403 = 凭据轮换过或归属对不上。四种都退回新建，**都不是错误**。
       logger.info('接管驻留沙盒未成功，本轮改用新沙盒', { leaseId: handle.leaseId, status: res.status })
@@ -449,7 +450,7 @@ export function createHttpSandbox({ config, logger }) {
     mode: config.sandbox.mode,
 
     /** 一次 run 一个 session；租约在第一次 exec 时才真正申请（除非能接管上一轮的） */
-    createSession({ runId, username, sessionKey = 'main' }) {
+    createSession({ runId, username, sessionKey = 'main', onLeaseConflict }) {
       const session = {
         leaseId: null, leaseToken: '', workerBase: null, runId, username, keepalive: null, features: {},
         /** 这一轮里浏览器上下文是不是活的（本轮开过，或从上一轮接管过来时就开着） */
@@ -467,6 +468,8 @@ export function createHttpSandbox({ config, logger }) {
       const claim = parkEnabled
         ? sticky.claim({ username, sessionKey, runId })
         : { owner: false, handle: null }
+
+      if (parkEnabled && !claim.owner) onLeaseConflict?.()
 
       /** 把一个租约（新申请的或接管来的）装到 session 上 */
       function adopt(lease) {
@@ -521,7 +524,7 @@ export function createHttpSandbox({ config, logger }) {
          */
         async resume() {
           if (!claim.handle) return null
-          const lease = await attachLease(claim.handle, { runId, username })
+          const lease = await attachLease(claim.handle, { runId, username, onLeaseConflict })
           if (!lease) {
             // 句柄作废了。清掉内容但**保留认领权**：本轮走正常新建，结束时
             // 照样可以驻留 —— 让出键的话，那个新驻留的租约就没人认领了。

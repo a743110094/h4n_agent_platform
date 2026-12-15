@@ -62,6 +62,9 @@ cp .env.example .env.dev
 #   CONSOLE_USERS=admin:changeme
 npm run dev
 
+# 改前端要看热更新：换成 npm run dev:all（后端 --watch + Vite HMR），开 http://127.0.0.1:5273
+# 只跑后端时，页面仍是 web/dist 的上一次产物，改完源码得 npm run web:build
+
 # Open http://127.0.0.1:8787 (default login: admin / changeme)
 ```
 
@@ -208,7 +211,11 @@ When `NODE_ENV=production`, the following are **enforced at startup** (the proce
 
 ## Configuration
 
-All configuration is via environment variables, validated at startup. Invalid configuration causes the process to exit with code 2.
+**Admin → System settings** manages runtime policies: registration and login limits, SMTP, artifacts, MCP, memory, projects, agents, cron, request and run limits, usage display, and model behavior. PostgreSQL overrides environment defaults; unset keys use the environment, then the built-in default. Changes take effect on the saving instance immediately. Other instances check the settings revision every 5 seconds; all instances reload the full configuration every 5 minutes. An unsuccessful refresh keeps the last valid configuration. Initial load must succeed before the server starts accepting requests.
+
+Use **Refresh cache** to reload immediately and inspect the active revision, load time and value sources. Sensitive settings require `LLM_CONFIG_SECRET` when saved; the console never returns plaintext. Clearing a secret also suppresses its environment fallback. Restoring a non-secret setting writes the current deployment default. Database connection, signing/encryption keys, mail transport, sandbox topology and other startup security settings stay in deployment configuration.
+
+When rolling back to a version that predates runtime settings, copy any required runtime values back into the environment before deploying it. Keep the PostgreSQL migration applied; the old version ignores the new settings.
 
 You can also use a `.env` file (reads `<cwd>/.env` by default, or set `ENV_FILE=<path>`). **Real environment variables always take precedence over the file.**
 
@@ -228,6 +235,9 @@ See [`.env.example`](.env.example) for the complete annotated reference.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `MCP_ENABLED` | `0` | Enable the administrator-managed MCP catalog (streamable HTTP). Grant full HTTPS endpoints via SQL in `connector_allowed_urls(url)` before enabling (empty table denies all). Only explicitly bound agent versions can use enabled entries; generic chat has no MCP tools. |
+| `MCP_MAX_SERVERS` | `10` | Maximum servers in the shared catalog |
+| `MCP_STARTUP_WAIT_MS` | `10000` | MCP startup wait budget in milliseconds |
 | `MEMORY_ENABLED` | `1` | Long-term cross-session memory |
 | `PROJECTS_ENABLED` | `1` | Project-based session grouping with instructions |
 | `SESSION_AUTO_TITLE` | `1` | Let the model name each conversation on its first turn (once per session) |

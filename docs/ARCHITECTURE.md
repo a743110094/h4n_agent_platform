@@ -1,5 +1,15 @@
 # 架构
 
+## 管理员 MCP 目录与 Agent 绑定
+
+服务配置在 PostgreSQL `mcp_servers` 表，每台一行；`mcp_catalog_revision` 的单例行保存整份目录的乐观锁版本。已有全局 KV 配置只作为迁移源，不再读写。升级时先暂停旧版目录写入，备份，再运行 `prisma migrate deploy` 并部署新版本；确认 ID、目录版本与行数后开放写入。恢复写入后不可直接切回读取旧 KV 的代码。
+
+管理员在「连接器」页面通过 `/v1/admin/connectors` 维护带版本的目录，在 `/v1/admin/connector-allowed-urls` 逐条管理端点授权。即使运行时关闭，也可查看和维护配置；这不会开启出站连接。旧接口 `/v1/admin/mcp` 仍要求启用 MCP。配置按唯一机器标识 `code` 索引，显示名称 `name` 可重复。认证头读出时脱敏。新建条目默认私有，`owner_id` 取经认证的创建者账号，不接受客户端指定。旧条目迁为公共且归属为空，只有显式认领才可转私有。升级时应先停止旧版本服务，避免旧运行时绕过新增可见范围。
+
+`/v1/mcp/catalog` 仅返回已启用、且是公共或归属当前账号的服务摘要（ID、名称、Code、说明、可见性）。Agent 快照只存绑定 ID；保存绑定时校验权限，每轮连接前按当前账号重新筛选。即使知道条目 ID，其他账号也不能发现、绑定或调用私有服务。通用聊天和未绑定 Agent 不连接；停用、删除或收回公共权限在下一轮生效。
+
+`MCP_ENABLED=0` 默认关闭；启用后仍限数据库表 `connector_allowed_urls` 明列的完整 HTTPS 端点（空表不放行）。升级时须手动登记仍需授权的地址，已有服务器不会自动获准。例如：`INSERT INTO connector_allowed_urls (url) VALUES ('https://docs.example.com/mcp') ON CONFLICT DO NOTHING`；撤销用 `DELETE FROM connector_allowed_urls WHERE url = 'https://docs.example.com/mcp'`。不支持 stdio、OAuth 或旧版 SSE 传输。仅接受字面量 Authorization / X-API-Key，拒绝重定向。完整端点白名单不锁定 DNS：启用前必须用出站网络策略阻断内网、IPv6 保留地址和云元数据，否则保持关闭。
+
 ## 一句话
 
 **控制面 + 无状态 agent 服务（本项目，固定副本）+ 固定沙盒池。**
@@ -27,7 +37,7 @@
          src/credentials/         Credential Broker（现为透传，将来代持）
          src/sessions/            会话存储（MySQL，按 username 强隔离；列表 keyset 翻页）
          src/persistence/         结构化存储（MySQL：通用 KV + 文档 + 作品正文 + 用量台账）
-         src/memory/              长期记忆 MEMORY.md（个人 / 项目两个作用域）
+         src/memory/              记忆管理 MEMORY.md（个人 / 项目 / 会话三个作用域）
          src/projects/            项目：会话分组 + 项目级指令与记忆
          src/artifacts/           作品：助手产出的成品，带版本，独立于对话正文
          src/cron/                定时任务：排期解析 · 存储 · 调度（多副本安全）

@@ -14,11 +14,12 @@ import { parseUsers, verifyToken } from './password-auth.js'
  *   有它就以库里的账号为准；没有（比如某些单测）才退回 CONSOLE_USERS 的明文比对。
  */
 export function createIdentityResolver({ config, logger, users = null }) {
+  const usesJwt = config.auth.mode === 'password' || config.auth.oidc?.enabled
   const passwordUsers = config.auth.mode === 'password' ? parseUsers(config.auth.password.users) : null
-  const passwordSecret = config.auth.mode === 'password'
+  const passwordSecret = usesJwt
     ? (config.auth.password.sessionSecret || config.platform.fallbackCookie || `auto-${Date.now()}-${Math.random()}`)
     : ''
-  if (config.auth.mode === 'password' && !config.auth.password.sessionSecret) {
+  if (usesJwt && !config.auth.password.sessionSecret) {
     logger.warn('SESSION_SECRET 未配置，使用自动生成的密钥（进程重启后所有会话失效）')
   }
 
@@ -29,7 +30,7 @@ export function createIdentityResolver({ config, logger, users = null }) {
       return { username, credential: '', credentialSource: 'X-Username 头', verified: false }
     }
 
-    if (config.auth.mode === 'password') return resolveByPassword(req)
+    if (config.auth.mode === 'password' || config.auth.oidc?.enabled) return resolveByPassword(req)
 
     throw Errors.unauthenticated('不支持的认证模式')
   }

@@ -1,10 +1,10 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import SidePanel from '@/components/SidePanel.vue'
-import { askConfirm, askText } from '@/lib/dialog.js'
+import McpBindings from '@/components/McpBindings.vue'
+import { askConfirm } from '@/lib/dialog.js'
 import {
-  closePanel, createAgent, currentAgent, deleteAgent, loadAgent, saveAgent, state,
+  deleteAgent, loadAgent, saveAgent, state,
 } from '@/stores/app.js'
 import { TOOL_LABELS } from '@/modules/chat/tools.js'
 
@@ -21,14 +21,29 @@ const saving = ref(false)
 const note = ref('')
 const noteWarn = ref(false)
 
-const form = ref({ name: '', description: '', systemPrompt: '', skills: [], tools: [] })
+const form = ref(null)
+const lists = [
+  { key: 'starterPrompts', label: '起始提示词（按显示顺序，最多 5 条）' },
+  { key: 'knowledgeBaseIds', label: '知识库 ID（不授予访问权限）' },
+]
+const codePoints = text => [...text].length
+const welcomeLength = computed(() => codePoints(form.value?.welcomeWords || ''))
+const domain = computed(() => form.value?.domain.trim() ?? '')
+const tags = computed(() => form.value?.tags.map(tag => tag.trim()) ?? [])
+const valid = computed(() => form.value && welcomeLength.value <= 200 && codePoints(domain.value) <= 24
+  && tags.value.length <= 5 && tags.value.every(tag => tag && codePoints(tag) <= 12)
+  && lists.every(({ key }) => form.value[key].every(item => item.trim())))
+let readId = 0
+onBeforeUnmount(() => { readId++ })
 
-const agentId = computed(() => state.agentId)
+const props = defineProps({ agentId: { type: String, required: true } })
+const emit = defineEmits(['done'])
+const agentId = computed(() => props.agentId)
 const isHistorical = computed(() => Boolean(viewVersion.value) && viewVersion.value !== loaded.value?.currentVersion)
 
 /** 这一版能选回去的版本号。新→旧，当前那一版排在最前 */
 const versions = computed(() => {
-  const head = currentAgent()
+  const head = state.agents.find(agent => agent.id === props.agentId)
   const top = head?.currentVersion || loaded.value?.currentVersion || 1
   return Array.from({ length: top }, (_, index) => top - index)
 })
@@ -51,8 +66,11 @@ const toolOptions = Object.entries(TOOL_LABELS)
   .map(([name, label]) => ({ name, label }))
 
 async function reload(version) {
+  const request = ++readId
+  loaded.value = null
   if (!agentId.value) return
-  const record = await loadAgent(agentId.value, version)
+  const record = await loadAgent(agentId.value, version || undefined)
+  if (request !== readId) return
   if (!record) {
     // 那一版被清理了（服务端只留最近若干版）。退回当前版本，并说清楚为什么
     if (version) {
@@ -63,23 +81,32 @@ async function reload(version) {
     return
   }
   loaded.value = record
-  viewVersion.value = version || 0
+  viewVersion.value = record.version || version || 0
   form.value = {
+    domain: record.domain ?? '',
+    tags: [...(record.tags ?? [])],
+    welcomeWords: record.welcomeWords ?? '',
+    starterPrompts: [...(record.starterPrompts ?? [])],
+    knowledgeBaseIds: [...(record.knowledgeBaseIds ?? [])],
     name: record.name || '',
     description: record.description || '',
     systemPrompt: record.systemPrompt || '',
     skills: [...(record.skills || [])],
+    mcpServerIds: [...(record.mcpServerIds || [])],
     tools: [...(record.tools || [])],
   }
 }
 
 // 选中换了 / 面板每次打开都重新取：列表里只有头记录，正文得单独拿
-watch(() => state.panel, (panel) => {
-  if (panel !== 'agent') return
+watch(agentId, () => {
   note.value = ''
   noteWarn.value = false
   reload(0)
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
+
+function moveUp(list, index) {
+  list.splice(index - 1, 0, ...list.splice(index, 1))
+}
 
 function toggle(list, name) {
   const index = list.indexOf(name)
@@ -89,75 +116,61 @@ function toggle(list, name) {
 
 async function onSave() {
   const head = loaded.value
-  if (!head) return
+  if (!head || saving.value || isHistorical.value || !valid.value) return
+  const request = readId
   saving.value = true
   note.value = ''
   try {
     const result = await saveAgent(head.id, {
+      domain: domain.value,
+      tags: tags.value,
+      welcomeWords: form.value.welcomeWords,
+      starterPrompts: [...form.value.starterPrompts],
+      knowledgeBaseIds: [...form.value.knowledgeBaseIds],
       name: form.value.name.trim(),
       description: form.value.description.trim(),
       systemPrompt: form.value.systemPrompt,
       skills: form.value.skills,
+      mcpServerIds: form.value.mcpServerIds,
       tools: form.value.tools,
     }, head.currentVersion)
 
+    if (request !== readId) return
     if (result.conflict) {
       /**
        * 别人先改了。**不自动合并也不自动重试** —— 那等于把对方刚写的内容盖掉。
        * 重新载入最新版，让用户看清之后再决定要不要重新改一遍。
        */
-      note.value = `这个 agent 已被别处改成第 ${result.currentVersion} 版，已载入最新内容，请确认后重新保存`
+      note.value = `这个智能体应用已被别处改成第 ${result.currentVersion} 版，已载入最新内容，请确认后重新保存`
       noteWarn.value = true
       await reload(0)
       return
     }
     if (!result.ok) return
-    await reload(0)
-    note.value = '已保存为新版本'
-    noteWarn.value = false
+    emit('done')
   } finally {
     saving.value = false
   }
-}
-
-async function onNew() {
-  const name = await askText({
-    title: '新建 agent',
-    message: 'agent 是一个角色：一段系统提示 + 它带的技能与工具。新建之后，新对话就能选它。',
-    label: 'agent 名称',
-    placeholder: '例如：问数助手',
-    confirmText: '创建',
-  })
-  if (!name) return
-  await createAgent(name)
-  reload(0)
 }
 
 async function onDelete() {
   const head = loaded.value
   if (!head) return
   const ok = await askConfirm({
-    title: `删除 agent「${head.name}」`,
-    message: '这个 agent 的所有历史版本都会被删除，此操作不可恢复。\n用它开过的对话不会被删除，但会退回通用 agent。',
+    title: `删除智能体应用「${head.name}」`,
+    message: '这个智能体应用的所有历史版本都会被删除，此操作不可恢复。\n用它开过的对话不会被删除，但会退回通用智能体应用。',
     confirmText: '删除',
     danger: true,
   })
   if (!ok) return
-  await deleteAgent(head.id)
-  closePanel()
+  if (await deleteAgent(head.id)) emit('done')
 }
 </script>
 
 <template>
-  <SidePanel title="Agent（带专长的角色）">
-    <div v-if="!agentId" class="empty">
-      <p class="panel-note">
-        还没有选中 agent。新建一个之后，新对话就会带上它的角色、技能与工具。
-      </p>
-      <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
-    </div>
-
-    <div v-else-if="!loaded" class="empty">
+  <section class="agent-editor" aria-label="编辑智能体应用">
+    <h2>编辑智能体应用</h2>
+    <div v-if="!loaded" class="empty">
       <p class="panel-note">正在读取…</p>
     </div>
 
@@ -190,6 +203,34 @@ async function onDelete() {
         <input v-model="form.description" type="text" placeholder="可选" :disabled="isHistorical" />
       </label>
 
+      <label class="field">
+        <span>欢迎语（{{ welcomeLength }} / 200 字）</span>
+        <textarea v-model="form.welcomeWords" rows="2" :disabled="isHistorical" />
+      </label>
+      <div v-for="list in lists" :key="list.key" class="field">
+        <span>{{ list.label }}</span>
+        <div v-for="(_, i) in form[list.key]" :key="i" class="starter-row">
+          <textarea v-model="form[list.key][i]" rows="1" :aria-label="`${list.label} ${i + 1}`" :disabled="isHistorical" />
+          <button v-if="!isHistorical && list.key === 'starterPrompts'" type="button" class="ghost-btn" :disabled="!i" @click="moveUp(form.starterPrompts, i)">上移</button>
+          <button v-if="!isHistorical" type="button" class="ghost-btn" @click="form[list.key].splice(i, 1)">移除</button>
+        </div>
+        <button v-if="!isHistorical" type="button" class="ghost-btn" :disabled="list.key === 'starterPrompts' && form.starterPrompts.length >= 5" @click="form[list.key].push('')">添加</button>
+      </div>
+
+      <label class="field">
+        <span>业务领域（{{ codePoints(domain) }} / 24 字）</span>
+        <input v-model="form.domain" type="text" placeholder="可选" :disabled="isHistorical" />
+      </label>
+      <div class="field">
+        <span>专长标签（最多 5 个，每个 1–12 字）</span>
+        <div v-for="(_, i) in form.tags" :key="i" class="starter-row">
+          <input v-model="form.tags[i]" type="text" :aria-label="`专长标签 ${i + 1}`" :disabled="isHistorical" />
+          <button v-if="!isHistorical" type="button" class="ghost-btn" :aria-label="`移除标签 ${i + 1}`" @click="form.tags.splice(i, 1)">移除</button>
+        </div>
+        <button v-if="!isHistorical" type="button" class="ghost-btn" :disabled="form.tags.length >= 5" @click="form.tags.push('')">添加标签</button>
+      </div>
+
+      <McpBindings v-model="form.mcpServerIds" :disabled="isHistorical" />
       <label class="field grow">
         <span>角色提示（每一轮都进系统提示）</span>
         <textarea
@@ -200,7 +241,7 @@ async function onDelete() {
       </label>
 
       <div class="field">
-        <span>带的技能（一个都不勾 = 这个 agent 不带任何技能）</span>
+        <span>带的技能（一个都不勾 = 这个智能体应用不带任何技能）</span>
         <div class="chips">
           <button
             v-for="skill in skillOptions"
@@ -236,30 +277,29 @@ async function onDelete() {
       </div>
     </template>
 
-    <template #footer>
-      <template v-if="!agentId">
-        <button type="button" class="primary-btn" @click="onNew">新建 agent</button>
-      </template>
-      <template v-else-if="loaded">
+    <footer>
+      <button type="button" class="ghost-btn" :disabled="saving" @click="emit('done')">取消</button>
+      <template v-if="loaded">
         <button
           v-if="!isHistorical"
           type="button"
           class="primary-btn"
-          :disabled="saving"
+          :disabled="saving || !valid"
           @click="onSave"
         >
           {{ saving ? '保存中…' : '保存为新版本' }}
         </button>
         <button v-else type="button" class="primary-btn" @click="reload(0)">回到当前版本</button>
         <span class="spacer" />
-        <button type="button" class="ghost-btn" @click="onNew">新建</button>
         <button type="button" class="ghost-btn danger" @click="onDelete">删除</button>
       </template>
-    </template>
-  </SidePanel>
+    </footer>
+  </section>
 </template>
 
 <style scoped>
+.agent-editor { display: grid; gap: 16px; max-width: 760px; }
+footer { display: flex; flex-wrap: wrap; gap: 8px; }
 .empty {
   display: flex;
   flex-direction: column;
@@ -326,6 +366,8 @@ async function onDelete() {
   line-height: 1.65;
   resize: none;
 }
+.starter-row { display: flex; gap: 6px; }
+.field:not(.grow) textarea { min-height: 0; resize: vertical; }
 .field input:focus,
 .field textarea:focus {
   border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--border));

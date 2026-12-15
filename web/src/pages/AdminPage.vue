@@ -1,15 +1,21 @@
 <script setup>
-import { computed, ref } from 'vue'
-
+import { computed, ref, watch } from 'vue'
+import RunDiagnostics from '@/components/RunDiagnostics.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
+import { diffBeforeAfter, formatAuditDuration } from '@/lib/audit.js'
 import { askConfirm } from '@/lib/dialog.js'
 import {
+  canManageAgentMarket, useAdminAgentMarket,
   closeAdmin, createGroup, createModel, createUser, deleteGroup, deleteModel,
   loadMoreGroups, loadMoreModels, loadMoreUsage, loadMoreUsers, openUsageRow,
-  refreshGroups, refreshModels, refreshUsage, refreshUsers, resetUserPassword, setAdminTab,
+  refreshAdminMenu, refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings,
+  resetUserPassword, saveSetting, clearSetting, resetSetting, testSettingsEmail, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
   setUserSearch, state, updateGroup, updateModel,
+  moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
+  refreshAudit, setAuditMode, setAuditPage, setAuditFilter, submitAuditFilters, resetAuditFilters,
+  openAuditDetail,
 } from '@/stores/app.js'
 
 /**
@@ -41,7 +47,187 @@ import {
  * 两者在**模型的可用范围**那一格上交汇。
  */
 
+const { market, refresh: refreshMarket } = useAdminAgentMarket()
+const settingDrafts = ref({})
+const settingTestEmail = ref('')
+watch(() => state.adminTab, () => { settingDrafts.value = {} })
+const settingGroups = computed(() => {
+  const groups = new Map()
+  for (const item of state.adminSettings) {
+    if (!groups.has(item.module)) groups.set(item.module, [])
+    groups.get(item.module).push(item)
+  }
+  return Array.from(groups)
+})
+const settingsLocked = computed(() => state.adminSettingsLoading || state.adminSettingsBusy)
+const draftValue = item => settingDrafts.value[item.code] ?? (item.secret ? '' : item.value)
+function canSave(item) {
+  const draft = settingDrafts.value[item.code]
+  return draft !== undefined && draft !== String(item.value) && (!item.secret || Boolean(draft.trim()))
+}
+function settingInputProps(item) {
+  return {
+    min: item.min ?? undefined,
+    max: item.max ?? undefined,
+    maxlength: item.maxLength ?? undefined,
+    placeholder: item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : undefined,
+  }
+}
+async function submitClear(item) {
+  const ok = await askConfirm({ title: `清除 ${item.code}`, message: '将清除已保存的配置值。', confirmText: '清除', danger: true })
+  if (ok && await clearSetting(item.code)) delete settingDrafts.value[item.code]
+}
+async function submitTestEmail() {
+  if (await testSettingsEmail(settingTestEmail.value)) settingTestEmail.value = ''
+}
+async function submitSetting(item) {
+  if (!canSave(item) || settingsLocked.value) return
+  const draft = settingDrafts.value[item.code]
+  if (await saveSetting(item.code, draft)) delete settingDrafts.value[item.code]
+}
+async function confirmResetSetting(item) {
+  const ok = await askConfirm({ title: `恢复 ${item.code}`, message: '当前配置将替换为默认值。', confirmText: '恢复默认', danger: true })
+  if (ok && await resetSetting(item.code)) delete settingDrafts.value[item.code]
+}
+
+const lookup = ref('')
+const selectedRun = ref('')
 const me = computed(() => state.account?.username || '')
+
+/* ═══════════════ 审计台账 ═══════════════ */
+
+/**
+ * 审计页的两个子页签、以及四种映射表（对象类型 / 操作类型 / 任务类型 / 运行状态）。
+ *
+ * 「未知值回退原始字符串」是**有意的**：后端以后加一个 objectType，界面上应该显示
+ * `agent_role` 这种原始值，好让人一眼看出是多了一个新类型；
+ * 显示成「未知」的话，那件事看起来就像是一个前端 bug。
+ */
+const AUDIT_MODES = [
+  { key: 'operations', label: '管理操作' },
+  { key: 'taskRuns', label: '任务运行' },
+  { key: 'settings', label: '系统配置' },
+]
+const AUDIT_OBJECT_TYPES = {
+  account: '账号',
+  account_role: '账号角色',
+  account_status: '账号状态',
+  account_group: '账号分组',
+  group_quota: '分组额度',
+}
+const AUDIT_OPERATION_ACTIONS = {
+  role_change: '改角色',
+  disable: '禁用',
+  enable: '启用',
+  group_change: '改分组',
+  quota_change: '改额度',
+}
+const AUDIT_TASK_TYPES = { scheduled: '定时', cloud: '云端' }
+const AUDIT_RUN_STATUS = { success: '成功', failed: '失败' }
+
+/**
+ * 系统配置变更（`admin.settings.*`，来自 PR #22 的写入点）。
+ *
+ * 这些事件走的是 ap_audit_event（"谁调了哪个接口"），不是台账那两张表 ——
+ * 所以它们的 action 是 `admin.settings.write` 这种**接口式**名字，
+ * 与 operations 的 `role_change` 不是同一套词表，两张映射表不能合并。
+ *
+ * 键名带 `admin.settings.` 前缀是服务端写入时的原值（见
+ * src/http/routes/accounts.js 里 `/v1/admin/settings*` 那几条 record）。
+ * 少写一个键的后果是界面显示原始字符串 —— 那是刻意的回退，不是漏配。
+ */
+const AUDIT_SETTINGS_ACTIONS = {
+  'admin.settings.write': '修改配置项',
+  'admin.settings.reset': '恢复配置默认值',
+  'admin.settings.clear': '清除敏感配置',
+  'admin.settings.refresh': '刷新配置缓存',
+  'admin.settings.test_email': '发送测试邮件',
+}
+/** 结果列：ap_audit_event 的 result 取值比台账多一种 denied */
+const AUDIT_RESULTS = { success: '成功', failure: '失败', denied: '拒绝', error: '出错' }
+
+/** 未知值回退原始字符串（空值给 —）。四张表共用这一条口径 */
+function auditLabel(map, value) {
+  if (!value) return '—'
+  return map[value] || value
+}
+
+const auditMode = computed(() => (['operations', 'taskRuns', 'settings'].includes(state.adminAuditMode) ? state.adminAuditMode : 'operations'))
+const auditFilters = computed(() => state.adminAuditFilters[auditMode.value])
+const auditItems = computed(() => state.adminAuditItems[auditMode.value] || [])
+const auditTotal = computed(() => state.adminAuditTotal[auditMode.value] || 0)
+const auditPage = computed(() => state.adminAuditPage[auditMode.value] || 1)
+const auditLoading = computed(() => Boolean(state.adminAuditLoading[auditMode.value]))
+const auditNote = computed(() => state.adminAuditNote[auditMode.value])
+const auditNoteWarn = computed(() => Boolean(state.adminAuditNoteWarn[auditMode.value]))
+const auditDetail = computed(() => state.adminAuditDetail[auditMode.value] || {})
+/**
+ * 系统配置模式的"下一页"靠哨兵条数推断（旧接口没有 total），
+ * 另两种靠 total 算总页数。两种口径都收在这一对计算属性里，模板只读它们。
+ */
+const auditHasNext = computed(() => (auditMode.value === 'settings'
+  ? Boolean(state.adminAuditHasNext.settings)
+  : auditPage.value < auditPages.value))
+const auditPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / (state.adminAuditPageSize || 20))))
+
+function auditIsOpen(mode, id) {
+  return state.adminAuditOpen === `${mode}:${id}`
+}
+
+/** 这一行的详情是不是正在取。按条判断 —— 一个全局布尔会在展开另一行时错报 */
+function auditDetailBusy(mode, id) {
+  return state.adminAuditDetailLoading === `${mode}:${id}`
+}
+
+/**
+ * 详情里的 before/after 对照。排序与合并键那一套在 lib/audit.js 里（有单测），
+ * 这里只负责把值写成人能读的样子。
+ */
+function auditDiff(detail) {
+  return diffBeforeAfter(detail?.before, detail?.after)
+}
+
+/**
+ * 一个值怎么显示：`null` / 缺省是 `—`（接口用它表示"不适用"），
+ * 对象与数组走 JSON —— 直接插值会得到 `[object Object]`，那等于没显示。
+ */
+function auditValue(value) {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  if (value === '') return '—'
+  return String(value)
+}
+
+/** 对象列：有名字用名字，没有就退回 id（两者都可能空） */
+function auditObjectName(item) {
+  return item?.objectName || item?.objectId || '—'
+}
+
+/** 触发者：优先记下的人名，没有就用触发方式（定时 / 手动 / 云端调度） */
+function auditTrigger(item) {
+  return item?.operatorName || item?.triggeredBy || '—'
+}
+
+/**
+ * 系统配置事件的 `metadata` → 逐字段行。
+ *
+ * 排序固定按字段名，同一份记录两次展开不会因为对象键顺序不同而跳。
+ * `metadata` 可能不是对象（老记录 / 别的写入点塞了字符串），那时当作没有。
+ */
+function auditMetaRows(item) {
+  const meta = item?.metadata
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return []
+  return Object.keys(meta).sort().map(field => ({ field, value: meta[field] }))
+}
+
+function auditPageJump(delta) {
+  return setAuditPage(auditPage.value + delta)
+}
+
+/** 筛选控件统一走这里：文本按键（250ms 防抖在 store 里），下拉与时间立即请求 */
+function onAuditFilter(key, value) {
+  return setAuditFilter(auditMode.value, key, value)
+}
 
 /**
  * 表里显示的那些行。
@@ -569,6 +755,10 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
+        <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
+        <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
+        <button type="button" :class="{ on: state.adminTab === 'settings' }" @click="setAdminTab('settings')">系统设置</button>
+        <button type="button" :class="{ on: state.adminTab === 'menu' }" @click="setAdminTab('menu')">菜单</button>
       </nav>
 
       <!--
@@ -585,7 +775,10 @@ function partialNote(row) {
       <span v-else-if="state.adminTab === 'groups'" class="head-count">
         {{ state.adminGroupTotal }} 个分组 · {{ state.adminUngrouped }} 人无分组
       </span>
-      <span v-else-if="state.adminUsage?.enabled" class="head-count">
+      <span v-else-if="state.adminTab === 'menu'" class="head-count">
+        {{ state.adminMenu.filter((item) => item.enabled).length }} 项显示 · 共 {{ state.adminMenu.length }} 项
+      </span>
+      <span v-else-if="state.adminTab === 'usage' && state.adminUsage?.enabled" class="head-count">
         合计 {{ formatTokens(state.adminUsage.total.tokens) }} tokens · {{ listedNote }}
       </span>
 
@@ -601,7 +794,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="state.adminTab !== 'groups'" class="search">
+        <div v-if="!['groups', 'audit', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search">
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -638,9 +831,12 @@ function partialNote(row) {
           type="button"
           class="icon-btn"
           title="刷新"
-          @click="state.adminTab === 'usage' ? refreshUsage()
+          :disabled="state.adminTab === 'settings' ? settingsLocked : state.adminTab === 'market' && (!canManageAgentMarket() || market.busy)"
+          @click="state.adminTab === 'market' ? refreshMarket() : state.adminTab === 'usage' ? refreshUsage()
             : state.adminTab === 'models' ? refreshModels()
-              : state.adminTab === 'groups' ? refreshGroups() : refreshUsers()"
+              : state.adminTab === 'groups' ? refreshGroups() : state.adminTab === 'audit' ? refreshAudit()
+                : state.adminTab === 'settings' ? refreshSettings({ reloadCache: true })
+                  : state.adminTab === 'menu' ? refreshAdminMenu() : refreshUsers()"
         >
           <AppIcon name="refresh" :size="16" />
         </button>
@@ -655,12 +851,394 @@ function partialNote(row) {
         </button>
       </div>
     </header>
+    <details class="admin-diagnostics">
+      <summary>查询运行诊断</summary>
+      <form @submit.prevent="selectedRun = lookup.trim()">
+        <label>运行 ID <input v-model="lookup" required></label>
+        <button type="submit" :disabled="!lookup.trim()">查询</button>
+      </form>
+      <RunDiagnostics v-if="selectedRun" :key="selectedRun" :run-id="selectedRun" admin />
+    </details>
 
     <section class="ad-body">
-      <p v-if="state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
+      <p v-if="!['market', 'settings'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
 
       <!-- ══════════ 账号 ══════════ -->
-      <template v-if="state.adminTab === 'users'">
+      <template v-if="state.adminTab === 'market'">
+        <template v-if="canManageAgentMarket()">
+          <p v-if="market.error" role="alert" class="note warn">{{ market.error }} · 请刷新后重试</p>
+          <p v-if="market.busy" role="status" class="note">正在同步市场清单…</p>
+          <table v-if="market.agents.length" class="users">
+            <thead><tr><th>智能体</th><th>作者</th><th>市场精选</th></tr></thead>
+            <tbody><tr v-for="agent in market.agents" :key="agent.id">
+              <td>{{ agent.name }}</td><td>{{ agent.author || '平台' }}</td>
+              <td>
+                <button type="button" class="ghost-btn" :aria-label="`${agent.name}：市场精选`"
+                  :aria-pressed="!!agent.featured" :disabled="market.busy" @click="refreshMarket(agent)">
+                  {{ agent.featured ? '取消精选' : '设为精选' }}
+                </button>
+              </td>
+            </tr></tbody>
+          </table>
+          <p v-else-if="!market.busy && !market.error" class="note">暂无市场智能体</p>
+        </template>
+      </template>
+      <template v-else-if="state.adminTab === 'audit'">
+        <!--
+          两种台账而不是一张更宽的表：管理操作问的是"谁在什么时候改了什么"，
+          任务运行问的是"那一次定时/云端运行为什么失败"。筛选维度几乎不重叠
+          （一个按对象与操作类型，一个按任务与运行状态），硬合成一张表的话
+          两边的筛选项会互相变成噪声。
+        -->
+        <div class="ranges audit-modes" role="tablist" aria-label="审计台账类型">
+          <button
+            v-for="mode in AUDIT_MODES"
+            :key="mode.key"
+            type="button"
+            role="tab"
+            :class="{ on: auditMode === mode.key }"
+            :aria-selected="auditMode === mode.key"
+            @click="setAuditMode(mode.key)"
+          >{{ mode.label }}</button>
+        </div>
+
+        <p
+          v-if="auditNote"
+          :role="auditNoteWarn ? 'alert' : 'status'"
+          class="note"
+          :class="{ warn: auditNoteWarn }"
+        >{{ auditNote }}</p>
+        <p v-if="state.adminAuditDetailError" role="alert" class="note warn">{{ state.adminAuditDetailError }}</p>
+
+        <!-- ── 管理操作 ── -->
+        <template v-if="auditMode === 'operations'">
+          <form class="audit-filters" role="search" aria-label="管理操作筛选" @submit.prevent="submitAuditFilters('operations')">
+            <input
+              :value="auditFilters.operator"
+              type="search" aria-label="操作者" placeholder="操作者账号 / 姓名"
+              @input="onAuditFilter('operator', $event.target.value)"
+            />
+            <select :value="auditFilters.objectType" aria-label="对象类型" @change="onAuditFilter('objectType', $event.target.value)">
+              <option value="">全部对象类型</option>
+              <option v-for="(label, value) in AUDIT_OBJECT_TYPES" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <input
+              :value="auditFilters.object"
+              type="search" aria-label="对象" placeholder="对象 id 或名称"
+              @input="onAuditFilter('object', $event.target.value)"
+            />
+            <select :value="auditFilters.action" aria-label="操作类型" @change="onAuditFilter('action', $event.target.value)">
+              <option value="">全部操作类型</option>
+              <option v-for="(label, value) in AUDIT_OPERATION_ACTIONS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.startTime" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('startTime', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.endTime" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('endTime', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('operations')">重置</button>
+          </form>
+        </template>
+
+        <!-- ── 任务运行 ── -->
+        <template v-else-if="auditMode === 'taskRuns'">
+          <form class="audit-filters" role="search" aria-label="任务运行筛选" @submit.prevent="submitAuditFilters('taskRuns')">
+            <input
+              :value="auditFilters.taskId"
+              type="search" aria-label="任务 ID" placeholder="任务 ID"
+              @input="onAuditFilter('taskId', $event.target.value)"
+            />
+            <select :value="auditFilters.taskType" aria-label="任务类型" @change="onAuditFilter('taskType', $event.target.value)">
+              <option value="">全部任务类型</option>
+              <option v-for="(label, value) in AUDIT_TASK_TYPES" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <select :value="auditFilters.status" aria-label="运行状态" @change="onAuditFilter('status', $event.target.value)">
+              <option value="">全部状态</option>
+              <option v-for="(label, value) in AUDIT_RUN_STATUS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <input
+              :value="auditFilters.operator"
+              type="search" aria-label="操作者" placeholder="操作者账号 / 姓名"
+              @input="onAuditFilter('operator', $event.target.value)"
+            />
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.startTime" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('startTime', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.endTime" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('endTime', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('taskRuns')">重置</button>
+          </form>
+        </template>
+
+        <!-- ── 系统配置 ── -->
+        <template v-else>
+          <!--
+            这一种模式读的是旧 `/v1/admin/audit`（ap_audit_event），筛选键是
+            actor / action / from / to —— 与上面两套的 operator / startTime 不同名，
+            因为它们本来就不是同一条接口。硬套成一样的名字只会让人以为后端改了契约。
+          -->
+          <form class="audit-filters" role="search" aria-label="系统配置筛选" @submit.prevent="submitAuditFilters('settings')">
+            <input
+              :value="auditFilters.actor"
+              type="search" aria-label="操作者" placeholder="操作者账号"
+              @input="onAuditFilter('actor', $event.target.value)"
+            />
+            <select :value="auditFilters.action" aria-label="操作类型" @change="onAuditFilter('action', $event.target.value)">
+              <option value="">全部操作类型</option>
+              <option v-for="(label, value) in AUDIT_SETTINGS_ACTIONS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <label class="audit-time">
+              <span>开始</span>
+              <input :value="auditFilters.from" type="datetime-local" aria-label="开始时间" @change="onAuditFilter('from', $event.target.value)" />
+            </label>
+            <label class="audit-time">
+              <span>结束</span>
+              <input :value="auditFilters.to" type="datetime-local" aria-label="结束时间" @change="onAuditFilter('to', $event.target.value)" />
+            </label>
+            <button type="submit" class="primary-btn" :disabled="auditLoading">查询</button>
+            <button type="button" class="ghost-btn" :disabled="auditLoading" @click="resetAuditFilters('settings')">重置</button>
+          </form>
+          <p class="note muted">
+            记录的是管理接口调用（谁改了哪一项配置），不是配置项的前后值 ——
+            前后值只有账号 / 分组变更才落台账。
+          </p>
+        </template>
+
+        <p v-if="auditLoading && !auditItems.length" role="status" class="note"><span class="spinner" />加载中…</p>
+        <!--
+          失败时**不画"没有符合条件的记录"**：列表可能只是被清空过一次，
+          画出来就等于告诉管理员"这段时间真的什么都没发生"，而那是另一件事。
+          分页同理 —— 0 条的时候「第 1/1 页 · 共 0 条」看起来像一份取到的空结果。
+        -->
+        <template v-else-if="auditItems.length">
+          <!--
+            两套表共用一个 `<table>` 的样式，列按模式分开写：列头就是这一页要回答的问题，
+            共用一套的话「对象」那一列在任务运行里没有对应的东西。
+          -->
+          <table v-if="auditMode === 'operations'" class="users audit-table">
+            <thead><tr><th>时间</th><th>操作者</th><th>对象</th><th>操作类型</th><th>结果</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
+                  <td>{{ item.operatorName || item.operatorId || '—' }}</td>
+                  <td>
+                    <span class="name">{{ auditObjectName(item) }}</span>
+                    <span v-if="item.objectType" class="tag">{{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</span>
+                  </td>
+                  <td :title="item.action">{{ auditLabel(AUDIT_OPERATION_ACTIONS, item.action) }}</td>
+                  <td>{{ item.result || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('operations', item.id)"
+                      :aria-controls="`audit-detail-operations-${item.id}`"
+                      @click="openAuditDetail('operations', item.id)"
+                    >{{ auditIsOpen('operations', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('operations', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-operations-${item.id}`" colspan="6">
+                    <div class="audit-detail">
+                      <dl>
+                        <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                        <div><dt>操作者</dt><dd>{{ item.operatorName || '—' }}<span v-if="item.operatorId" class="muted">（{{ item.operatorId }}）</span></dd></div>
+                        <div><dt>对象</dt><dd>{{ auditObjectName(item) }} · {{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</dd></div>
+                        <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
+                      </dl>
+                      <p v-if="auditDetailBusy('operations', item.id)" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <table v-else-if="auditDetail[item.id]" class="users audit-diff">
+                        <thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
+                        <tbody>
+                          <tr v-for="row in auditDiff(auditDetail[item.id])" :key="row.field" :class="{ changed: row.before !== row.after }">
+                            <td class="mono">{{ row.field }}</td>
+                            <td class="mono">{{ auditValue(row.before) }}</td>
+                            <td class="mono">{{ auditValue(row.after) }}</td>
+                          </tr>
+                          <tr v-if="!auditDiff(auditDetail[item.id]).length">
+                            <td colspan="3" class="muted">这次操作没有可对照的字段值</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <p v-else class="note muted">详情尚未取到{{ state.adminAuditDetailError ? '，可再点一次「详情」重试' : '' }}。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+
+          <table v-else-if="auditMode === 'taskRuns'" class="users audit-table">
+            <thead><tr><th>开始时间</th><th>任务</th><th>状态</th><th>触发者</th><th>耗时</th><th>失败原因</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.startedAt) || '—' }}</td>
+                  <td>
+                    <span class="name">{{ item.taskName || item.taskId || '—' }}</span>
+                    <span class="tag">{{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</span>
+                  </td>
+                  <td :class="{ warnnum: item.status === 'failed' }">{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</td>
+                  <td>{{ auditTrigger(item) }}</td>
+                  <td class="time">{{ formatAuditDuration(item.durationMs) }}</td>
+                  <td class="audit-reason" :title="item.reason || ''">{{ item.reason || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('taskRuns', item.id)"
+                      :aria-controls="`audit-detail-taskRuns-${item.id}`"
+                      @click="openAuditDetail('taskRuns', item.id)"
+                    >{{ auditIsOpen('taskRuns', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('taskRuns', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-taskRuns-${item.id}`" colspan="7">
+                    <div class="audit-detail">
+                      <p v-if="auditDetailBusy('taskRuns', item.id)" role="status" class="note"><span class="spinner" />正在读取详情…</p>
+                      <template v-else-if="auditDetail[item.id]">
+                        <dl>
+                          <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                          <div><dt>任务 ID</dt><dd class="mono">{{ item.taskId || '—' }}</dd></div>
+                          <div><dt>运行 ID</dt><dd class="mono">{{ auditDetail[item.id].runId || item.runId || '—' }}</dd></div>
+                          <div><dt>任务名称</dt><dd>{{ item.taskName || '—' }} · {{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</dd></div>
+                          <div><dt>状态</dt><dd>{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</dd></div>
+                          <div><dt>触发者</dt><dd>{{ auditTrigger(item) }}</dd></div>
+                          <div><dt>错误码</dt><dd class="mono">{{ auditDetail[item.id].errorCode || '—' }}</dd></div>
+                          <div><dt>Trace ID</dt><dd class="mono">{{ auditDetail[item.id].traceId || '—' }}</dd></div>
+                          <div><dt>开始</dt><dd>{{ formatDateTime(item.startedAt) || '—' }}</dd></div>
+                          <div><dt>结束</dt><dd>{{ formatDateTime(item.finishedAt) || '—' }}</dd></div>
+                          <div><dt>耗时</dt><dd>{{ formatAuditDuration(item.durationMs) }}</dd></div>
+                        </dl>
+                        <p class="audit-reason-full">{{ auditDetail[item.id].reason || item.reason || '无失败原因记录' }}</p>
+                      </template>
+                      <p v-else class="note muted">详情尚未取到{{ state.adminAuditDetailError ? '，可再点一次「详情」重试' : '' }}。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+
+          <!--
+            系统配置：ap_audit_event 的一行。没有 before / after，也**没有详情接口** ——
+            旧接口一次就把整条记录回来了，展开只是把 metadata / ipAddress / requestId
+            这些列表里放不下的字段摊开，不发请求（见 stores/admin.js:openAuditDetail）。
+          -->
+          <table v-else class="users audit-table">
+            <thead><tr><th>时间</th><th>操作者</th><th>操作类型</th><th>对象</th><th>结果</th><th>IP 地址</th><th class="acts-col">详情</th></tr></thead>
+            <tbody>
+              <template v-for="item in auditItems" :key="item.id">
+                <tr>
+                  <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
+                  <td>{{ item.actor || '—' }}</td>
+                  <td :title="item.action">{{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</td>
+                  <td class="mono">{{ item.target || '—' }}</td>
+                  <td :class="{ warnnum: item.result && item.result !== 'success' }">{{ auditLabel(AUDIT_RESULTS, item.result) }}</td>
+                  <td class="mono">{{ item.ipAddress || '—' }}</td>
+                  <td class="acts-col">
+                    <button
+                      type="button" class="ghost-btn"
+                      :aria-expanded="auditIsOpen('settings', item.id)"
+                      :aria-controls="`audit-detail-settings-${item.id}`"
+                      @click="openAuditDetail('settings', item.id)"
+                    >{{ auditIsOpen('settings', item.id) ? '收起' : '详情' }}</button>
+                  </td>
+                </tr>
+                <tr v-if="auditIsOpen('settings', item.id)" class="audit-detail-row">
+                  <td :id="`audit-detail-settings-${item.id}`" colspan="7">
+                    <div class="audit-detail">
+                      <dl>
+                        <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
+                        <div><dt>操作者</dt><dd>{{ item.actor || '—' }}</dd></div>
+                        <div><dt>操作类型</dt><dd><span class="mono">{{ item.action }}</span> · {{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</dd></div>
+                        <div><dt>对象</dt><dd class="mono">{{ item.target || '—' }}</dd></div>
+                        <div><dt>结果</dt><dd>{{ auditLabel(AUDIT_RESULTS, item.result) }}</dd></div>
+                        <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
+                        <div><dt>IP 地址</dt><dd class="mono">{{ item.ipAddress || '—' }}</dd></div>
+                        <div><dt>Request ID</dt><dd class="mono">{{ item.requestId || '—' }}</dd></div>
+                      </dl>
+                      <table v-if="auditMetaRows(item).length" class="users audit-diff">
+                        <thead><tr><th>字段</th><th>值</th></tr></thead>
+                        <tbody>
+                          <tr v-for="row in auditMetaRows(item)" :key="row.field">
+                            <td class="mono">{{ row.field }}</td>
+                            <td class="mono">{{ auditValue(row.value) }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <p v-else class="note muted">这条记录没有附加字段。</p>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </template>
+        <p v-else-if="!auditLoading && !auditNoteWarn" class="empty">没有符合条件的记录。</p>
+
+        <!--
+          页码而不是游标：这两个接口是页码分页，所以「共 N 条」和「第 x/y 页」都是
+          服务端给的数，不是数当前这一页。加载中禁用翻页 —— 连点两下会跳过一页。
+
+          一次都没取到过（`auditLoaded` 为假）时不画它：那时候的 0 与 1/1 是状态初值，
+          不是服务端说的话。
+        -->
+        <div v-if="state.adminAuditLoaded[auditMode]" class="audit-pager">
+          <button type="button" class="ghost-btn" :disabled="auditLoading || auditPage <= 1" @click="auditPageJump(-1)">上一页</button>
+          <!--
+            系统配置那一种没有 total（旧接口是游标分页），所以只说"第 x 页"，
+            不编一个"共 N 条" —— 那会是一个下界，而读者会当成精确值。
+          -->
+          <span v-if="auditMode === 'settings'" class="muted">第 {{ auditPage }} 页</span>
+          <span v-else class="muted">第 {{ auditPage }} / {{ auditPages }} 页 · 共 {{ auditTotal }} 条</span>
+          <button type="button" class="ghost-btn" :disabled="auditLoading || !auditHasNext" @click="auditPageJump(1)">下一页</button>
+        </div>
+      </template>
+      <template v-else-if="state.adminTab === 'settings'">
+        <div v-if="state.adminSettingsLoading" role="status">加载中…</div>
+        <p v-if="state.adminSettingsNote" :role="state.adminSettingsNoteWarn ? 'alert' : 'status'" class="note" :class="{ warn: state.adminSettingsNoteWarn }">{{ state.adminSettingsNote }}</p>
+        <section v-if="state.adminSettingsMeta" class="settings-meta" aria-label="配置状态">
+          <span>修订 {{ state.adminSettingsMeta.revision || '—' }}</span>
+          <span>加载时间 {{ state.adminSettingsMeta.loadedAt ? formatDateTime(state.adminSettingsMeta.loadedAt) : '—' }}</span>
+          <span>刷新间隔 {{ state.adminSettingsMeta.refreshIntervalMs ?? '—' }} ms</span>
+          <span :class="{ warn: state.adminSettingsMeta.stale }">{{ state.adminSettingsMeta.stale ? '配置已过期' : '配置正常' }}</span>
+          <span v-if="state.adminSettingsMeta.lastError" class="warn">{{ state.adminSettingsMeta.lastError }}</span>
+        </section>
+        <div v-if="!settingsLocked && !state.adminSettingsNoteWarn && !state.adminSettings.length" class="note">暂无系统配置</div>
+        <fieldset v-for="[moduleName, items] in settingGroups" :key="moduleName" :disabled="settingsLocked" class="settings-grid">
+          <legend>{{ moduleName }}</legend>
+          <form v-for="item in items" :key="item.code" class="settings-row" @submit.prevent="submitSetting(item)">
+            <label class="settings-label" :for="`setting-${item.code}`">
+              <strong>{{ item.code }}</strong>
+              <span class="muted">{{ item.description || '' }}</span>
+              <span class="muted">来源：{{ item.source === 'db' ? '数据库' : item.source === 'env' ? '环境变量' : '默认值' }}</span>
+            </label>
+            <div class="settings-value">
+              <select v-if="item.type === 'bool' || item.type === 'enum'" :id="`setting-${item.code}`" :value="draftValue(item)" @change="settingDrafts[item.code] = $event.target.value">
+                <option v-for="v in item.type === 'bool' ? ['true', 'false'] : item.values" :key="v" :value="v">{{ item.type === 'bool' ? (v === 'true' ? '开' : '关') : v || '自动' }}</option>
+              </select>
+              <input v-else :id="`setting-${item.code}`" v-bind="settingInputProps(item)" :value="draftValue(item)" :type="item.secret ? 'password' : item.type === 'int' ? 'number' : 'text'" :autocomplete="item.secret ? 'new-password' : 'off'" :placeholder="item.secret && item.value ? '已配置，输入新值以替换' : item.maxItems ? `逗号分隔，最多 ${item.maxItems} 项` : ''" @input="settingDrafts[item.code] = $event.target.value" />
+              <button type="submit" class="ghost-btn" :aria-label="`保存 ${item.code}`" :disabled="!canSave(item)">保存</button>
+              <button v-if="item.secret" type="button" class="ghost-btn" :aria-label="`清除 ${item.code}`" @click="submitClear(item)">清除</button>
+              <button type="button" class="ghost-btn" :aria-label="`恢复 ${item.code} 默认值`" @click="confirmResetSetting(item)">恢复默认</button>
+            </div>
+          </form>
+        </fieldset>
+        <form class="settings-email" @submit.prevent="submitTestEmail">
+          <label for="settings-test-email">测试邮件收件地址</label>
+          <input id="settings-test-email" v-model="settingTestEmail" type="email" autocomplete="email" required placeholder="name@example.com" />
+          <button type="submit" class="primary-btn" :disabled="settingsLocked || !settingTestEmail.trim()">发送测试邮件</button>
+        </form>
+      </template>
+      <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
         <form v-if="creating" class="create" @submit.prevent="onCreate">
           <div class="create-row">
@@ -725,6 +1303,8 @@ function partialNote(row) {
           <thead>
             <tr>
               <th>用户名</th>
+              <th>昵称</th>
+              <th>外部 ID</th>
               <th>角色</th>
               <th>分组</th>
               <th>邮箱</th>
@@ -740,6 +1320,17 @@ function partialNote(row) {
                   <AppIcon name="user" :size="13" />{{ user.username }}
                   <span v-if="isMe(user)" class="tag me">这是你</span>
                 </td>
+                <!--
+                  昵称是独立的 nickname 字段（OIDC 的 nickname_claim 写的），
+                  不从 username 或 email 推导。非 OIDC 账号没有这个值，这里留空显示 —
+                  而不是拿 username 顶上去 —— 旁边那列已经是 username 了。
+                -->
+                <td>{{ user.nickname || '—' }}</td>
+                  外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的（默认 sub），
+                  给运维按 IdP 那边的 id 反查账号用。**不是** username 的副本，
+                  也不是绑定状态 oidcBinding.sub；非 OIDC 账号没有这个值，留空显示 —。
+                -->
+                <td class="mono muted">{{ user.oidcId || '—' }}</td>
                 <td>
                   <span v-if="user.role === 'admin'" class="tag admin">管理员</span>
                   <span v-else class="muted">普通用户</span>
@@ -1334,6 +1925,90 @@ function partialNote(row) {
         </button>
       </template>
 
+      <!-- ══════════ 界面菜单 ══════════ -->
+      <template v-else-if="state.adminTab === 'menu'">
+        <!--
+          这一页改的是**左下角那几行入口**，改完立刻对所有人生效（包括管理员自己）。
+
+          清单不能在这里增删 —— 每一项都对应界面里一段真东西（点下去去哪一页），
+          所以可配的只有“显不显示”和“排第几”（理由见 src/menu/store.js）。
+        -->
+        <p class="hint menu-note">
+          这些开关只管<b>画不画那个入口</b>，不管权限：藏起来不等于拦得住，
+          管理接口依旧每次都查角色。另外，本部署没启用的功能（比如没开长期记忆）
+          在这里也能看见，但它对谁都不显示 —— 标在下面那一行里。
+        </p>
+
+        <div v-if="state.adminMenuLoading && !state.adminMenu.length" class="empty">
+          <span class="spinner" />正在读取…
+        </div>
+
+        <ol v-else class="menu-list">
+          <li v-for="item in state.adminMenu" :key="item.id" class="menu-item" :class="{ off: !item.enabled }">
+            <!--
+              上移 / 下移。两头各自变灰，省得点了一个必然无效的东西。
+              判定走 moveTargetIndex：落点必须是**侧栏上真看得见的那一项** ——
+              本部署没有的功能、以及被关掉的项都不在侧栏里，跟它们换位在界面上
+              等于没动，而"点了没反应"会被当成按钮坏了。
+            -->
+            <div class="menu-order">
+              <button
+                type="button"
+                class="icon-btn"
+                title="上移"
+                :disabled="state.adminBusy || moveTargetIndex(state.adminMenu, item.id, -1) < 0"
+                @click="moveMenuItem(item, -1)"
+              >
+                <AppIcon name="arrow-up" :size="13" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                title="下移"
+                :disabled="state.adminBusy || moveTargetIndex(state.adminMenu, item.id, 1) < 0"
+                @click="moveMenuItem(item, 1)"
+              >
+                <AppIcon name="arrow-down" :size="13" />
+              </button>
+            </div>
+
+            <span class="menu-label"><AppIcon :name="item.icon" :size="15" />{{ item.label }}</span>
+
+            <span class="menu-hint">
+              {{ item.hint }}
+              <!--
+                本部署没启用 / 只有管理员能看：开关仍然画出来但置灰。
+                藏掉它的话，管理员会以为这一项被自己删了，
+                然后去找一个根本不存在的“添加菜单项”。
+              -->
+              <span v-if="!item.available" class="menu-unavailable">
+                {{ item.unavailableReason }}（开关不生效）
+              </span>
+            </span>
+
+            <label
+              class="switch"
+              :title="item.canHide ? '' : '这一项不能隐藏 —— 它是回到这个配置页的入口'"
+            >
+              <input
+                type="checkbox"
+                :checked="item.enabled"
+                :disabled="state.adminBusy || !item.available || !item.canHide"
+                @change="setMenuVisible(item, $event.target.checked)"
+              />
+              <span>{{ item.enabled ? '显示' : '隐藏' }}</span>
+            </label>
+          </li>
+        </ol>
+
+        <div class="menu-foot">
+          <p class="hint">顺序就是侧栏里的顺序。改完立刻生效（刷新页面也一样）。</p>
+          <button type="button" class="ghost-btn" :disabled="state.adminBusy" @click="resetMenu">
+            恢复默认
+          </button>
+        </div>
+      </template>
+
       <!-- ══════════ Token 用量 ══════════ -->
       <template v-else>
         <div v-if="(state.adminUsageLoading || !state.booted) && !state.adminUsage" class="empty">
@@ -1802,6 +2477,8 @@ function partialNote(row) {
 .scope .hint {
   flex: none;
 }
+.create textarea { resize: vertical; }
+.create textarea,
 .create input,
 .create select {
   padding: 7px 9px;
@@ -2019,6 +2696,147 @@ function partialNote(row) {
 }
 .empty.small {
   padding: 16px 0;
+  font-size: 12.5px;
+}
+
+/* ══════════ 审计台账 ══════════ */
+
+/* 子页签与用量页的时间窗同一个形状：也是"这一组里选一个" */
+.audit-modes {
+  align-self: flex-start;
+}
+
+/*
+  筛选条是一行能换行的表单，不是一排固定列：两个 datetime-local 天生就宽，
+  固定列在窄屏上会把它们挤成只看得见日期看不见时间。
+*/
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.audit-filters input,
+.audit-filters select {
+  height: 30px;
+  min-width: 150px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+.audit-filters input:focus,
+.audit-filters select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--brand-accent) 50%, var(--border));
+}
+.audit-filters .primary-btn,
+.audit-filters .ghost-btn {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+/* 「开始 / 结束」两字要留在控件上方：datetime-local 的占位是浏览器语言，不可靠 */
+.audit-time {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.audit-time input {
+  min-width: 190px;
+}
+
+/* 对象列里名字和类型标签并排，与账号表里"用户名 + 徽标"一致 */
+.audit-table .name {
+  display: inline;
+  margin-right: 6px;
+}
+
+/* 失败原因在列表里只占一行：全文在 title 和详情里 —— 一列被撑到十行的表格没法横向比较 */
+.audit-reason {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 展开的那一行不画上下边框：它属于上面那一行，中间断一道线看起来像另一条记录 */
+.audit-detail-row td {
+  padding: 0 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.audit-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 28%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--brand-accent) 4%, var(--background));
+}
+.audit-detail dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 6px 16px;
+  margin: 0;
+}
+.audit-detail dl > div {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.audit-detail dt {
+  flex: 0 0 76px;
+  color: var(--muted-foreground);
+}
+.audit-detail dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-detail .note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+/* 前后值对照：变了的那一行加粗，没变的照常 —— 一次改三个字段时，先看见的是那三个 */
+.audit-diff td {
+  max-width: 360px;
+  overflow-wrap: anywhere;
+}
+.audit-diff tr.changed td {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.audit-reason-full {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warning) 6%, var(--background));
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 翻页：与 .load-more 同一类低调控件，但两头各一个按钮，中间那句数在正中 */
+.audit-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px 0 2px;
+  font-size: 12.5px;
+}
+.audit-pager .ghost-btn {
+  padding: 5px 12px;
   font-size: 12.5px;
 }
 
@@ -2281,7 +3099,94 @@ function partialNote(row) {
   text-overflow: ellipsis;
 }
 
+/* ══════════ 界面菜单 ══════════ */
+
+.menu-note {
+  max-width: 720px;
+  margin-bottom: 14px;
+}
+/*
+  一行一个菜单项，不是一张表：这一页改的是"几行入口"，行与行之间要能一眼比出
+  先后（顺序本身就是可改的），而表格的列头在这里只有"开关"一个好写的。
+*/
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 820px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+/* 隐藏的那几行压暗，但**仍然可点**：灰得看不见的话，想把它打开的人会找不到它 */
+.menu-item.off .menu-label,
+.menu-item.off .menu-hint {
+  opacity: 0.5;
+}
+.menu-order {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+.menu-order .icon-btn {
+  height: 15px;
+  padding: 0 2px;
+}
+.menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 148px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.menu-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+/* "开了也不会出现"要单独一行且带颜色：它是这一页唯一一件"开关不生效"的事 */
+.menu-unavailable {
+  display: block;
+  margin-top: 2px;
+  color: var(--warning);
+}
+.menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 820px;
+  margin-top: 14px;
+}
+
 @media (max-width: 860px) {
+  .settings-row {
+    flex-direction: column;
+  }
+  .settings-label {
+    flex-basis: auto;
+  }
+  .settings-value {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .settings-email {
+    align-items: stretch;
+    flex-direction: column;
+  }
   .acts {
     flex-wrap: wrap;
   }
@@ -2320,5 +3225,78 @@ function partialNote(row) {
   .detail {
     grid-template-columns: 1fr;
   }
+}
+
+/* ── 系统设置 ── */
+.settings-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.settings-meta .warn,
+.settings-label .warn {
+  color: var(--danger, #b91c1c);
+}
+.settings-email {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-email label {
+  font-size: 13px;
+}
+.settings-email input {
+  flex: 1;
+  min-width: 0;
+}
+.settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--background);
+}
+.settings-label {
+  flex: 0 0 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-label strong {
+  font-size: 13px;
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+.settings-label .muted {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.settings-value {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-value input,
+.settings-value select {
+  flex: 1;
+  min-width: 0;
 }
 </style>

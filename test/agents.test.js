@@ -26,6 +26,42 @@ const makeStore = () => createAgentStore({
   logger: silentLogger,
 })
 
+test('market snapshots are owner-published, durable, and independently projected', async () => {
+  const agents = makeStore()
+  const created = await agents.create({ username: 'alice', name: 'Public', systemPrompt: 'secret',
+    starterPrompts: ['Example'], knowledgeBaseIds: ['private'], mcpServerIds: ['private'], skills: ['private'] })
+  const args = { username: 'alice', agentId: created.id, version: 1 }
+  const id = `market_${created.id}`
+  assert.deepEqual(await agents.listMarket(), [])
+  await assert.rejects(agents.publish({ ...args, username: 'bob' }), { status: 404 })
+  await assert.rejects(agents.publish({ ...args, version: 0 }), { status: 400 })
+  await assert.rejects(agents.publish({ ...args, version: 2 }), { status: 409 })
+  const card = await agents.publish(args)
+  assert.deepEqual(card, { id, sourceAgentId: created.id, author: 'alice', name: 'Public', description: '',
+    domain: '', tags: [], taskExample: 'Example', createdAt: created.createdAt, currentVersion: 1, featured: false })
+  await agents.update({ ...args, expectedVersion: 1, name: 'Draft' })
+  await testStorage.mapFor('agent_versions', 'alice').delete(`${created.id}@1`)
+  assert.deepEqual(await makeStore().listMarket(), [card])
+  const runtime = await agents.resolveForRun({ username: 'bob', agentId: id })
+  assert.equal(runtime.id, id)
+  assert.equal(runtime.systemPrompt, 'secret')
+  assert.deepEqual(runtime.knowledgeBaseIds, [])
+  await agents.setMarketFeatured({ id: '', featured: true })
+  await agents.setMarketFeatured({ id, featured: true })
+  assert.equal(await makeStore().presetFeatured(), true)
+  assert.deepEqual(await agents.publish({ ...args, version: 2 }), { ...card, name: 'Draft', currentVersion: 2, featured: true })
+  // Simulate a legacy cross-owner source ID collision, not just an absent private head.
+  for (const [collection, key] of [['agents', created.id], ['agent_versions', `${created.id}@2`]]) {
+    await testStorage.mapFor(collection, 'bob').put(key, await testStorage.mapFor(collection, 'alice').get(key))
+  }
+  await assert.rejects(agents.publish({ ...args, username: 'bob', version: 2 }), { status: 409 })
+  await assert.rejects(agents.unpublish({ ...args, username: 'bob' }), { status: 404 })
+  await agents.remove(args)
+  assert.deepEqual(await agents.listMarket(), [])
+  await assert.rejects(agents.resolveForRun({ username: 'bob', agentId: id }), { status: 404 })
+  await assert.rejects(agents.publish({ ...args, username: 'bob', version: 2 }), { status: 409 })
+})
+
 describe('增删改查', () => {
   test('建了能查到，列表按最近更新排序', async () => {
     const agents = makeStore()
@@ -91,6 +127,56 @@ describe('版本历史', () => {
     assert.deepEqual(now.content.skills, ['s1'])
     assert.deepEqual(now.content.tools, ['bash'])
     assert.equal(now.content.name, 'x')
+  })
+
+  test('head-only summaries retain omitted IDs and honor explicit replacements', async (t) => {
+    const agents = makeStore()
+    const username = 'u1'
+    const { id } = await agents.create({ username, name: 'x', mcpServerIds: ['db'], skills: ['read'], knowledgeBaseIds: [' kb ', 'kb'] })
+    await agents.update({ username, agentId: id, expectedVersion: 1, skills: [], description: 'new' })
+    await agents.update({ username, agentId: id, expectedVersion: 2, mcpServerIds: ['docs'] })
+    const maps = t.mock.method(testStorage, 'mapFor')
+    const [summary] = await agents.list({ username })
+    assert.deepEqual(maps.mock.calls.map(call => call.arguments), [['agents', username]])
+    assert.deepEqual(summary.connectorIds, ['docs'])
+    assert.deepEqual(summary.skillIds, [])
+    assert.deepEqual(summary.knowledgeBaseIds, ['kb'])
+  })
+
+  test('legacy heads project real snapshot data before and after a profile edit', async () => {
+    const agents = makeStore()
+    const username = 'u1'
+    const id = 'a_legacy'
+    // Previous-generation heads already cached the card, but not the filter IDs.
+    await testStorage.mapFor('agents', username).put(id, { id, name: '旧', currentVersion: 2, domain: '', tags: [], taskExample: '真实任务', connectorCount: 2 })
+    await testStorage.mapFor('agent_versions', username).put(`${id}@1`, { skills: ['outdated'] })
+    await testStorage.mapFor('agent_versions', 'u2').put(`${id}@2`, { skills: ['other-owner'] })
+    await testStorage.mapFor('agent_versions', username).put(`${id}@2`, {
+      skills: ['read'], knowledgeBaseIds: ['docs'], connectorConfig: { token: 'secret' },
+      version: 2, name: '旧', starterPrompts: ['真实任务', '下一项'], mcpServerIds: ['a', 'b'], systemPrompt: 'private',
+    })
+    const [before] = await agents.list({ username })
+    assert.deepEqual(before.connectorIds, ['a', 'b'])
+    assert.deepEqual(before.skillIds, ['read'])
+    assert.deepEqual(before.knowledgeBaseIds, ['docs'])
+    assert.ok(!('connectorConfig' in before))
+    assert.equal(before.domain, '')
+    assert.deepEqual(before.tags, [])
+    assert.equal(before.taskExample, '真实任务')
+    assert.equal(before.connectorCount, 2)
+    assert.ok(!('systemPrompt' in before))
+    await agents.update({ username, agentId: id, expectedVersion: 2, domain: '业务', tags: ['规划'] })
+    const [after] = await agents.list({ username })
+    assert.equal(after.domain, '业务')
+    assert.deepEqual(after.tags, ['规划'])
+    assert.equal(after.taskExample, before.taskExample)
+    assert.deepEqual(after.connectorIds, before.connectorIds)
+    assert.deepEqual(after.skillIds, before.skillIds)
+    assert.deepEqual(after.knowledgeBaseIds, before.knowledgeBaseIds)
+    assert.equal(after.connectorCount, before.connectorCount)
+    const historical = await agents.get({ username, agentId: id, version: 2 })
+    assert.equal(historical.content.domain, '')
+    assert.deepEqual(historical.content.tags, [])
   })
 
   test('只改归档不开新版本', async () => {

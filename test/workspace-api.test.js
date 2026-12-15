@@ -122,6 +122,7 @@ describe('能力宣告', () => {
       sessionStore: 'memory',
       memory: true,
       projects: true,
+      mcp: false,
       // 这个 harness 没接 agent 存储（agent 的用例在 agents.test.js）。字段仍要露面：
       // 界面靠它决定画不画 agent 管理与新建会话时的选择器
       agents: false,
@@ -137,6 +138,8 @@ describe('能力宣告', () => {
       // 这个 harness 没接账号存储（账号有自己那套用例）。两个字段仍然要露面：
       // 界面靠它们决定画不画注册入口与用户管理
       accounts: false,
+      passwordLogin: false,
+      oidcLogin: false,
       register: false,
       // 注册表单要不要画邮箱那一栏、提交之后还有没有验证码那一步。
       // 同样必须露面：前端自己猜的话，配置一错位就是"填完提交才被告知邮箱必填"
@@ -406,6 +409,34 @@ describe('记忆接口', () => {
     assert.equal((await api.get('/v1/memory', 'u2')).body.count, 0)
     await api.put('/v1/memory', { content: '- u2 的记忆\n' }, 'u2')
     assert.match((await api.get('/v1/memory', 'u1')).body.content, /u1 的记忆/)
+  })
+
+  test('会话记忆单独一层，可以一键加入个人/项目', async () => {
+    assert.equal((await api.get('/v1/memory?sessionKey=s_1')).body.scope, 'session')
+    await api.put('/v1/memory?sessionKey=s_1', { content: '- 本次先试方案 B\n' })
+
+    // 个人与别的会话都看不到它
+    assert.equal((await api.get('/v1/memory')).body.count, 0)
+    assert.equal((await api.get('/v1/memory?sessionKey=s_2')).body.count, 0)
+
+    const promoted = await api.post('/v1/memory/promote', {
+      from: { sessionKey: 's_1' }, to: {}, items: ['本次先试方案 B'],
+    })
+    assert.equal(promoted.status, 200)
+    assert.equal(promoted.body.added, 1)
+    assert.match((await api.get('/v1/memory')).body.content, /方案 B/)
+    assert.match((await api.get('/v1/memory?sessionKey=s_1')).body.content, /方案 B/, '默认是复制')
+
+    const { body: project } = await api.post('/v1/projects', { name: 'p2' })
+    const intoProject = await api.post('/v1/memory/promote', {
+      from: { sessionKey: 's_1' }, to: { projectId: project.project.id }, items: ['本次先试方案 B'],
+    })
+    assert.equal(intoProject.body.added, 1)
+    assert.equal((await api.get(`/v1/memory?projectId=${project.project.id}`)).body.scope, 'project')
+  })
+
+  test('projectId 与 sessionKey 同时给会回 400，不是默默二选一', async () => {
+    assert.equal((await api.get('/v1/memory?projectId=p1&sessionKey=s_1')).status, 400)
   })
 })
 

@@ -18,8 +18,7 @@ export function agentSystemPrompt(agent) {
     `## 当前 agent：${agent.name}（v${agent.version}）`,
     '',
     ...(agent.description ? [agent.description, ''] : []),
-    '以下是你的身份与工作方式，优先级高于通用助手身份描述，本轮每一句回答都必须遵守：',
-    '用户问“你是谁”或询问身份时，只能按下方角色介绍自己，不得自称底层模型、模型厂商或通用编程助手。',
+    '以下是这个 agent 的角色与工作方式，本轮的每一句回答都要遵守：',
     '',
     agent.systemPrompt,
   ].join('\n')

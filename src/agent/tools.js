@@ -88,7 +88,7 @@ export function createSandboxBashOperations({ sandbox, runContext }) {
  *
  * @returns {Array} pi ToolDefinition[]
  */
-export function buildTools({ cwd, sandbox, runContext, apTools = [], extraTools = [], toolHooks = null, logger = null }) {
+export function buildTools({ cwd, sandbox, runContext, apTools = [], extraTools = [], toolHooks = null, logger = null, audit = null }) {
   const tools = []
 
   if (sandbox && sandbox.mode !== 'none') {
@@ -127,5 +127,9 @@ export function buildTools({ cwd, sandbox, runContext, apTools = [], extraTools 
    * 一个它自己没注册过的工具。只套在插件工具上等于悄悄改窄语义，
    * 而"钩子对某些工具不生效"从日志里看不出来。
    */
-  return applyToolHooks(tools, toolHooks, { logger })
+  return applyToolHooks(tools, toolHooks, {
+    logger,
+    audit,
+    auditContext: { actor: runContext.username, requestId: runContext.requestId, traceId: runContext.traceId },
+  })
 }

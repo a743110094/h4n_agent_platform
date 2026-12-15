@@ -1,13 +1,13 @@
 <script setup>
 import { computed } from 'vue'
-
 import AppIcon from '@/components/AppIcon.vue'
 import SessionRow from './SessionRow.vue'
 import {
-  createAgent, createProject, currentAgent, deleteSession, getDevUsername, identityName, logout,
+  createProject, deleteSession, getDevUsername, identityName, logout,
   openSession, patchSession, loadMoreSessions, renameSession, scheduleSearch, setDevUsername,
-  startNewSession, state, switchAgent, switchProject,
-  toggleTheme, togglePanel, openLibrary, openMarket, openAdmin, isAdmin,
+  startNewSession, state, switchProject,
+  toggleTheme, togglePanel, isAdmin,
+  openMenuItem, menuBadge, isMenuActive,
 } from '@/stores/app.js'
 import { askConfirm, askText } from '@/lib/dialog.js'
 
@@ -37,31 +37,6 @@ async function onProjectChange(event) {
     return
   }
   switchProject(value)
-}
-
-/**
- * agent 选择器。
- *
- * 与项目不同，选 agent **不筛会话列表** —— agent 不是分组维度，一条对话用的是什么角色
- * 看的是会话自己的绑定。选了之后开一条新对话：换角色就是换一个人接着说话。
- */
-async function onAgentChange(event) {
-  const value = event.target.value
-  if (value === '__new__') {
-    event.target.value = state.agentId
-    const name = await askText({
-      title: '新建 agent',
-      message: 'agent 是一个角色：一段系统提示 + 它带的技能与工具。新建之后，新对话就能选它。',
-      label: 'agent 名称',
-      placeholder: '例如：问数助手',
-      confirmText: '创建',
-    })
-    if (!name) return
-    const agent = await createAgent(name)
-    if (agent) togglePanel('agent')
-    return
-  }
-  switchAgent(value)
 }
 
 async function onRowAction(action, session) {
@@ -139,34 +114,6 @@ function onDevUsernameChange(event) {
           class="icon-btn"
           title="项目设置"
           @click="togglePanel('project')"
-        >
-          <AppIcon name="settings" :size="16" />
-        </button>
-      </div>
-
-      <!--
-        agent 选择器：决定**新对话**用哪个角色。
-        已有会话的角色在服务端钉死了，所以这里换个选择不会改写当前这条对话 ——
-        因此换选择会顺手开一条新对话（见 switchAgent）。
-      -->
-      <div v-if="state.features.agents" class="project-bar">
-        <div class="select-wrap">
-          <AppIcon name="puzzle" :size="14" class="select-icon" />
-          <select :value="state.agentId" title="新对话使用的 agent" @change="onAgentChange">
-            <option value="">通用 agent</option>
-            <option v-for="agent in state.agents" :key="agent.id" :value="agent.id">
-              {{ agent.name }}
-            </option>
-            <option value="__new__">＋ 新建 agent…</option>
-          </select>
-          <AppIcon name="chevron-down" :size="13" class="select-caret" />
-        </div>
-        <button
-          v-if="currentAgent()"
-          type="button"
-          class="icon-btn"
-          title="agent 设置"
-          @click="togglePanel('agent')"
         >
           <AppIcon name="settings" :size="16" />
         </button>
@@ -261,62 +208,31 @@ function onDevUsernameChange(event) {
     </nav>
 
     <div class="sidebar-foot">
-      <button type="button" class="navrow" @click="togglePanel('skills')">
-        <AppIcon name="puzzle" :size="16" /><span>技能</span>
-        <span class="pill">{{ state.skills.length || '–' }}</span>
-      </button>
-      <button v-if="state.features.memory" type="button" class="navrow" @click="togglePanel('memory')">
-        <AppIcon name="brain" :size="16" /><span>长期记忆</span>
-        <span class="pill">{{ state.memory.count || 0 }}</span>
-      </button>
-      <button v-if="state.features.cron" type="button" class="navrow" @click="togglePanel('cron')">
-        <AppIcon name="clock" :size="16" /><span>定时任务</span>
-        <span class="pill">{{ state.crons.filter((c) => c.enabled).length || 0 }}</span>
-      </button>
       <!--
-        和上面几个一样**常驻**，哪怕这条会话一份作品都没有。
-        曾经做成"有作品才出现"，结果是：新装好的部署里这个功能没有任何入口，
-        既看不到它存在，也无从确认它有没有生效 —— 一个要靠模型先产出点什么
-        才肯现身的入口，等于没有入口。
+        这些入口**一行都不写死**：画什么、按什么顺序、显不显，全看服务端给的清单
+        （见 src/menu/store.js）。前端只把 `label`/`icon` 画出来，并把手上的那个数字
+        填进 `badge` —— 它既不知道一共有哪几项，也不知道某一项是给谁看的。
+
+        从前这里是一串写死的按钮（每加一个入口要改这个文件），后台另存一份"显示哪几个"，
+        两边只能靠人记住去对齐。
+        漏对齐的两种表现都是用户先发现的：后台开了界面上没有，
+        或者界面上挂着一个谁也藏不掉的入口。
+
+        另一条**没写在这里**的约定：这一块仍然常驻 —— 一项功能不因为"这次打开
+        什么都没有"就不给入口（作品库曾经那样做过：新装的部署里它等于不存在）。
+        显不显示只在后台那一处配。
       -->
       <button
-        v-if="state.features.artifacts"
+        v-for="item in state.menu"
+        :key="item.id"
         type="button"
         class="navrow"
-        :class="{ on: state.view === 'artifacts' }"
-        @click="openLibrary"
+        :class="{ on: isMenuActive(item) }"
+        :aria-current="isMenuActive(item) ? 'page' : undefined"
+        @click="openMenuItem(item)"
       >
-        <AppIcon name="app-window" :size="16" /><span>作品</span>
-        <span class="pill">{{ state.libraryArtifacts.length }}</span>
-      </button>
-      <!--
-        市场紧挨着作品，因为它回答的是同一个问题的另一半：
-        「我做过什么」和「别人做过什么」。中间不插别的东西。
-        不带计数 —— 那个数字是别人发布的结果，跟这个用户没有关系，
-        画在这儿只会让人以为是自己的。
-      -->
-      <button
-        v-if="state.features.artifactMarket"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'market' }"
-        @click="openMarket"
-      >
-        <AppIcon name="store" :size="16" /><span>作品市场</span>
-      </button>
-      <!--
-        管理员控制台。**只有管理员看得见** —— 但这只是别给人一个点了必然失败的入口，
-        真正的判定在服务端（/v1/admin/* 会自己查一次角色）。
-      -->
-      <button
-        v-if="isAdmin()"
-        type="button"
-        class="navrow"
-        :class="{ on: state.view === 'admin' }"
-        @click="openAdmin"
-      >
-        <AppIcon name="shield" :size="16" /><span>管理员控制台</span>
-        <span class="pill">{{ state.adminUsers.length || '' }}</span>
+        <AppIcon :name="item.icon" :size="16" /><span>{{ item.label }}</span>
+        <span v-if="menuBadge(item) !== null" class="pill">{{ menuBadge(item) }}</span>
       </button>
 
       <div class="identity">

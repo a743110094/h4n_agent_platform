@@ -91,7 +91,7 @@ const csv = (value, fallback = []) => {
   return parsed.length ? parsed : fallback
 }
 
-export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
+export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSettings = false } = {}) {
   const envFile = loadDotEnv({ cwd, env })
 
   const nodeEnv = str(env.NODE_ENV, 'development')
@@ -118,6 +118,12 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
        * 实现在 src/identity/password-auth.js。
        */
       password: {
+        /**
+         * 密码登录总开关。**默认值**按 AUTH_MODE 推导（dev 模式不用密码登录，故为 false）；
+         * 运行期真值由系统配置 `auth.password.enabled` 覆盖（见 src/index.js + src/settings/store.js），
+         * 后台可改、改完即时生效。不是环境变量 —— 需求要求落库。
+         */
+        enabled: str(env.AUTH_MODE, 'password') !== 'dev',
         /**
          * `user1:pass1,user2:pass2`。
          *
@@ -195,6 +201,25 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
           baseBlockMs: num(env.AUTH_RATE_LIMIT_BLOCK_MS, 30 * 1000),
           maxBlockMs: num(env.AUTH_RATE_LIMIT_MAX_BLOCK_MS, 15 * 60 * 1000),
         },
+      },
+
+      /**
+       * OIDC 单点登录。enabled 默认 false，运行期由系统配置 `auth.oidc.enabled` 覆盖。
+       * 其余参数（issuer/client_id/client_secret/redirect_uri/scopes/username_claim/provisioning）
+       * 全部由系统配置表提供，见 src/settings/store.js 的 SCHEMA；这里只留占位默认值，
+       * 方便在没有 settings（如某些单测）时也有一份可读的形状。
+       */
+      oidc: {
+        enabled: false,
+        issuer: '',
+        clientId: '',
+        clientSecret: '',
+        redirectUri: '',
+        scopes: 'openid profile email',
+        usernameClaim: 'preferred_username',
+        nicknameClaim: 'nickname',
+        idClaim: 'sub',
+        provisioning: 'auto',
       },
     },
 
@@ -464,6 +489,23 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
       enabled: bool(env.AGENTS_ENABLED, true),
     },
 
+    /**
+     * MCP 服务器（远程 streamable HTTP）。
+     *
+     * 一期**不支持 stdio**：那会在平台容器里起任意进程、越过沙盒隔离，比
+     * SANDBOX_MODE=local 还开，所以连部署开关都不留（见 src/mcp/validate.js）。
+     * `MCP_ENABLED=0` 时接口 404、运行时不挂扩展 —— 行为与接这个功能之前完全一致。
+     */
+    mcp: {
+      enabled: bool(env.MCP_ENABLED, false),
+      maxServers: num(env.MCP_MAX_SERVERS, 10),
+      /**
+       * 首轮 prompt 等服务器连上的上限（毫秒）。0 = 不等，工具连上之后才出现。
+       * 这是"服务器很慢"与"用户干等"之间的那个旋钮。
+       */
+      startupWaitMs: num(env.MCP_STARTUP_WAIT_MS, 10_000),
+    },
+
     cron: {
       // 关掉之后接口仍在（能看能改），只是不会自动触发 —— 与"调度副本"分开控制
       enabled: bool(env.CRON_ENABLED, true),
@@ -713,11 +755,12 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
     },
   }
 
-  validate(config)
+  Object.defineProperty(config, 'runtimeEnvKeys', { value: new Set(Object.keys(env)) })
+  validate(config, deferAuthSettings, { deploymentOnly: deferAuthSettings })
   return config
 }
 
-function validate(config) {
+export function validate(config, deferAuthSettings = false, { deploymentOnly = false } = {}) {
   const errors = []
 
   if (!['password', 'dev'].includes(config.auth.mode)) errors.push(`AUTH_MODE 只能是 password|dev，当前 ${config.auth.mode}`)
@@ -725,7 +768,7 @@ function validate(config) {
   if (!['none', 'stored'].includes(config.cron.credentialMode)) {
     errors.push(`CRON_CREDENTIAL_MODE 只能是 none|stored，当前 ${config.cron.credentialMode}`)
   }
-  if (config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
+  if (!deploymentOnly && config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
   if (config.genui.enabled && config.genui.allowUsers.some((name) => !/^[A-Za-z0-9._-]{1,64}$/.test(name))) {
     errors.push('GENUI_ALLOW_USERS 里只能是 username（字母数字点下划线连字符，≤64）')
   }
@@ -734,6 +777,7 @@ function validate(config) {
   if (!['smtp', 'log'].includes(config.mail.transport)) {
     errors.push(`MAIL_TRANSPORT 只能是 smtp|log，当前 ${config.mail.transport}`)
   }
+  if (!deploymentOnly) {
   const register = config.auth.password.register
   if (register.codeLength < 4 || register.codeLength > 12) {
     errors.push(`REGISTER_CODE_LENGTH 只能是 4~12，当前 ${register.codeLength}`)
@@ -759,6 +803,7 @@ function validate(config) {
       errors.push(`REGISTER_EMAIL_DOMAINS 里的 ${domain} 不是合法域名：要形如 example.com，不带 @ 和空格`)
     }
   }
+  }
   if (!['manager', 'http', 'local', 'none'].includes(config.sandbox.mode)) errors.push(`SANDBOX_MODE 只能是 manager|http|local|none，当前 ${config.sandbox.mode}`)
   // 拼错了不能静默退化成 auto：那样"我明明关了驻留，槽位怎么还占着"会查很久
   if (!['auto', 'always', 'off'].includes(config.sandbox.park)) errors.push(`SANDBOX_PARK 只能是 auto|always|off，当前 ${config.sandbox.park}`)
@@ -769,17 +814,23 @@ function validate(config) {
      * 必须有**某一条**能产生第一个账号的路子：要么 CONSOLE_USERS 播种，
      * 要么开着自助注册（第一个注册的人就是管理员）。
      *
-     * 从前这里只认 CONSOLE_USERS，于是"只开注册、不预置账号"这个完全合理的部署
-     * 起不来 —— 而登录接口在没有任何账号时给的提示恰恰是"配 CONSOLE_USERS **或者**
-     * 开 AUTH_ALLOW_REGISTER"，两边说的不是一回事。
+     * 只开 OIDC、关掉密码登录时，第一条账号可由 OIDC 的 JIT 建号产生
+     * （provisioning=auto）—— 这种情况下不强制 CONSOLE_USERS。
      */
-    if (!pw.users && !pw.allowRegister) {
-      errors.push('AUTH_MODE=password 时必须配置 CONSOLE_USERS（格式：user1:pass1,user2:pass2），或者开启 AUTH_ALLOW_REGISTER 让第一个人自己注册（他会是管理员）')
+    if (!deferAuthSettings && pw.enabled && !pw.users && !pw.allowRegister) {
+      errors.push('AUTH_MODE=password 且密码登录开启时，必须配置 CONSOLE_USERS（格式：user1:pass1,user2:pass2），或者开启 AUTH_ALLOW_REGISTER 让第一个人自己注册（他会是管理员）')
     }
     if (!pw.sessionSecret && !config.platform.fallbackCookie) {
       // 没有显式密钥也没有 FALLBACK_COOKIE 可复用时，用随机值 —— 重启后所有会话失效，
       // 但至少不会起不来。启动日志里会 warn。
     }
+  }
+
+  // 至少开启一种登录方式。dev 模式有自己的判定（信任 X-Username），不在此列。
+  // ⚠️ 这里校验的是 config 的**默认值**（按 AUTH_MODE 推导）；运行期真值由系统配置
+  // 覆盖，index.js 在应用 settings 之后会再跑一次同样的判定。
+  if (!deferAuthSettings && config.auth.mode !== 'dev' && !config.auth.password?.enabled && !config.auth.oidc?.enabled) {
+    errors.push('至少需要开启一种登录方式：密码登录（auth.password.enabled）或 OIDC 登录（auth.oidc.enabled）')
   }
 
   if (config.llm.mode === 'platform' && !config.platform.speedApiBase) errors.push('LLM_MODE=platform 时必须配置 SPEED_API_BASE（平台 API 地址）')
@@ -803,6 +854,7 @@ function validate(config) {
    * 报错，只会让那条 CSP 指令失效或整体收紧 —— 现象是"预览一片空白"，
    * 而排查的人根本不会想到是环境变量里多打了一个斜杠。
    */
+  if (!deploymentOnly) {
   for (const origin of config.artifacts.allowedOrigins) {
     if (!/^https?:\/\/[^/\s;,']+$/.test(origin)) {
       errors.push(`ARTIFACT_ALLOWED_ORIGINS 里的 ${origin} 不是合法的源：要形如 https://cdn.example.com，不带路径和结尾斜杠`)
@@ -810,6 +862,16 @@ function validate(config) {
   }
   if (config.artifacts.maxBytes < 1024) errors.push(`ARTIFACT_MAX_BYTES 太小（当前 ${config.artifacts.maxBytes}），至少 1024`)
   if (config.artifacts.maxVersions < 1) errors.push(`ARTIFACT_MAX_VERSIONS 至少为 1，当前 ${config.artifacts.maxVersions}`)
+
+  // 上限不是拍脑袋：每台服务器都是一组会进模型工具声明的工具，几十台就等于把提示词塞满
+  if (!(config.mcp.maxServers >= 1 && config.mcp.maxServers <= 50)) {
+    errors.push(`MCP_MAX_SERVERS 必须落在 1~50，当前 ${config.mcp.maxServers}`)
+  }
+  if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
+    errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
+  }
+
+  }
 
   if (config.userWorkspace.root && !path.isAbsolute(config.userWorkspace.root)) {
     errors.push(`USER_WORKSPACE_ROOT 必须是绝对路径，当前 ${config.userWorkspace.root}`)
@@ -842,7 +904,7 @@ function validate(config) {
     if (config.mail.transport === 'log') {
       errors.push('生产环境禁止 MAIL_TRANSPORT=log：它把验证码原文打进日志，等于任何能看日志的人都能激活别人的账号')
     }
-    if (!config.mail.rejectUnauthorized && config.mail.transport === 'smtp' && config.mail.host) {
+    if (!deploymentOnly && !config.mail.rejectUnauthorized && config.mail.transport === 'smtp' && config.mail.host) {
       errors.push('生产环境禁止 MAIL_TLS_REJECT_UNAUTHORIZED=0：信里带着验证码，这条链路被中间人接管就等于账号被接管')
     }
     if (config.platform.fallbackCookie) errors.push('生产环境禁止配置 FALLBACK_COOKIE：那是把某个人的登录态当成全服务的身份')

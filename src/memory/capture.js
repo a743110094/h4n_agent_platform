@@ -84,11 +84,10 @@ function clip(text, max) {
  * @param {object} params.config  需要 config.memory
  */
 export function createMemoryCapture({ memory, config, logger = console }) {
-  const settings = config.memory || {}
+  const currentConfig = () => config.runtime?.configSnapshot() ?? config
+  const settings = () => currentConfig().memory || {}
   // 默认**关**：写记忆走 memory 工具，由模型自己决定。见 config.js 那段说明。
-  const enabled = memory.enabled && settings.capture === true
-  const quietMs = Number.isFinite(settings.captureQuietMs) ? settings.captureQuietMs : 180_000
-  const maxTurns = Number.isFinite(settings.captureMaxTurns) ? settings.captureMaxTurns : 10
+  const isEnabled = () => memory.enabled && settings().capture === true
 
   /**
    * 攒批缓冲：`username + projectId` → 这段时间里累积的几轮对话。
@@ -121,7 +120,6 @@ export function createMemoryCapture({ memory, config, logger = console }) {
       // 每轮都换成最新的凭据：攒批期间用户可能刚续过票
       pending.model = ctx.model
       pending.apiKey = ctx.apiKey
-      clearTimeout(pending.timer)
       return pending
     }
     const burst = {
@@ -136,6 +134,43 @@ export function createMemoryCapture({ memory, config, logger = console }) {
     return burst
   }
 
+  function schedule(key, burst, quietMs) {
+    clearTimeout(burst.timer)
+    burst.timer = setTimeout(() => {
+      if (bursts.get(key) !== burst) return
+      bursts.delete(key)
+      if (isEnabled()) flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username: burst.username, err: error?.message }))
+    }, quietMs)
+    burst.timer.unref?.()
+  }
+
+  function flushPending(key, burst) {
+    if (bursts.get(key) !== burst) return
+    bursts.delete(key)
+    clearTimeout(burst.timer)
+    if (isEnabled()) flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username: burst.username, err: error?.message }))
+  }
+
+  const unsubscribe = config.runtime?.subscribe?.(({ previous, current }) => {
+    const before = previous?.values || {}
+    const after = current?.values || {}
+    const changed = ['memory.enabled', 'memory.capture', 'memory.capture_quiet_ms', 'memory.capture_max_turns']
+      .some((code) => before[code] !== after[code])
+    if (!changed) return
+    if (!isEnabled()) {
+      for (const burst of bursts.values()) clearTimeout(burst.timer)
+      bursts.clear()
+      return
+    }
+    const { captureQuietMs, captureMaxTurns } = settings()
+    const quietMs = Number.isFinite(captureQuietMs) ? captureQuietMs : 180_000
+    const maxTurns = Number.isFinite(captureMaxTurns) ? captureMaxTurns : 10
+    for (const [key, burst] of bursts) {
+      if (quietMs <= 0 || burst.turns.length >= maxTurns) flushPending(key, burst)
+      else schedule(key, burst, quietMs)
+    }
+  })
+
   /** 真正去抓。**不抛异常** —— 它跑在请求之外，没人接得住 */
   async function flush(burst) {
     const { username, projectId, model, apiKey, turns } = burst
@@ -148,7 +183,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
   }
 
   return {
-    enabled,
+    get enabled() { return isEnabled() },
 
     /**
      * 一轮结束后调用。
@@ -167,7 +202,10 @@ export function createMemoryCapture({ memory, config, logger = console }) {
      * @param {string} ctx.apiKey
      */
     onTurnEnd({ username, projectId = '', input, reply, model, apiKey }) {
-      if (!enabled || !username || !model) return { queued: false, skipped: 'disabled' }
+      if (!isEnabled() || !username || !model) return { queued: false, skipped: 'disabled' }
+      const { captureQuietMs, captureMaxTurns } = settings()
+      const quietMs = Number.isFinite(captureQuietMs) ? captureQuietMs : 180_000
+      const maxTurns = Number.isFinite(captureMaxTurns) ? captureMaxTurns : 10
       if (String(input || '').trim().length < MIN_INPUT_CHARS) return { queued: false, skipped: 'too-short' }
 
       const key = `${username}\u0000${projectId}`
@@ -175,9 +213,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
 
       // 不攒批（quietMs<=0）或者已经攒够了 —— 立刻抓，但仍然不等它
       if (quietMs <= 0 || burst.turns.length >= maxTurns) {
-        clearTimeout(burst.timer)
-        bursts.delete(key)
-        flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username, err: error?.message }))
+        flushPending(key, burst)
         return { queued: true, flushed: true, turns: burst.turns.length }
       }
 
@@ -186,11 +222,7 @@ export function createMemoryCapture({ memory, config, logger = console }) {
        * 优雅停机要多等最多 3 分钟。代价是停机时那一批就丢了 —— 抓记忆是尽力而为，
        * 拿它去换"停不下来的服务"不值得。
        */
-      burst.timer = setTimeout(() => {
-        bursts.delete(key)
-        flush(burst).catch((error) => logger.debug?.('记忆抓取异常', { username, err: error?.message }))
-      }, quietMs)
-      burst.timer.unref?.()
+      schedule(key, burst, quietMs)
       return { queued: true, flushed: false, turns: burst.turns.length }
     },
 
@@ -199,8 +231,14 @@ export function createMemoryCapture({ memory, config, logger = console }) {
       const pending = [...bursts.values()]
       bursts.clear()
       for (const burst of pending) clearTimeout(burst.timer)
+      if (!isEnabled()) return pending.length
       await Promise.all(pending.map((burst) => flush(burst).catch(() => {})))
       return pending.length
+    },
+    stop() {
+      unsubscribe?.()
+      for (const burst of bursts.values()) clearTimeout(burst.timer)
+      bursts.clear()
     },
   }
 
@@ -262,6 +300,7 @@ const CURATOR_LINES = [
   '- 用户明确要求记住/忘掉某事：**立刻调用**，不要只是口头答应"好的我记住了"（那是假的）',
   '- 对话里出现明显长期成立的事实（职责、长期项目、稳定偏好）：顺手 remember 一条',
   '- 只对本轮有意义的东西不要记；已经在上面列出来的不要重复记',
+  '- 只对**这条对话**有用、但值得提醒自己记住的事（临时约定、当前阶段结论），用 `scope="session"` 记进会话记忆，别塞进个人/项目记忆',
   '- 发现某条记错了或已过时：先 forget 掉旧的，再记新的，不要留两条互相打架的',
 ]
 
@@ -273,10 +312,10 @@ const CURATOR_LINES = [
  *   2. **可能过时** —— 记忆是历史快照，用户当场说的永远优先，否则它会拿三个月前
  *      的一条偏好去反驳用户此刻的要求。
  */
-export function memoryPrompt({ personal = '', project = '', projectName = '', curator = false } = {}) {
+export function memoryPrompt({ personal = '', project = '', session = '', projectName = '', curator = false } = {}) {
   // curator 模式下即使一条记忆都还没有也要出这一段 —— 新用户的第一轮恰恰是
   // 最该记点什么的时候，而那时 personal/project 都是空的
-  if (!personal && !project && !curator) return ''
+  if (!personal && !project && !session && !curator) return ''
   const parts = [
     '## 关于这位用户（长期记忆）',
     '',
@@ -285,7 +324,8 @@ export function memoryPrompt({ personal = '', project = '', projectName = '', cu
   ]
   if (personal) parts.push('', '### 个人', '', personal)
   if (project) parts.push('', `### 当前项目${projectName ? `：${projectName}` : ''}`, '', project)
-  if (!personal && !project) parts.push('', '（还没有记录任何事实。）')
+  if (session) parts.push('', '### 本次会话（仅本次对话，会话删了就没了）', '', session)
+  if (!personal && !project && !session) parts.push('', '（还没有记录任何事实。）')
   if (curator) parts.push('', ...CURATOR_LINES)
   return parts.join('\n')
 }

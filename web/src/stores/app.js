@@ -9,11 +9,11 @@
  * 用 reactive 单例而不是 Pinia：这个界面只有一份状态、没有服务端渲染，
  * 引一个状态库要换来的只是多一层 API。
  */
-import { watch } from 'vue'
+import { reactive, watch } from 'vue'
 
 import {
   api, getDevUsername, setDevUsername, getAuthToken, setAuthToken,
-  getCachedAuthMode, setCachedAuthMode,
+  getCachedAuthMode, setCachedAuthMode, loginMethods, takeOidcCallback,
   isRedirectingToLogin, clearSsoRetryMarker, onNeedLogin,
 } from '../lib/api.js'
 import { ADMIN_TABS, parsePath, pathFor } from '../lib/route.js'
@@ -46,8 +46,6 @@ export function toggleTheme() {
 
 export function togglePanel(name) {
   state.panel = state.panel === name ? '' : name
-  if (state.panel === 'memory') loadMemory()
-  if (state.panel === 'cron') refreshCrons()
   if (state.panel === 'artifact') refreshArtifacts()
 }
 export function closePanel() {
@@ -135,84 +133,24 @@ export async function deleteProject() {
   }
 }
 
-/* ═══════════════ 长期记忆 ═══════════════ */
+/* ═══════════════ 记忆管理 ═══════════════ */
 
 /**
- * @param {boolean} [force] 用户点「重新加载」时为 true —— 那是明确要求丢掉本地改动
+ * 个人 / 项目 / 会话三层记忆搬到了 ./memory.js。
+ * 与项目、会话互相 import 的理由同其它领域模块（见 memory.js 开头）。
  */
-export async function loadMemory(force = false) {
-  if (!state.features.memory) return
-  const projectId = state.memoryScope === 'project' ? state.projectId : ''
-  /**
-   * 用户正在编辑就别覆盖他的输入框。
-   *
-   * 这个函数有两个调用方：用户主动打开/刷新面板，以及**每轮对话结束后刷新条数**。
-   * 后者不设防的话，"打开记忆面板改了几行 → 顺手发了条消息 → 改动被静默还原"
-   * 就会发生，而且看起来像是保存失败。条数照常更新，只是不动正文。
-   */
-  const editing = state.panel === 'memory' && state.memoryDraft !== state.memory.content
-  try {
-    const data = await api.getMemory(projectId)
-    const count = data.count || 0
-    // 侧栏那个数字始终显示**个人**记忆条数：项目记忆随项目切换，放同一个位置会跳
-    if (!projectId) state.memory.count = count
-
-    if (!force && editing) {
-      /**
-       * ⚠️ 这条分支里**不更新 revision**。
-       *
-       * 更新了的话，用户接着点保存就会拿着新 revision 过去 —— 服务端认为没冲突，
-       * 于是把别处刚写的那条静默盖掉。而乐观锁的全部意义就是不让这件事发生。
-       * 保持旧 revision，保存时会正常撞出 409，用户再决定要不要放弃自己的改动。
-       */
-      state.memoryNote = `记忆已在别处更新（现共 ${count} 条）。你的改动还在，保存时会提示冲突；点「重新加载」放弃改动取用新的。`
-      state.memoryNoteWarn = true
-      return
-    }
-
-    state.memory = { content: data.content || '', revision: data.revision || '', count }
-    state.memoryDraft = state.memory.content
-    state.memoryNote = state.memoryScope === 'project'
-      ? `当前项目的记忆，共 ${count} 条。只有这个项目下的对话会带上它。`
-      : `个人记忆，共 ${count} 条。每一轮对话都会带上，助手也可以自己增删。`
-    state.memoryNoteWarn = false
-  } catch (error) {
-    state.memoryNote = `记忆加载失败：${error.message}`
-    state.memoryNoteWarn = true
-  }
-}
-
-export async function saveMemory() {
-  const projectId = state.memoryScope === 'project' ? state.projectId : ''
-  try {
-    const data = await api.saveMemory(projectId, state.memoryDraft, state.memory.revision)
-    state.memory = { content: data.content || '', revision: data.revision || '', count: data.count || 0 }
-    state.memoryDraft = state.memory.content
-    state.memoryNote = `已保存，共 ${state.memory.count} 条`
-    state.memoryNoteWarn = false
-  } catch (error) {
-    /**
-     * 409 是"你读到之后有人改过了"（多半是助手自己在对话里记了一条）。
-     * 直接覆盖会把那条抹掉，所以只能提示重新加载 —— 这正是 revision 存在的意义。
-     */
-    state.memoryNote = error.status === 409
-      ? '记忆在你编辑期间被改过了（助手可能刚记了一条）。请点「重新加载」后再改。'
-      : `保存失败：${error.message}`
-    state.memoryNoteWarn = true
-  }
-}
-
-export function setMemoryScope(scope) {
-  state.memoryScope = scope
-  // 换作用域必须强制加载：这时候文本框里是**另一份**记忆的内容，
-  // 保护它反而会让人看着个人记忆以为是项目记忆
-  loadMemory(true)
-}
+export {
+  MEMORY_SCOPES, SCOPE_LABEL, memoryTarget, scopeAvailable, memoryDoc, memoryCount, memoryFacts,
+  loadMemory, loadAllMemory, setMemoryScope, addMemoryFact, updateMemoryFact, removeMemoryFact,
+  promoteMemoryFacts,
+} from './memory.js'
+import { loadMemory } from './memory.js'
 
 /* ═══════════════ 定时任务 ═══════════════ */
 
 export async function refreshCrons() {
   if (!state.features.cron) return
+  state.cronsLoading = true
   try {
     const data = await api.listCrons()
     state.crons = data.crons || []
@@ -235,6 +173,8 @@ export async function refreshCrons() {
   } catch (error) {
     state.cronNote = `定时任务加载失败：${error.message}`
     state.cronNoteWarn = true
+  } finally {
+    state.cronsLoading = false
   }
 }
 
@@ -284,6 +224,45 @@ export {
 } from './artifacts.js'
 import { refreshArtifacts, openLibrary, openMarket, openArtifact } from './artifacts.js'
 
+/**
+ * 侧栏菜单（显示 / 隐藏、顺序、以及管理台那一页）搬到了 ./menu.js。
+ * 清单本身在服务端（src/menu/store.js），这里只是**再导出**给组件用。
+ */
+export {
+  loadMenu, menuBadge, isMenuActive, refreshAdminMenu, setMenuVisible, moveMenuItem, moveTargetIndex,
+  resetMenu,
+} from './menu.js'
+import { loadMenu } from './menu.js'
+
+/* ═══════════════ 侧栏菜单 ═══════════════ */
+
+/**
+ * 点菜单项。**这里是唯一把 `target` 翻成动作的地方。**
+ *
+ * 侧栏不再写死那几行按钮（见 src/menu/store.js 开头），于是"点下去做什么"
+ * 必须有个落点：服务端只说"去 `memory` 那一页"，由这里分派给对应的 open 函数。
+ * 加一项要同时改服务端清单和这一张表 —— 漏改的表现是点了没反应，
+ * 而那是能一眼看出来的（比两份清单慢慢不一致好查得多）。
+ *
+ * 表里的函数都是**整页**（`state.view`）：侧栏那几项在 develop 上都已经从抽屉
+ * 换成一页了，连技能也是 —— 抽屉现在只给"边聊边看"的东西留着
+ * （项目 / 调试 / 作品详情 / 账号）。
+ */
+const MENU_OPENERS = {
+  skills: () => openSkills(),
+  memory: () => openMemory(),
+  cron: () => openCron(),
+  artifacts: () => openLibrary(),
+  market: () => openMarket(),
+  agents: () => openAgents(),
+  connectors: () => openConnectors(),
+  admin: () => openAdmin(),
+}
+
+export function openMenuItem(item) {
+  return item ? MENU_OPENERS[item.target]?.() : undefined
+}
+
 /* ═══════════════ 模型 / 技能 / 身份 ═══════════════ */
 
 export async function loadModels() {
@@ -325,7 +304,7 @@ export async function loadSkills() {
       state.skillsNote = `当前 SANDBOX_MODE=${data.sandboxMode}，没有执行端，技能不会宣告给模型`
       state.skillsNoteWarn = true
     } else if (data.canCreate) {
-      state.skillsNote = '模型会按描述自行判断是否使用；点一条可填进输入框。想要新技能，直接说「帮我做一个……技能」。'
+      state.skillsNote = '模型会按描述自行判断是否使用；点开一条可以带回对话。想要新技能，直接说「帮我做一个……技能」。'
       state.skillsNoteWarn = false
     } else {
       // 没有用户工作空间时，模型在沙盒里做出来的技能会随 slot 一起销毁
@@ -339,7 +318,8 @@ export async function loadSkills() {
 }
 
 export function identityName() {
-  return state.user?.fullname || state.user?.username || ''
+  // 只呈现一个名字的地方优先显示昵称，空则回退登录名（回退只在展示层，不写库）
+  return state.account?.nickname || state.user?.fullname || state.user?.username || ''
 }
 
 /* ═══════════════ 账号 ═══════════════ */
@@ -354,6 +334,42 @@ export async function loadAccount() {
 }
 
 export const isAdmin = () => state.account?.role === 'admin'
+export const canManageAgentMarket = () => Boolean(state.authReady && !state.needLogin && isAdmin() && state.features.agents)
+
+// Page-scoped: leaving the tab or changing identity invalidates pending responses.
+export function useAdminAgentMarket() {
+  const market = reactive({ agents: [], busy: false, error: '' })
+  const owner = () => canManageAgentMarket() && state.view === 'admin' && state.adminTab === 'market' ? state.account.username : ''
+  let generation = 0
+  async function refresh(agent) {
+    if (!owner() || market.busy) return
+    const ticket = generation
+    market.busy = true
+    market.error = ''
+    try {
+      if (agent !== undefined) {
+        const result = await api.setAgentFeatured(agent.id, !agent.featured)
+        if (ticket !== generation) return
+        if (!result?.ok) throw new Error('精选状态未保存')
+      }
+      const { agents } = await api.agentMarket()
+      if (ticket === generation) market.agents = agents
+    } catch (err) {
+      if (ticket === generation) {
+        market.error = err?.message || '请求失败，请刷新后重试'
+        market.agents = [] // The write may have succeeded even if the read failed.
+      }
+    } finally {
+      if (ticket === generation) market.busy = false
+    }
+  }
+  watch(owner, (username, _, onCleanup) => {
+    onCleanup(() => { generation++ })
+    Object.assign(market, { agents: [], busy: false, error: '' })
+    if (username) void refresh()
+  }, { immediate: true, flush: 'sync' })
+  return { market, refresh }
+}
 
 /** 改自己的密码。**要旧密码** —— 服务端也这么要求，这里只是提前把话说清楚 */
 export async function changePassword(oldPassword, newPassword) {
@@ -401,8 +417,12 @@ export {
   refreshModels, loadMoreModels, createModel, updateModel, setModelEnabled, deleteModel,
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
   setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
+  refreshSettings, saveSetting, clearSetting, resetSetting, testSettingsEmail,
+  refreshAudit, refreshAuditOperations, refreshAuditTaskRuns, refreshAuditSettings,
+  setAuditMode, setAuditPage,
+  setAuditFilter, submitAuditFilters, resetAuditFilters, openAuditDetail, closeAuditDetail,
 } from './admin.js'
-import { openAdmin, setAdminTab } from './admin.js'
+import { openAdmin, resetAuditState, setAdminTab } from './admin.js'
 
 
 export async function login(username, password) {
@@ -503,6 +523,12 @@ export function logout() {
   state.adminUsageOpen = ''
   state.adminUsageTrend = null
   state.adminUsageGroup = 'user'
+  /**
+   * 审计台账也归零：筛选条件、页码、列表和详情缓存**全都要清**。
+   * 不清的话，换个人登录进来会先看到上一个人筛过的那一屏记录 ——
+   * 而详情里可能就带着上一个人改过的字段值。
+   */
+  resetAuditState()
   state.adminTab = 'users'
   state.view = 'chat'
   state.sessions = []
@@ -583,6 +609,41 @@ watch(
   },
 )
 
+export function openAgents() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'agents'
+}
+
+export function openConnectors() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'connectors'
+}
+
+export function openMemory() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'memory'
+}
+
+/**
+ * 定时任务。**和记忆、连接器一样是一页**，不再是抽屉。
+ * 进页时顺手刷新清单 —— 那是这一页的全部内容，空着等刷新比让用户自己去点好。
+ */
+export function openCron() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'cron'
+  refreshCrons()
+}
+
+export function openSkills() {
+  state.panel = ''
+  state.artifactDetail = null
+  state.view = 'skills'
+}
+
 /**
  * 地址 → 状态。冷启动、登录之后、浏览器前进/后退都走这一条。
  *
@@ -592,6 +653,26 @@ watch(
 async function applyRoute(route) {
   applyingUrl = true
   try {
+    if (route.name === 'agents' && state.features.agents) {
+      openAgents()
+      return
+    }
+    if (route.name === 'connectors') {
+      openConnectors()
+      return
+    }
+    if (route.name === 'memory' && state.features.memory) {
+      openMemory()
+      return
+    }
+    if (route.name === 'cron' && state.features.cron) {
+      openCron()
+      return
+    }
+    if (route.name === 'skills') {
+      openSkills()
+      return
+    }
     if (route.name === 'artifacts' && state.features.artifacts) {
       await openLibrary()
       // 直接摊开某一份。取不到（删了、换了账号）时 openArtifact 自己会在库里留一句话
@@ -609,7 +690,7 @@ async function applyRoute(route) {
      * 那比"回到对话"更让人以为是坏了。
      */
     if (route.name === 'admin' && state.account?.role === 'admin') {
-      state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
+      state.adminTab = ADMIN_TABS.includes(route.tab) && (route.tab !== 'market' || canManageAgentMarket()) ? route.tab : ADMIN_TABS[0]
       await openAdmin()
       await setAdminTab(state.adminTab)
       return
@@ -673,6 +754,16 @@ export function initRoute() {
     state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
   } else if (route.name === 'artifacts') {
     state.view = 'artifacts'
+  } else if (route.name === 'agents') {
+    openAgents()
+  } else if (route.name === 'connectors') {
+    openConnectors()
+  } else if (route.name === 'memory') {
+    openMemory()
+  } else if (route.name === 'cron') {
+    openCron()
+  } else if (route.name === 'skills') {
+    openSkills()
   } else if (route.name === 'market') {
     state.view = 'market'
   } else {
@@ -690,7 +781,9 @@ export function initRoute() {
     }
   }
 
-  if (getCachedAuthMode() === 'password' && !getAuthToken()) state.needLogin = true
+  if (getCachedAuthMode() === 'password' && !getAuthToken()) {
+    state.needLogin = true
+  }
 }
 
 /**
@@ -728,11 +821,12 @@ async function bootAfterLogin(route = parsePath()) {
   state.agentId = localStorage.getItem(AGENT_KEY) || ''
 
   await refreshProjects()
-  // agent 清单要在刷新会话之前拿到：侧栏要给每条对话标出它用的是什么角色
-  await refreshAgents()
   await Promise.all([
     loadModels(),
     loadSkills(),
+    // 侧栏画哪几行由服务端说了算（见 src/menu/store.js）。**跟着这一批取**，
+    // 不另起一个 await：它和别的清单一样只是"首屏要的东西"，多等一下没有好处
+    loadMenu(),
     refreshSessions(),
     // 拿自己的角色。管理员入口画不画靠它 —— 而**判定在服务端**，
     // 这里少判一次只是界面难看，服务端少判一次是越权
@@ -743,6 +837,8 @@ async function bootAfterLogin(route = parsePath()) {
     state.features.artifacts ? refreshArtifacts() : null,
   ])
 
+  // 模型清单会初始化当前身份，之后再取该账号的市场徽标与私有应用。
+  await refreshAgents()
   if (!isRedirectingToLogin()) clearSsoRetryMarker()
 
   /**
@@ -785,12 +881,17 @@ export async function boot() {
   window.addEventListener('popstate', onPopState)
 
   // password 模式下，401 时不跳 SSO 而是弹登录框
+  const callback = takeOidcCallback()
+  const requiresLogin = () => {
+    const methods = loginMethods(state.health)
+    return methods.password || methods.oidc
+  }
   onNeedLogin(() => {
     state.needLogin = true
     // 登录框一出来就把横幅清掉：这时候屏幕上挂着的多半是"因为没登录"才失败的那几条，
     // 它们全都会在登录之后自动好，留着只会让人以为登录之后还有别的问题
     hideBanner()
-  })
+  }, requiresLogin)
 
   try {
     state.health = await api.health()
@@ -806,16 +907,30 @@ export async function boot() {
    */
   if (state.health?.authMode) {
     setCachedAuthMode(state.health.authMode)
-    if (state.health.authMode !== 'password') state.needLogin = false
   }
   state.authReady = true
 
   // dev 模式下先给个默认身份，否则首屏所有接口都会 401，而改身份的输入框就在下面
   if (state.health?.authMode === 'dev' && !getDevUsername()) setDevUsername('dev')
 
-  // password 模式：没有存储的 token 时直接显示登录框，不往下走
-  if (state.health?.authMode === 'password' && !getAuthToken()) {
-    state.needLogin = true
+  if (callback && state.health?.authMode !== 'dev') {
+    try {
+      if (callback.error !== null || !callback.code) throw new Error(callback.error || 'SSO 登录失败，请重试')
+      const data = await api.oidcExchange(callback.code)
+      if (!data?.token) throw new Error('SSO 登录未返回令牌，请重试')
+      setAuthToken(data.token)
+      state.loginError = ''
+    } catch (error) {
+      setAuthToken('')
+      state.loginError = error.message || 'SSO 登录失败，请重试'
+      state.needLogin = true
+      state.booted = true
+      return
+    }
+  }
+
+  state.needLogin = requiresLogin() && !getAuthToken()
+  if (state.needLogin) {
     state.booted = true
     return
   }

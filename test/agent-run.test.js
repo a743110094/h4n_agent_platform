@@ -47,13 +47,17 @@ before(() => {
 after(() => faux?.unregister())
 
 /** 跑一轮，回收模型真正收到的系统提示。responder 每次用完自己续上（理由见 context-prompt.test.js） */
-function captureSystemPrompt() {
-  const captured = { systemPrompt: '' }
+function captureSystemPrompt(reply = '好的') {
+  const captured = { systemPrompt: '', messages: [] }
   const responder = (context) => {
     faux.appendResponses([responder])
     if (getCurrentSystemPrompt(context.messages) === TITLE_PROMPT) return fauxAssistantMessage('测试标题')
     captured.systemPrompt = getCurrentSystemPrompt(context.messages) || captured.systemPrompt
-    return fauxAssistantMessage('好的')
+    captured.messages = context.messages
+      .filter(m => m.role === 'user' || m.role === 'assistant')
+      .map(({ role, content }) => [role, typeof content === 'string' ? content
+        : content.filter(c => c.type === 'text').map(c => c.text).join('')])
+    return fauxAssistantMessage(reply)
   }
   faux.setResponses([responder])
   return captured
@@ -112,6 +116,8 @@ describe('agent profile 接进这一轮', () => {
   let sessions
   let agents
   let runService
+  let catalogReads
+  let diagnosticStarts
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'ap-agent-run-'))
@@ -130,7 +136,11 @@ describe('agent profile 接进这一轮', () => {
     }
     sessions = createMemorySessionStore()
     agents = createAgentStore({ storage: testStorage, config, logger: silent })
+    catalogReads = []
+    diagnosticStarts = []
     runService = createRunService({
+      diagnostics: { start(row) { diagnosticStarts.push(row) }, event() {}, finish() {} },
+      mcp: { async loadForRun(selection) { catalogReads.push(selection); return {} } },
       config,
       logger: silent,
       store: sessions,
@@ -153,6 +163,54 @@ describe('agent profile 接进这一轮', () => {
     ...overrides,
   })
 
+  test('market runs bind only the caller and reject replaced or withdrawn sessions before model access', async () => {
+    const draft = await agents.create({ username: 'author', name: 'Public', systemPrompt: 'Published role', mcpServerIds: ['docs'] })
+    const args = { username: 'author', agentId: draft.id, version: 1 }
+    const { id } = await agents.publish(args)
+    const captured = captureSystemPrompt()
+    await run({ agentId: id })
+    assert.match(captured.systemPrompt, /Published role/)
+    assert.deepEqual(diagnosticStarts.map(row => [row.username, row.chatAgentId]), [['zhangsan', id]])
+    assert.deepEqual(catalogReads, [{ username: 'zhangsan', ids: ['docs'] }])
+    const saved = await sessions.load({ username: 'zhangsan', sessionKey: 'main' })
+    assert.equal(saved.agentId, id)
+    assert.equal(saved.agentVersion, 1)
+    await agents.update({ ...args, expectedVersion: 1, systemPrompt: 'Replacement' })
+    await agents.publish({ ...args, version: 2 })
+    await assert.rejects(run(), { status: 409 })
+    await agents.unpublish(args)
+    await assert.rejects(run({ agentId: draft.id }), { status: 404 })
+    await assert.rejects(run({ agentId: id, sessionKey: 'fresh' }), { status: 404 })
+    assert.deepEqual(await sessions.load({ username: 'zhangsan', sessionKey: 'main' }), saved)
+    assert.equal(catalogReads.length, 1)
+  })
+
+  test('only the pinned agent snapshot selects MCP connections', async () => {
+    const username = 'zhangsan'
+    await run({ sessionKey: 'generic', mcpServerIds: ['ignored'] })
+    const unbound = await agents.create({ username, name: 'unbound' })
+    await run({ sessionKey: 'unbound', agentId: unbound.id })
+    assert.deepEqual(catalogReads, [])
+    const agent = await agents.create({ username, name: 'bound', mcpServerIds: ['docs'] })
+    await run({ agentId: agent.id })
+    await agents.update({ username, agentId: agent.id, expectedVersion: 1, mcpServerIds: [] })
+    await run()
+    await run({ sessionKey: 'new', agentId: agent.id })
+    assert.deepEqual(catalogReads, [{ username, ids: ['docs'] }, { username, ids: ['docs'] }])
+  })
+
+  test('a missing pinned snapshot never grants newer MCP bindings, even on subsequent turns', async () => {
+    const username = 'zhangsan'
+    const agent = await agents.create({ username, name: 'x' })
+    await run({ agentId: agent.id })
+    await agents.update({ username, agentId: agent.id, expectedVersion: 1, mcpServerIds: ['docs'] })
+    await testStorage.mapFor('agent_versions', username).delete(`${agent.id}@1`)
+    await run()
+    await run()
+    assert.deepEqual(catalogReads, [])
+    assert.equal((await sessions.load({ username, sessionKey: 'main' })).agentVersion, 1)
+  })
+
   test('角色说明进系统提示，技能只带白名单里的', async () => {
     const agent = await agents.create({
       username: 'zhangsan',
@@ -163,10 +221,8 @@ describe('agent profile 接进这一轮', () => {
     const captured = captureSystemPrompt()
     await run({ agentId: agent.id })
 
-    assert.match(captured.systemPrompt, /You are the assistant defined below/)
     assert.match(captured.systemPrompt, /当前 agent：问数助手/)
     assert.match(captured.systemPrompt, /只读查询，先看表结构再写 SQL/)
-    assert.doesNotMatch(captured.systemPrompt, /expert coding assistant/)
     // 技能白名单生效：勾了的在，没勾的不在
     assert.match(captured.systemPrompt, /data-query/)
     assert.doesNotMatch(captured.systemPrompt, /weekly-report/)
@@ -202,6 +258,19 @@ describe('agent profile 接进这一轮', () => {
     await run({ agentId: first.id })
     assert.match(captured.systemPrompt, /第一版角色/)
     assert.equal((await sessions.load({ username: 'zhangsan', sessionKey: 'main' })).agentVersion, 1)
+  })
+
+  test('积分续聊保留身份和前文，新会话不继承前文', async () => {
+    const agent = await agents.create({ username: 'zhangsan', name: '积分专员', systemPrompt: '只处理积分申请。' })
+    const captured = captureSystemPrompt('申请用途是什么？')
+    await run({ agentId: agent.id, prompt: '我要50积分' })
+    await run({ prompt: '生图' })
+    assert.deepEqual(captured.messages, [['user', '我要50积分'], ['assistant', '申请用途是什么？'], ['user', '生图']])
+    assert.match(captured.systemPrompt, /只处理积分申请/)
+    assert.doesNotMatch(captured.systemPrompt, /expert coding assistant/i)
+    await run({ agentId: agent.id, sessionKey: 'fresh', prompt: '你好' })
+    assert.deepEqual(captured.messages, [['user', '你好']])
+    assert.match(captured.systemPrompt, /积分专员/)
   })
 
   test('没选 agent 时与从前完全一样', async () => {

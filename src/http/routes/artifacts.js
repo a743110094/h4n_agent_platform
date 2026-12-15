@@ -11,8 +11,8 @@
 import { Errors } from '../../errors.js'
 import { sendArtifactFile } from './artifact-io.js'
 
-export function createArtifactRoutes({ artifacts, shares, config }) {
-  return async function handle({ req, res, url, reqLogger, subject, sendJson, readJsonBody, readArtifactOr404 }) {
+export function createArtifactRoutes({ artifacts, shares, config, audit = null }) {
+  return async function handle({ req, res, url, reqLogger, subject, auditContext = {}, sendJson, readJsonBody, readArtifactOr404 }) {
 
   if (url.pathname === '/v1/artifacts' || url.pathname.startsWith('/v1/artifacts/')) {
     if (!artifacts?.enabled) throw Errors.notFound('本部署未启用作品功能（ARTIFACTS_ENABLED=0）')
@@ -62,6 +62,7 @@ export function createArtifactRoutes({ artifacts, shares, config }) {
         const meta = await shares.create({ username: subject.username, artifactId })
         if (!meta) throw Errors.notFound('作品不存在')
         reqLogger.info('生成作品分享链接', { username: subject.username, id: artifactId })
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'artifact.share', target: artifactId, metadata: { market: Boolean(meta.market) } })
         return sendJson(res, 200, { ok: true, artifact: meta })
       }
 
@@ -79,6 +80,7 @@ export function createArtifactRoutes({ artifacts, shares, config }) {
           throw Errors.badRequest(error.message)
         }
         if (!meta) throw Errors.notFound('作品不存在')
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'artifact.share_update', target: artifactId, metadata: { market: Boolean(body.market) } })
         return sendJson(res, 200, { ok: true, artifact: meta })
       }
 
@@ -86,6 +88,7 @@ export function createArtifactRoutes({ artifacts, shares, config }) {
         const revoked = await shares.revoke({ username: subject.username, artifactId })
         if (!revoked) throw Errors.notFound('这份作品没有在分享')
         reqLogger.info('撤销作品分享', { username: subject.username, id: artifactId })
+        await audit?.append({ ...auditContext, actor: subject.username, action: 'artifact.unshare', target: artifactId })
         return sendJson(res, 200, { ok: true })
       }
 
@@ -118,6 +121,7 @@ export function createArtifactRoutes({ artifacts, shares, config }) {
       })
       const removed = await artifacts.remove({ username: subject.username, id: artifactId })
       if (!removed) throw Errors.notFound('作品不存在')
+      await audit?.append({ ...auditContext, actor: subject.username, action: 'artifact.delete', target: artifactId })
       return sendJson(res, 200, { ok: true })
     }
   }

@@ -508,6 +508,10 @@ export function createModelStore({ config = {}, storage, logger = console }) {
      * 漏掉它只会让那部分成本无声地变成"未定价"。删掉的那些则确实回不来了 ——
      * 记录都没了，价从哪儿来 —— 它们在用量页上如实显示为未定价。
      */
+    async metricModels() {
+      return new Map((await map.all()).map(record => [record.model, { contextWindow: record.contextWindow, ...readPrices(record) }]))
+    },
+
     async prices() {
       const out = new Map()
       for (const record of await map.all()) {

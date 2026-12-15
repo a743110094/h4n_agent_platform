@@ -466,9 +466,9 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
      * 助手自己调 memory 工具写的那些，在 final 之前就落库了，这里一定读得到。
      * 但**自动抓取**是排在 final 之后的（另一次模型调用），这时候多半还没跑完 ——
      * 那个数字会晚一轮。这是为了不让界面陪着它多转几秒而付的代价，
-     * 而且用户真去开记忆面板时 togglePanel 会重新拉一次，看到的是准的。
+     * 而且用户真去开记忆管理页时会重新拉一次，看到的是准的。
      */
-    if (state.features.memory && state.memoryScope === 'personal') loadMemory()
+    if (state.features.memory) loadMemory('personal', true)
   }
   return rejection
 }

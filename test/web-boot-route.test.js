@@ -55,6 +55,60 @@ try {
 if (vuePath) installBrowserGlobals()
 const store = vuePath ? await import('../web/src/stores/app.js') : null
 
+test('admin market: auth gate, preset toggle, reload, retry and stale responses', { skip: !store }, async (t) => {
+  const { state, useAdminAgentMarket } = store
+  const { api } = await import('../web/src/lib/api.js')
+  const { effectScope } = require('vue')
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const original = Object.fromEntries(['view', 'adminTab', 'features', 'authReady', 'needLogin', 'account'].map(key => [key, state[key]]))
+  t.after(() => Object.assign(state, original))
+  const preset = { id: '', author: '平台', name: '预置', featured: false }
+  const published = { id: 'market_one', author: 'alice', name: '应用', featured: true }
+  const list = t.mock.method(api, 'agentMarket', async () => ({ agents: [{ ...preset }, { ...published }] }))
+  const patch = t.mock.method(api, 'setAgentFeatured', async (id, featured) => {
+    const agent = id === '' ? preset : published
+    agent.featured = featured
+    return { ok: true }
+  })
+  Object.assign(state, { view: 'admin', adminTab: 'market', features: { agents: true }, authReady: true, needLogin: false, account: { username: 'alice', role: 'user' } })
+  const { market, refresh } = scope.run(useAdminAgentMarket)
+  await refresh(published)
+  state.needLogin = true
+  state.account.role = 'admin'
+  await refresh(published)
+  state.features.agents = false
+  state.needLogin = false
+  await refresh(published)
+  assert.equal(list.mock.callCount(), 0)
+  assert.equal(patch.mock.callCount(), 0)
+  state.features.agents = true
+  assert.equal(market.busy, true)
+  await refresh(preset) // no write during the initial load
+  assert.equal(patch.mock.callCount(), 0)
+  await refresh(market.agents[0])
+  await refresh(market.agents[1])
+  assert.deepEqual(patch.mock.calls.map(c => c.arguments), [['', true], ['market_one', false]])
+  assert.deepEqual(market.agents.map(agent => agent.featured), [true, false])
+  assert.equal(list.mock.callCount(), 3)
+  list.mock.mockImplementationOnce(async () => { throw new Error('offline') })
+  await refresh(market.agents[0])
+  assert.equal(market.busy, false)
+  assert.equal(market.error, 'offline')
+  assert.deepEqual(market.agents, [])
+  await refresh()
+  assert.equal(market.error, '')
+  assert.equal(market.agents[0].featured, false)
+  patch.mock.mockImplementationOnce(async () => { throw new Error('forbidden') })
+  await refresh(market.agents[0])
+  assert.equal(market.error, 'forbidden')
+  assert.equal(market.busy, false)
+  const pending = refresh()
+  state.account = null
+  await pending
+  assert.deepEqual(market.agents, [])
+})
+
 describe('冷启动落在地址说的那一页', { skip: store ? false : '没装 web/node_modules（先跑 npm run web:install）' }, () => {
   const { state, initRoute, authUnknown } = store || {}
 
