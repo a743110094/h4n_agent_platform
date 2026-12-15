@@ -270,6 +270,49 @@ describe('GenUI 场景端到端', () => {
     assert.equal(record.execution.artifactId, list[0].id)
     assert.equal(record.execution.state, 'finished')
     assert.equal(record.reservedUntil, undefined)
+    assert.equal(findCard(await getHistory(scope.sessionKey), interactionId).genui.executed, true)
+  })
+
+  test('慢启动后跨过准入预留时刻，历史读取不能撤销运行中的答案', async t => {
+    await setup()
+    const sessionKey = 'slow-start'
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ sessionKey, prompt: 'go' })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const consume = genuiStore.consume
+    genuiStore.consume = async args => {
+      const result = await consume(args)
+      now += config.limits.runTimeoutMs - 1000
+      return result
+    }
+    let duringRun
+    scriptModel([async () => {
+      now += 2000
+      duringRun = findCard(await getHistory(sessionKey), interactionId)?.genui
+      return fauxAssistantMessage('已收到')
+    }])
+    const result = await postStream({ sessionKey, genuiAnswer: { interactionId, cancelled: true } })
+    assert.equal(duringRun?.unconfirmed, true)
+    assert.equal(result.frames.at(-1).event, 'final')
+    const saved = findCard(await getHistory(sessionKey), interactionId).genui
+    assert.equal(saved.status, 'cancelled')
+    assert.equal(saved.unconfirmed, undefined)
+  })
+
+  test('读到过期预留后发生续租，旧的回收操作不能撤销同一 token 的新租约', async () => {
+    await setup()
+    const scope = { username: 'zhangsan', sessionKey: 'renew', interactionId: 'card' }
+    await genuiStore.create({ ...scope, interaction: { interactionId: scope.interactionId, kind: 'artifact-config' } })
+    const { record } = await genuiStore.consume({ ...scope, action: 'cancel', reservedUntil: Date.now() - 1 })
+    const revert = genuiStore.revertConsumption
+    genuiStore.revertConsumption = async args => {
+      await genuiStore.startRun({ ...scope, consumedBy: record.consumedBy }, 30000)
+      return revert(args)
+    }
+    assert.equal((await genuiStore.get(scope)).status, 'cancelled')
+    assert.deepEqual(await genuiStore.pendingArtifactConfig(scope), [])
   })
 
   test('保存和回滚同时失败，重启后预留到期才允许重试', async () => {
@@ -550,6 +593,11 @@ describe('GenUI 场景端到端', () => {
     sessions.load = async () => ({ ...row, jsonl: row.jsonl + (JSON.stringify({ type: 'message', message: { role: 'user', content: 'later' } }) + '\n').repeat(401) })
     const refreshed = await getHistory(sessionKey)
     assert.equal(findCard(refreshed, interactionId).genui.status, 'pending')
+    const subject = { username: 'zhangsan' }
+    const reservation = await runService.acceptGenuiAnswer({ subject, sessionKey, answer: { interactionId, cancelled: true } })
+    assert.equal(findCard(await getHistory(sessionKey), interactionId), undefined)
+    await runService.releaseGenuiAnswer({ subject, sessionKey, ...reservation })
+    assert.equal(findCard(await getHistory(sessionKey), interactionId).genui.status, 'pending')
     sessions.load = load
     assert.equal((await postStream({ sessionKey, genuiAnswer: { interactionId, cancelled: true } })).status, 200)
     const final = await getHistory(sessionKey)
@@ -1017,6 +1065,40 @@ describe('GenUI 场景端到端', () => {
     assert.equal(cards[0].genui.status, 'cancelled')
     assert.equal(cards[0].genui.cancelled, true)
     assert.equal(cards[0].genui.submittedValues, undefined, '取消没有 submittedValues')
+  })
+
+  test('同时预读 pending：原子抢占输家可重试，赢家回滚后重试成功，保存后才永久拒绝', async () => {
+    await setup()
+    const sessionKey = 'reserve-race'
+    scriptModel([() => callRenderUi({ kind: 'artifact-config', title: '确认' })])
+    const first = await postStream({ sessionKey, prompt: 'go' })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    const body = { sessionKey, genuiAnswer: { interactionId, cancelled: true } }
+    const consume = genuiStore.consume
+    const both = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    let count = 0
+    genuiStore.consume = async args => {
+      if (++count === 2) both.resolve()
+      await both.promise
+      const result = await consume(args)
+      if (result.ok) await release.promise
+      return result
+    }
+    const save = sessions.save
+    sessions.save = async () => { throw new Error('写入失败') }
+    const requests = [postStream(body), postStream(body)]
+    try {
+      const loser = await Promise.race(requests)
+      assert.equal(loser.status, 409)
+      assert.equal(loser.json.details.code, 'run_busy')
+    } finally { release.resolve() }
+    const winner = (await Promise.all(requests)).find(response => response.status === 200)
+    assert.equal(winner.frames.at(-1).data.genuiOutcome, 'rolled_back')
+    sessions.save = save
+    genuiStore.consume = consume
+    assert.equal((await postStream(body)).frames.at(-1).event, 'final')
+    assert.equal((await postStream(body)).json.details.code, 'interaction_consumed')
   })
 
   test('通过初检后槽位被抢占：首帧之前仍返回 HTTP 429，提交和取消均可重试', async () => {

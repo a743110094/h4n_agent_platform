@@ -52,10 +52,22 @@ export function createGenuiStore({ storage, logger = console }) {
       const record = await map.get(String(interactionId))
       // 回滚期间数据库不可用或进程退出：只有未进入工具、未保存的预留会过期。
       if (record?.reservedUntil <= Date.now()) {
-        const result = await this.revertConsumption({ username, interactionId, sessionKey: record.sessionKey, consumedBy: record.consumedBy })
+        const result = await this.revertConsumption({ username, interactionId, sessionKey: record.sessionKey, consumedBy: record.consumedBy, expiredOnly: true })
         return result.ok ? result.record : map.get(String(interactionId))
       }
       return record
+    },
+
+    // 初始化占用的是准入预留；模型开始时才确定运行截止时间。
+    async startRun({ username, sessionKey, interactionId, consumedBy }, timeoutMs) {
+      const record = await mapFor(username).update(interactionId, current => {
+        if (current.sessionKey !== sessionKey || current.consumedBy !== consumedBy || !current.reservedUntil) {
+          throw new Error('来源表单已失效')
+        }
+        return { ...current, reservedUntil: Date.now() + timeoutMs }
+      })
+      if (!record) throw new Error('来源表单已删除')
+      return record.reservedUntil
     },
 
     async recordTool({ username, sessionKey, interactionId, consumedBy }, tool) {
@@ -95,7 +107,7 @@ export function createGenuiStore({ storage, logger = console }) {
           return current
         }
         if (current.status !== 'pending') {
-          outcome = { ok: false, code: 'interaction_consumed', status: current.status }
+          outcome = { ok: false, code: current.reservedUntil ? 'run_busy' : 'interaction_consumed', status: current.status }
           return current
         }
         if (invalidReason) {
@@ -115,9 +127,9 @@ export function createGenuiStore({ storage, logger = console }) {
 
       if (!next) return { ok: false, code: 'interaction_not_found' }
       if (!outcome?.ok) return { ok: false, code: outcome?.code || 'interaction_consumed', status: outcome?.status }
-      // 赢家才拿得到这个 token：并发里被抢走的那次 outcome 是 interaction_consumed，走不到这里
+      // 只有赢家能拿到本次 token。
       if (next.consumedBy !== token) {
-        return { ok: false, code: 'interaction_consumed', status: next.status }
+        return { ok: false, code: next.reservedUntil ? 'run_busy' : 'interaction_consumed', status: next.status }
       }
       return { ok: true, record: next }
     },
@@ -132,7 +144,7 @@ export function createGenuiStore({ storage, logger = console }) {
      * run_start 帧"判定）。
      * 当前以持久化的工具执行标记和正文提交结果为准；仅启动但两者都没有时也可退回。
      */
-    async revertConsumption({ username, interactionId, sessionKey, consumedBy }) {
+    async revertConsumption({ username, interactionId, sessionKey, consumedBy, expiredOnly = false }) {
       if (!username || !consumedBy) throw new Error('genui.revertConsumption 缺少 username 或 consumedBy')
       const map = mapFor(username)
       let outcome = null
@@ -141,6 +153,11 @@ export function createGenuiStore({ storage, logger = console }) {
         if (!current) { outcome = { ok: false, code: 'interaction_not_found' }; return current }
         if (current.sessionKey !== sessionKey) { outcome = { ok: false, code: 'forbidden' }; return current }
         if (current.consumedBy !== consumedBy) { outcome = { ok: false, code: 'not_owner' }; return current }
+        // 读取到过期预留以后，原请求可能已在行锁内续到运行截止时间。
+        if (expiredOnly && !(current.reservedUntil <= Date.now())) {
+          outcome = { ok: false, code: 'run_busy' }
+          return current
+        }
         if (current.execution || current.historySaved) {
           outcome = { ok: false, code: 'interaction_consumed' }
           return current

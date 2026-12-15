@@ -108,16 +108,22 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
     }
     if (url.endsWith('/sessions/s')) {
       reads++
-      const genui = posts === 5 ? { ...block, status: 'submitted', unconfirmed: true } : block
+      const genui = posts === 5 ? { ...block, status: cancel ? 'cancelled' : 'submitted', unconfirmed: true } : block
       return globalThis.Response.json({ messages: [{ toolCalls: [{ genui }] }] })
     }
     return globalThis.Response.json({ sessions: [] })
   }
   assert.equal(await loadModels(), true)
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     assert.equal((await send()).ok, false)
     assert.equal(block.status, 'pending')
   }
+  assert.equal((await send()).ok, false)
+  assert.equal(block.unconfirmed, true)
+  assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
+  assert.equal((await send()).ok, false)
+  // 下一次打开历史，预留已回滚。
+  Object.assign(block, { status: 'pending', unconfirmed: false })
   assert.equal((await send()).ok, true)
   assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
   if (!cancel) assert.equal(block.submittedValues.tags, 'x'.repeat(199) + '…')
@@ -132,6 +138,20 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   await (cancel ? cancelGenuiInteraction(unknown) : submitGenuiAnswer(unknown, {}))
   assert.equal(unknown.status, block.status)
   assert.deepEqual(unknown.submittedValues, block.submittedValues)
+  const loser = { ...block, status: 'pending' }
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async url => url.endsWith('/chat/stream')
+    ? globalThis.Response.json({ message: '稍后重试', details: { code: 'run_busy' } }, { status: 409 })
+    : previousFetch(url)
+  assert.equal((await (cancel ? cancelGenuiInteraction(loser) : submitGenuiAnswer(loser, {}))).code, 'busy')
+  assert.equal(loser.status, 'pending')
+  globalThis.fetch = previousFetch
+  const executed = { ...block, status: 'pending' }
+  block.executed = true
+  const result = await (cancel ? cancelGenuiInteraction(executed) : submitGenuiAnswer(executed, {}))
+  assert.equal(result.code, 'rejected')
+  assert.equal(executed.executed, true)
+  assert.equal(executed.status, block.status)
   const { resumeActiveRun } = await import('../web/src/stores/chat.js')
   state.turns = [{ blocks: [{ type: 'genui', ...block, unconfirmed: true }] }]
   globalThis.fetch = async url => {
@@ -141,6 +161,32 @@ for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx
   await resumeActiveRun({ runId: 'r', sessionKey: 's' })
   assert.equal(state.turns[0].blocks[0].status, 'pending')
   assert.equal(state.turns[0].blocks[0].submittedValues, undefined)
+  assert.equal(state.turns[0].blocks[0].unconfirmed, false)
+  assert.equal(state.turns[0].blocks[0].executed, false)
+})
+
+test('刷新接流时没有卡片，回滚后补回超窗作品卡，不重复或替换已有消息', async () => {
+  globalThis.document = { documentElement: { dataset: {} }, createElement: () => ({}) }
+  const { state } = await import('../web/src/stores/state.js')
+  const { resumeActiveRun } = await import('../web/src/stores/chat.js')
+  state.activeKey = 'window'
+  state.turns = [{ role: 'user', text: '保留正文' }]
+  const genui = { interactionId: 'old', kind: 'artifact-config', status: 'pending' }
+  globalThis.fetch = async url => {
+    if (url.includes('/runs/')) return sseResponse([{ event: 'error', data: { genuiOutcome: 'rolled_back', message: '写入失败' } }])
+    if (url.endsWith('/sessions/window')) return globalThis.Response.json({ messages: [
+      { role: 'assistant', toolCalls: [{ toolName: 'render_ui', genui }] },
+      ...Array.from({ length: 400 }, () => ({ role: 'user', text: '历史' })),
+    ] })
+    return globalThis.Response.json({ sessions: [] })
+  }
+  for (let i = 0; i < 2; i++) {
+    await resumeActiveRun({ runId: 'r', sessionKey: 'window' })
+    const cards = state.turns.flatMap(turn => turn.blocks || []).filter(block => block.type === 'genui')
+    assert.deepEqual(cards.map(card => [card.interactionId, card.status]), [['old', 'pending']])
+    assert.equal(state.turns[1].text, '保留正文')
+    assert.equal(state.turns.at(-1).error, '写入失败')
+  }
 })
 
 describe('首轮刷新', () => {

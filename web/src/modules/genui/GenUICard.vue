@@ -36,9 +36,12 @@ const degradeReason = ref('')
  * 未知/缺失状态绝不回落成 pending —— 走文字降级，不绑定 action、不可提交。
  */
 const lifecycle = computed(() => checkGenuiStatus(props.block))
-const interactive = computed(() => lifecycle.value.ok && lifecycle.value.interactive)
-const readOnly = computed(() => !interactive.value)
-const readOnlyStatus = computed(() => (lifecycle.value.ok ? lifecycle.value.status : 'invalidated'))
+const interactive = computed(() => lifecycle.value.interactive && !props.block.unconfirmed && !props.block.executed)
+const readOnlyStatus = computed(() => {
+  if (props.block.executed) return 'executed'
+  if (props.block.unconfirmed) return 'unconfirmed'
+  return lifecycle.value.status
+})
 
 /** 渲染器侧 Catalog 校验/状态守卫失败时的降级文案（仅在可交互态才会触发） */
 const degraded = computed(() => {
@@ -59,7 +62,7 @@ function formatValue(raw) {
 }
 
 const summaryItems = computed(() => {
-  if (readOnlyStatus.value !== 'submitted' || !props.block.submittedValues) return []
+  if (lifecycle.value.status !== 'submitted' || !props.block.submittedValues) return []
   const fields = props.block.fields || []
   const values = props.block.submittedValues
   return fields.map((field) => ({
@@ -118,7 +121,7 @@ const displayTitle = computed(() => props.block.title || '表单')
     <strong>无法显示表单「{{ displayTitle }}」：</strong>{{ degraded }}
   </div>
   <GenReadOnlySummary
-    v-else-if="readOnly"
+    v-else-if="!interactive"
     :title="displayTitle"
     :status="readOnlyStatus"
     :items="summaryItems"

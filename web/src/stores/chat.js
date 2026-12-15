@@ -24,7 +24,7 @@ import { toWire } from '../modules/chat/attachments.js'
 import { composeElementPrompt } from '../modules/artifacts/artifact-view.js'
 import { state } from './state.js'
 import { hideBanner } from './ui.js'
-import { clearDraft, openSession, refreshSessions } from './sessions.js'
+import { clearDraft, openSession, refreshSessions, toTurns } from './sessions.js'
 import { refreshArtifacts } from './artifacts.js'
 import { loadMemory } from './app.js'
 import { currentModelIdentity, resolveModelForAction } from './models.js'
@@ -346,7 +346,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
             if (isRejection) {
               if (data.genuiOutcome === 'rolled_back') rejection = { code: 'busy', message: live.error }
               else if (data.genuiOutcome === 'saved') completed = true
-              else rejection = { uncertain: true }
+              else rejection = { uncertain: true, outcome: data.genuiOutcome }
             }
             break
           /**
@@ -491,18 +491,24 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     if (isRejection && !completed && !rejection) rejection = { uncertain: true }
     // 刷新接流时历史可能读到临时消费；旧帧不能覆盖后续重试的状态。
     if (runId && !resyncRequested && isOwnerCurrent(owner)) {
-      const cards = state.turns.flatMap(turn => turn.blocks || []).filter(block => block.type === 'genui')
-      if (cards.length) {
-        const detail = await api.getSession(owner.activeKey).catch(() => null)
-        if (detail && isOwnerCurrent(owner) && (!state.live || state.live === live)) {
-          const saved = new Map((detail.messages || []).flatMap(m => m.toolCalls || []).filter(c => c.genui)
-            .map(c => [c.genui.interactionId, c.genui]))
-          for (const card of cards) {
-            const latest = saved.get(card.interactionId)
+      const detail = await api.getSession(owner.activeKey).catch(() => null)
+      if (detail && isOwnerCurrent(owner) && (!state.live || state.live === live)) {
+        const cards = new Map()
+        for (const turn of [...state.turns, live]) {
+          for (const block of turn.blocks || []) if (block.type === 'genui') cards.set(block.interactionId, block)
+        }
+        // 超窗作品卡在预留期间不进历史，回滚后才重新出现在窗口前。
+        const missing = []
+        for (const message of detail.messages || []) {
+          for (const call of message.toolCalls || []) {
+            const latest = call.genui
             if (!latest) continue
-            Object.assign(card, { submittedValues: undefined, cancelled: false, unconfirmed: false, executed: false }, latest)
+            const card = cards.get(latest.interactionId)
+            if (card) syncGenuiCard(card, latest)
+            else if (latest.kind === 'artifact-config' && latest.status === 'pending') missing.push(call)
           }
         }
+        if (missing.length) state.turns.unshift(...toTurns([{ role: 'assistant', toolCalls: missing }]))
       }
     }
     // 兜底：出错、中止、连接断了都收不到 final
@@ -524,6 +530,10 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     if (state.features.memory) loadMemory('personal', true)
   }
   return rejection
+}
+
+function syncGenuiCard(card, latest) {
+  Object.assign(card, { submittedValues: undefined, cancelled: false, unconfirmed: false, executed: false }, latest)
 }
 
 /** 只接会话查询选中的那一轮。不能 await 整条流，否则历史会一直显示加载中。 */
@@ -591,10 +601,14 @@ async function answerGenui(block, answer) {
     const detail = await api.getSession(key).catch(() => null)
     const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.genui?.interactionId === answer.interactionId)?.genui
     if (!isOwnerCurrent(owner)) return retry()
-    if (saved?.unconfirmed) return { ok: false, code: 'busy', message: '表单状态未确认，请稍后刷新会话' }
+    if (!saved && (rejection.outcome === 'executed' || rejection.outcome === 'unconfirmed')) {
+      block.status = answer.cancelled ? 'cancelled' : 'submitted'
+      block[rejection.outcome] = true
+      return { ok: false, code: 'rejected', message: '请刷新会话确认执行结果' }
+    }
     if (saved && saved.status !== 'pending') {
-      block.status = saved.status
-      block.submittedValues = saved.submittedValues
+      syncGenuiCard(block, saved)
+      if (saved.unconfirmed) return { ok: false, code: 'busy', message: '表单状态未确认，请稍后刷新会话' }
       if (saved.executed || saved.status === 'invalidated') {
         return { ok: false, code: 'rejected', message: saved.executed ? '工具已执行，历史未确认，请检查执行结果' : '表单已失效' }
       }

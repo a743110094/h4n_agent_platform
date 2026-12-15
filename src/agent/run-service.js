@@ -352,6 +352,7 @@ export function createRunService({
     })
     if (!consumed.ok) {
       if (consumed.code === 'interaction_not_found') throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
+      if (consumed.code === 'run_busy') throw new GenuiRejection('run_busy', '表单状态未确认，请稍后刷新会话', { status: 409 })
       throw new GenuiRejection('interaction_consumed', '该表单已被处理，不能重复操作')
     }
 

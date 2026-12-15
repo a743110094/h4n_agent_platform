@@ -447,6 +447,12 @@ export async function runTurn({
       installRetryPolicy(session, { patterns: retryPatterns, logger })
     }
 
+    // 准入、沙盒和 MCP 初始化不占模型运行预算。预留与中止计时器共用截止时间。
+    const deadline = genuiSource
+      ? await genuiStore.startRun({ username, sessionKey, ...genuiSource }, timeoutMs)
+      : Date.now() + timeoutMs
+    if (deadline <= Date.now()) throw Errors.timeout('本轮执行已超时')
+
     // ---- 4. 事件订阅 ----
     // 编码器有状态（记着每条助手消息已经发到哪儿了），所以**一个 run 一个**，
     // 不能像从前那样每帧现造 —— 那正是"每帧都重发全文"的来源。
@@ -465,7 +471,7 @@ export async function runTurn({
     const timer = setTimeout(() => {
       timedOut = true
       session?.abort().catch(() => {})
-    }, timeoutMs)
+    }, deadline - Date.now())
 
     /**
      * 附件参与进来的唯一一处。
