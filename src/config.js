@@ -699,6 +699,18 @@ export function loadConfig({ cwd = process.cwd(), env = process.env } = {}) {
     webUi: bool(env.WEB_UI, true),
 
     devConsole: bool(env.DEV_CONSOLE, !isProduction),
+
+    /**
+     * GenUI（结构化表单卡片：render_ui 工具 + genui SSE 事件 + genuiAnswer 提交）。
+     *
+     * **默认关**。关掉时：render_ui 工具不注册（模型不知道有这个能力）、不产生 genui 帧、
+     * 提交路径对 genuiAnswer 明确拒绝 —— 旧客户端与旧行为完全不受影响。
+     * 灰度用 GENUI_ALLOW_USERS（逗号分隔的 username，空 = 不限制，仅在 enabled=1 时生效）。
+     */
+    genui: {
+      enabled: bool(env.GENUI_ENABLED, false),
+      allowUsers: csvExact(env.GENUI_ALLOW_USERS),
+    },
   }
 
   validate(config)
@@ -714,6 +726,9 @@ function validate(config) {
     errors.push(`CRON_CREDENTIAL_MODE 只能是 none|stored，当前 ${config.cron.credentialMode}`)
   }
   if (config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
+  if (config.genui.enabled && config.genui.allowUsers.some((name) => !/^[A-Za-z0-9._-]{1,64}$/.test(name))) {
+    errors.push('GENUI_ALLOW_USERS 里只能是 username（字母数字点下划线连字符，≤64）')
+  }
 
   /* ── 注册与发信 ── */
   if (!['smtp', 'log'].includes(config.mail.transport)) {

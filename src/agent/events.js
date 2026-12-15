@@ -6,10 +6,11 @@
  * 对外我们只暴露一组稳定的语义帧，免得上游改名就把所有客户端打挂。
  */
 import { describeStop } from '../stop-reason.js'
+import { validateInteraction } from '../../shared/genui/fields.js'
 
 export const CLIENT_EVENTS = [
   'run_start', 'model', 'thinking', 'text', 'text_end', 'tool_call', 'tool_result',
-  'retry', 'compaction', 'usage', 'final', 'error',
+  'genui', 'retry', 'compaction', 'usage', 'final', 'error',
 ]
 
 function assistantParts(message, type, field = 'text') {
@@ -211,13 +212,26 @@ export function toClientFrames(event, emit, chunkers = null) {
 
     case 'tool_execution_start':
       return emit('tool_call', { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args })
-    case 'tool_execution_end':
+    case 'tool_execution_end': {
+      /**
+       * GenUI：结构化载荷只从 `result.details` 取，**绝不从 preview 反解**。
+       *
+       * preview 在 4000 字符处被截断（toolResultPreview），而 details 完整落在
+       * pi 的 JSONL 里（toolResult 条目的 details 字段）。两者走的是两条路：
+       *   genui 帧      ← details（完整、可重放，走 run-registry 的 seq）
+       *   tool_result 帧 ← preview（给模型/工具卡片看的文本预览）
+       *
+       * 不带 interactionId 或形状不合契约的 details 直接丢弃（G8），不发给浏览器。
+       */
+      const genui = event.result?.details?.genui
+      if (genui && validateInteraction(genui).ok) emit('genui', genui)
       return emit('tool_result', {
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         isError: Boolean(event.isError),
         ...toolResultPreview(event.result),
       })
+    }
     default:
       return
   }

@@ -11,6 +11,9 @@ export const GENUI_SCHEMA_VERSION = 1
 
 export const GENUI_KINDS = ['clarification', 'skill-params', 'artifact-config']
 
+/** 交互生命周期状态（历史 overlay）。只有这四种；未知状态一律视为 invalidated */
+export const GENUI_STATUSES = ['pending', 'submitted', 'cancelled', 'invalidated']
+
 /**
  * 字段类型。前 7 种来自 P2 契约；`string[]` 是研发经理批准的 additive 扩展
  * （有 enum → 多选；无 enum → 标签输入），其余 7 种形状不变。
@@ -289,6 +292,9 @@ export function validateInteraction(payload) {
         errors.push({ path: key, message: `${key} 必须是不超过 ${LIMITS.submitLabelMax} 字符的字符串` })
       }
     }
+  }
+  if (payload.status !== undefined && !GENUI_STATUSES.includes(payload.status)) {
+    errors.push({ path: 'status', message: `status 必须是 ${GENUI_STATUSES.join(' | ')} 之一` })
   }
   errors.push(...validateFields(payload.fields).errors)
   return { ok: errors.length === 0, errors }

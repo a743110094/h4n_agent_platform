@@ -23,9 +23,11 @@ import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
 import { createAgentRoutes } from './routes/agents.js'
 import { createCronRoutes } from './routes/crons.js'
-import { parseTranscript } from '../sessions/transcript.js'
+import { applyGenuiStatus, collectGenuiInteractions, parseTranscript } from '../sessions/transcript.js'
 import { describeCredential } from '../tools/context.js'
 import { resolveTraceId } from '../trace.js'
+import { genuiEnabledFor } from '../genui/flag.js'
+import { GENUI_SCHEMA_VERSION } from '../../shared/genui/fields.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /**
@@ -217,7 +219,7 @@ export function createServer({
   config, logger, identity, broker, runService, store, metrics, workspace = null,
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, modelStore = null, groups = null,
-  agents = null, mailer = null,
+  agents = null, mailer = null, genuiStore = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
 
@@ -394,6 +396,11 @@ export function createServer({
            * 而那次失败会盖掉真正该显示的"连接断了"。
            */
           runResume: typeof runService.attach === 'function',
+          /**
+           * GenUI 表单卡片。公开宣告的是"这个部署有没有开这个能力"，
+           * 灰度是按用户的 —— 精确到人看 `/v1/auth/me` 或历史接口的 genui 字段。
+           */
+          genui: Boolean(config.genui?.enabled),
         },
         // 只有 postgres 一种，报出来是给运维确认"我确实连着库"
         storage: 'postgres',
@@ -866,6 +873,8 @@ export function createServer({
         cached: Boolean(subject.cached),
         // 界面据此决定画不画「管理员」那一块。没接账号存储时为 null
         account: users ? await users.get(subject.username) : null,
+        // 该用户此刻是否在 GenUI 灰度内（前端据此决定是否启用 GenUI 渲染与提交）
+        genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
       })
     }
 
@@ -1022,11 +1031,32 @@ export function createServer({
         const row = await store.load({ username: subject.username, sessionKey })
         if (!row) throw Errors.notFound('会话不存在')
         const { sessionId, messages } = parseTranscript(row.jsonl)
+        /**
+         * GenUI 生命周期 overlay（G1/G2）：给历史里的 genui 卡片挂上
+         * status / submittedValues（截断 ≤200 字符/值）。状态以持久化记录为准
+         * （ap_kv，跨刷新/重启/副本），transcript 里的控制项兜底。
+         *
+         * 纯展示：这里绝不触发任何动作，也不消费 pending 交互。
+         */
+        if (genuiStore) {
+          const interactions = collectGenuiInteractions(messages)
+          if (interactions.length) {
+            const records = await Promise.all(interactions.map((item) =>
+              genuiStore.get({ username: subject.username, interactionId: item.interactionId }).catch(() => null)))
+            const byId = new Map()
+            records.forEach((record, index) => {
+              if (record) byId.set(interactions[index].interactionId, record)
+            })
+            applyGenuiStatus(messages, byId)
+          }
+        }
         return sendJson(res, 200, {
           sessionKey,
           sessionId: row.sessionId || sessionId,
           title: row.title || '',
           entryCount: row.entryCount || 0,
+          /** GenUI 是否对该用户生效（前端据此决定是否渲染 genui 卡片，旧客户端可忽略） */
+          genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
           /**
            * 这条会话用的是什么角色。前端打开会话时拿它同步 agent 选择器 ——
            * 不回的话选择器会一直写着"通用 agent"，而这条对话明明是别的角色开的。
@@ -1164,17 +1194,42 @@ export function createServer({
        * "请求成功、内容里有段错误"。校验放在这里，坏请求就还是一个正正经经的 400。
        */
       const attachments = normalizeAttachments(body.attachments)
-      // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）
-      if (!body.prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
-
       const sessionKey = assertSessionKey(body.sessionKey || 'main')
+
+      /**
+       * GenUI 提交/取消（G3）：`genuiAnswer: {interactionId, values}` 或
+       * `{interactionId, cancelled:true}`。
+       *
+       * 必须在 openSse **之前**完成校验与一次性消费：校验失败要回正经的 4xx 结构化
+       * JSON（code + fieldErrors），一旦写下 200 就只能变成一条 error 帧了。
+       * 消费成功后的 prompt 是 `{"genuiAnswer":{…}}` —— 它作为本轮用户消息进入
+       * transcript，模型与刷新后的历史都从这一条还原。
+       */
+      let prompt = body.prompt || ''
+      let genuiAccepted = null
+      let runStarted = false
+      if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
+        if (!genuiEnabledFor(config, subject.username)) {
+          throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
+        }
+        if (typeof body.genuiAnswer !== 'object' || Array.isArray(body.genuiAnswer)) {
+          throw Errors.badRequest('genuiAnswer 必须是对象', { code: 'invalid_values' })
+        }
+        genuiAccepted = await runService.acceptGenuiAnswer({
+          subject, sessionKey, answer: body.genuiAnswer,
+        })
+        prompt = genuiAccepted.prompt
+      }
+
+      // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）；genuiAnswer 自带 prompt
+      if (!prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
 
       const stream = openSse(res)
       try {
         await runService.execute({
           subject,
           sessionKey,
-          prompt: body.prompt || '',
+          prompt,
           attachments,
           modelId: body.model,
           // 只对**新会话**生效：已有会话的归属以存储为准（见 run-service 的 buildContext）
@@ -1196,6 +1251,7 @@ export function createServer({
            */
           // seq 来自 run 缓冲，写成 SSE 的 id —— 断线的人带着它回来接着听
           onFrame: (type, data, seq) => {
+            if (type === 'run_start') runStarted = true
             stream.send(type, data, seq)
             if (type === 'final' || type === 'error') stream.end()
           },
@@ -1204,6 +1260,16 @@ export function createServer({
         // 错误帧已在 runService 里发过，这里只保证连接收尾
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
+        /**
+         * 准入类失败（并发满/配额满）发生在 run 真正开始之前（run_start 还没发出）。
+         * 此时 SSE 已经开了、交互也已经消费 —— 把交互退回 pending，用户才能重试；
+         * 真正跑起来之后的失败（模型报错）不回滚（"最多执行一次"优先）。
+         */
+        if (genuiAccepted && !runStarted && appError.code === 'BUSY') {
+          await runService.releaseGenuiAnswer?.({
+            subject, sessionKey, interactionId: genuiAccepted.interactionId,
+          }).catch(() => {})
+        }
       } finally {
         stream.end()
       }
