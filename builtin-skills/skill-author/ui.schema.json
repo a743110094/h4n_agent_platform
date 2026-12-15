@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "技能创作参数",
+  "description": "创建新 Skill 前需要向用户确认的场景信息（来自 SKILL.md「步骤 0：需求澄清」）",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "title": "技能名称",
+      "description": "小写英文、数字和连字符，动词起头，如 query-sales；≤63 字符",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "trigger": {
+      "type": "string",
+      "title": "触发短语",
+      "description": "用户说什么话时该触发这个技能，如「查一下昨天收到的邮件」",
+      "minLength": 2,
+      "maxLength": 120
+    },
+    "outputFormat": {
+      "type": "string",
+      "title": "输出形式",
+      "description": "希望输出的形式",
+      "enum": ["纯文本摘要", "表格", "写入文件"]
+    },
+    "dynamicParams": {
+      "type": "string",
+      "title": "动态参数及默认值",
+      "description": "可选的动态参数（日期、关键词等）与默认值；没有就留空",
+      "maxLength": 200
+    }
+  },
+  "required": ["name", "trigger", "outputFormat"]
+}

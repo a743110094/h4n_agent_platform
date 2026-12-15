@@ -34,6 +34,7 @@ export const GENUI_HTTP_STATUS = {
   forbidden: 403,
   genui_disabled: 400,
   skill_unavailable: 409,
+  run_busy: 429,
 }
 
 /**
@@ -239,6 +240,28 @@ export function createRunService({
   }
 
   /**
+   * 本轮能不能真的跑起来（准入检查，不占槽位）。
+   *
+   * 必须在**消费交互之前**调用：acceptGenuiAnswer 会原子地把交互从 pending 改成
+   * submitted。若随后 execute 因并发满/配额/繁忙被拒绝，那一轮压根没跑，用户却
+   * 已经"提交过了"，业务永远不会执行。准入失败时抛 GenuiRejection('run_busy', …)，
+   * 交互保持 pending，可重试。
+   *
+   * 与 execute 里真实的 acquire 之间没有加锁 —— 极端并发下仍可能在两步之间被别人
+   * 抢光槽位；那种情况由 execute 的 429 承担（此时交互已消费，属于"确认后执行失败"，
+   * 与模型报错同一语义）。这里挡的是最常见的那种"槽位本来就满"。
+   */
+  function assertRunAdmission(username) {
+    if (active.size >= config.limits.maxConcurrentRuns) {
+      throw new GenuiRejection('run_busy', `本副本并发已满（${active.size}/${config.limits.maxConcurrentRuns}），请稍后重试`)
+    }
+    const used = perUser.get(username) || 0
+    if (used >= config.limits.maxRunsPerUser) {
+      throw new GenuiRejection('run_busy', `你已有 ${used} 个进行中的任务，请等其中一个结束`)
+    }
+  }
+
+  /**
    * 解析并消费一条 genuiAnswer（提交或取消），返回要交给模型的本轮用户消息。
    *
    * 校验顺序（任何一步失败都**不消费**，用户可改完重交；只有 schema_changed 会把交互
@@ -293,6 +316,21 @@ export function createRunService({
         throw new GenuiRejection('invalid_values', '提交的值不符合表单约束', { fieldErrors: checked.fieldErrors })
       }
       values = checked.values || answer.values
+    }
+
+    /**
+     * 准入检查在**消费之前**：并发满/配额满时不能把交互吃掉（见 assertRunAdmission）。
+     * 取消不需要跑新一轮，不占槽位，所以不做准入。
+     */
+    if (!cancelled) {
+      assertRunAdmission(username)
+      if (quota?.enabled) {
+        try {
+          await quota.assert(username)
+        } catch (error) {
+          throw new GenuiRejection('run_busy', error?.message || '当前不可用', { status: error?.status || 429 })
+        }
+      }
     }
 
     const consumed = await genuiStore.consume({
@@ -370,6 +408,15 @@ export function createRunService({
         }
         throw error
       }
+    },
+
+    /**
+     * 提交已在跑起来之前被拒（准入失败）时把交互退回 pending，允许重试。
+     * 只在 execute 一个帧都没发出时由 HTTP 层调用 —— 跑起来之后的失败不回滚。
+     */
+    async releaseGenuiAnswer({ subject, sessionKey = 'main', interactionId }) {
+      if (!genuiStore || !interactionId) return { ok: false }
+      return genuiStore.revertSubmitted({ username: subject.username, interactionId, sessionKey })
     },
 
     /**

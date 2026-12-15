@@ -161,8 +161,10 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 | `schema_changed` | 409 | skill-params：技能声明/内容 hash 变了；交互已置 `invalidated` | 转只读失效，提示重新填写 |
 | `skill_unavailable` | 409 | 技能已停用/删除/不再在 agent 白名单 | 转只读失效 |
 | `genui_disabled` | 400 | 开关关闭或该用户不在灰度内 | 不显示卡片 |
+| `run_busy` | 429 | 准入失败：并发槽满 / 每用户并发满 / 配额不可用。**交互不消费、保持 pending**，可稍后重试 | 可重试，保留草稿 |
 
-- 一次性消费：`acceptGenuiAnswer` 在 `runService.execute` 之前调用；并发 N 个提交只有 1 个拿到 200，其余 409。**消费后即使后续 run 失败也不回滚**（"最多执行一次"优先于"失败可重试"）。
+- 一次性消费：`acceptGenuiAnswer` 在 `runService.execute` 之前调用；并发 N 个提交只有 1 个拿到 200，其余 409。
+- 准入检查在**消费之前**（`assertRunAdmission`）：并发槽/配额满时返回 429 `run_busy`、不消费、不写 transcript。若消费后 execute 在 `run_start` 之前仍因 `BUSY` 失败（被别的请求抢光槽位），HTTP 层把交互退回 pending（`revertSubmitted`）；**真正跑起来之后的失败（模型报错等）不回滚**（"最多执行一次"优先于"失败可重试"）。
 - 取消 = 仅追加一条 `{interactionId, cancelled:true}` 控制项；不自动重发同一表单（系统提示明确要求模型不要重发；历史 status=cancelled 只读）。
 
 ### 6.2 历史：`GET /v1/sessions/:key`
@@ -193,6 +195,7 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 | 历史已提交/已取消卡片 | `status !== pending` 的提交一律 `interaction_consumed` | 只读，不绑定 action |
 | 技能无 `ui.schema.json` | legacy：不生成表单；`render_ui(skill-params)` 返回 `skill_has_no_ui_schema` | 无表单，旧行为 |
 | 技能 schema 非法 | `invalid`：记录诊断，回退旧行为（不交给模型/浏览器） | — |
+| 历史里出现未知/缺省 `status` | 一律输出 `invalidated`（绝不回落成 `pending`；`validateInteraction` 也只接受四个状态） | 只有明确 `pending` 才可交互 |
 
 ## 9. 场景约束落点（对照 `/tmp/genui/p2-contract.md`）
 
@@ -201,6 +204,10 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 - **artifact-config**：字段固定 kind/title/language/entry/scope；`artifact.create` 有确认闸门（本会话有 pending 的 artifact-config 时拒绝，`genui_confirmation_pending`）；取消不落库；产物仍走既有 Artifact 隔离/版本化。
 - **原 run 不等待用户**：`render_ui` 只是工具调用，返回后这一轮正常结束、释放并发槽与沙盒租约；用户提交是**新的一轮** `execute`。
 
+### 9.1 P2 真实场景落地
+
+见 [`scenarios.md`](./scenarios.md)：内置技能 `builtin-skills/skill-author/ui.schema.json` 的字段推导依据（SKILL.md 行号）、`cloud-browser` 保持 legacy 无声明、三个场景的端到端用例（`test/genui-scenarios.test.js`）、准入失败不吞提交、取消不落库/无新卡、未知状态守卫、历史重放不消费。
+
 ## 10. 实测命令与结果（P0/P1）
 
 ```
@@ -208,7 +215,18 @@ node -e "import('@json-render/core')…"         # 可 import
 node probe-render.mjs（临时，已删）             # SSR 渲染最小 spec 通过；catalog.validate 正常
 node probe-p0.mjs（临时，已删）                 # details 完整落盘（6176 字符，逐字节相等）；preview 截断 4000
 node probe-custom.mjs（临时，已删）             # custom_message 进模型上下文；details 在
-node --test test/genui.test.js                 # 10/10 通过（生成→提交→校验→下一轮消费、并发、跨用户、取消、schema_changed、legacy、开关、重连重放）
+node --test test/genui.test.js                 # 11/11 通过（生成→提交→校验→下一轮消费、并发、跨用户、取消、schema_changed、legacy、开关、重连重放）
+node --test test/genui-scenarios.test.js       # 9/9 通过（三个真实场景 + 准入失败不吞提交 + 取消不落库 + 未知状态守卫 + 历史重放）
+node --test test/dockerfile-context.test.js    # 通过（含 shared/ 构建/运行 COPY 检查）
 node --test test/tools.test.js test/chat-api.test.js test/env-example.test.js   # 47/47 通过
+npm test                                       # 全量通过（P2 收尾时复跑）
+npx eslint .                                   # 0 问题
 npm run check:isolation                        # 通过（8 条规则）
 ```
+
+## 11. 镜像与运行（P2 集成修复）
+
+- 根 `Dockerfile` 构建阶段 `COPY shared/ ./shared/`，运行阶段 `COPY --from=build /build/shared/ ./shared/`；构建期自检 `node --input-type=module -e "import('./shared/genui/fields.js')"` 验证共享契约可加载。
+- `test/dockerfile-context.test.js` 新增断言：两条 COPY 都在。
+- 本机实际跑了 `docker build -t ap-genui-check:full .`（全量两阶段）→ 成功；运行阶段 `docker run --rm ap-genui-check:full node --input-type=module -e "import('/app/src/http/server.js')"` 可加载（含 `/app/shared/genui/*`）。
+- 调试信息（`web/src/lib/debug-bundle.js`）只带会话原文与工具预览；GenUI 的 `submittedValues` 是截断后的只读展示值，原始 values 只在服务端 `ap_kv` 中，不进调试包；`genuiAnswer` 控制项在历史里 `text` 只是可读摘要，不包含 JSON 原文。

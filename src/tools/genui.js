@@ -44,7 +44,9 @@ const FIELD_ITEM = {
     pattern: { type: 'string', description: 'string/textarea 的正则约束' },
     maxItems: { type: 'number', description: 'string[] 最多几项' },
   },
-  required: ['name', 'label', 'type', 'required'],
+  // 只有 name 是 JSON Schema 层的必填：artifact-config 只允许 name/default/enum（label/type/required
+  // 由后端规范字段提供），clarification 的 label/type/required 由 validateFields 逐字段报错。
+  required: ['name'],
 }
 
 const SCHEMA = {

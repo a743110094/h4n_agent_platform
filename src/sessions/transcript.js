@@ -12,7 +12,7 @@
  */
 import { toolResultPreview } from '../agent/events.js'
 import { describeStop } from '../stop-reason.js'
-import { validateInteraction, sanitizeValuesForDisplay } from '../../shared/genui/fields.js'
+import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '../../shared/genui/fields.js'
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
@@ -117,7 +117,15 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
     const answer = answers.get(id)
     let status = 'pending'
     let values
-    if (record?.status === 'submitted') { status = 'submitted'; values = record.values }
+    /**
+     * 状态只允许四个值（pending|submitted|cancelled|invalidated）。前端要求"只有明确
+     * pending 才可交互" —— 所以存储里出现未知/缺省状态时**不能回落成 pending**，
+     * 而是 invalidated（只读失效）。记录不存在（已被清理）才按 transcript 控制项兜底，
+     * 两者都没有才视为 pending。
+     */
+    if (record && !GENUI_STATUSES.includes(record.status)) {
+      status = 'invalidated'
+    } else if (record?.status === 'submitted') { status = 'submitted'; values = record.values }
     else if (record?.status === 'cancelled') status = 'cancelled'
     else if (record?.status === 'invalidated') status = 'invalidated'
     else if (answer?.cancelled === true) status = 'cancelled'

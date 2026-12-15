@@ -1206,6 +1206,8 @@ export function createServer({
        * transcript，模型与刷新后的历史都从这一条还原。
        */
       let prompt = body.prompt || ''
+      let genuiAccepted = null
+      let runStarted = false
       if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
         if (!genuiEnabledFor(config, subject.username)) {
           throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
@@ -1213,10 +1215,10 @@ export function createServer({
         if (typeof body.genuiAnswer !== 'object' || Array.isArray(body.genuiAnswer)) {
           throw Errors.badRequest('genuiAnswer 必须是对象', { code: 'invalid_values' })
         }
-        const accepted = await runService.acceptGenuiAnswer({
+        genuiAccepted = await runService.acceptGenuiAnswer({
           subject, sessionKey, answer: body.genuiAnswer,
         })
-        prompt = accepted.prompt
+        prompt = genuiAccepted.prompt
       }
 
       // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）；genuiAnswer 自带 prompt
@@ -1249,6 +1251,7 @@ export function createServer({
            */
           // seq 来自 run 缓冲，写成 SSE 的 id —— 断线的人带着它回来接着听
           onFrame: (type, data, seq) => {
+            if (type === 'run_start') runStarted = true
             stream.send(type, data, seq)
             if (type === 'final' || type === 'error') stream.end()
           },
@@ -1257,6 +1260,16 @@ export function createServer({
         // 错误帧已在 runService 里发过，这里只保证连接收尾
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
+        /**
+         * 准入类失败（并发满/配额满）发生在 run 真正开始之前（run_start 还没发出）。
+         * 此时 SSE 已经开了、交互也已经消费 —— 把交互退回 pending，用户才能重试；
+         * 真正跑起来之后的失败（模型报错）不回滚（"最多执行一次"优先）。
+         */
+        if (genuiAccepted && !runStarted && appError.code === 'BUSY') {
+          await runService.releaseGenuiAnswer?.({
+            subject, sessionKey, interactionId: genuiAccepted.interactionId,
+          }).catch(() => {})
+        }
       } finally {
         stream.end()
       }

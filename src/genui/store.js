@@ -104,6 +104,32 @@ export function createGenuiStore({ storage, logger = console }) {
     },
 
     /**
+     * 把一次**尚未真正开始执行**的提交退回 pending。
+     *
+     * 只用于"消费成功、但这一轮在跑起来之前就被准入拒了"（并发满/配额满）：
+     * 那时既没有写 transcript 也没有执行任何业务，退回 pending 用户才能重试。
+     * 原子条件 status==='submitted'，且清掉 consumedBy/submittedAt/values ——
+     * 已经跑起来的 run 失败（模型报错）**不会**走这里（由调用方用"是否收到
+     * run_start 帧"判定）。
+     */
+    async revertSubmitted({ username, interactionId, sessionKey }) {
+      if (!username) throw new Error('genui.revertSubmitted 缺少 username')
+      const map = mapFor(username)
+      let outcome = null
+      const now = new Date().toISOString()
+      const next = await map.update(String(interactionId), (current) => {
+        if (!current) { outcome = { ok: false, code: 'interaction_not_found' }; return current }
+        if (current.sessionKey !== sessionKey) { outcome = { ok: false, code: 'forbidden' }; return current }
+        if (current.status !== 'submitted') { outcome = { ok: false, code: 'not_submitted' }; return current }
+        outcome = { ok: true }
+        const { consumedBy: _c, submittedAt: _s, values: _v, ...rest } = current
+        return { ...rest, status: 'pending', updatedAt: now }
+      })
+      if (!next || !outcome?.ok) return { ok: false, code: outcome?.code || 'not_submitted' }
+      return { ok: true, record: next }
+    },
+
+    /**
      * 本会话里还处于 pending 的 artifact-config 交互。
      * 用来挡住"用户还没确认，模型就先 artifact.create"。
      */
