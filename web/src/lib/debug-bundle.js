@@ -64,7 +64,7 @@ function describeDuration(stats) {
 function collectSuspicions({ health, turns, events, skills, skillsUsable }) {
   const notes = []
 
-  if (health?.llmMode === 'faux') notes.push('LLM_MODE=faux —— 现在用的是假模型，回复内容不代表真实模型行为')
+  if (health?.llmMode === 'faux') notes.push('假模型开关已开（管理台「系统设置」）—— 现在用的是假模型，回复内容不代表真实模型行为')
   if (health?.llmMode === 'direct') notes.push('LLM_MODE=direct —— 直连外部端点，用的是共用 key，不是每人自己的 llmToken')
   if (health?.authMode === 'dev') notes.push('AUTH_MODE=dev —— 身份是客户端自称的，不是 SSO 认定的')
   if (health?.sandbox === 'none') notes.push('SANDBOX_MODE=none —— **没有执行端**，模型调不了任何命令类工具')

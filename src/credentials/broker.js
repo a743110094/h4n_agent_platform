@@ -129,12 +129,98 @@ export function createDbBroker({ modelStore, users, logger }) {
   }
 }
 
+/**
+ * 假模型走自己的 api/provider 标识，**不能**复用 `openai-completions`。
+ *
+ * pi-ai 的 compat 注册表是按 api 全局分发的：拿 `openai-completions` 注册假 provider
+ * 会把真实调用也顶掉，开关关掉之后 `getApiProvider('openai-completions')` 仍然是假流。
+ * 用一个独立 api 让真假两套分发同时存在，按每条模型记录自己的 api 选择，不做全局切换。
+ */
+export const FAUX_API = 'ap-faux'
+export const FAUX_PROVIDER = 'ap-faux'
+
 /** 离线开发用：不碰任何外部服务 */
 export function createFauxBroker({ fauxModel }) {
   return {
     async getLlmAccess() {
-      return { models: [{ model: fauxModel.id, server: fauxModel.baseUrl, key: '', contextWindow: fauxModel.contextWindow, maxTokens: fauxModel.maxTokens, input: ['text'], reasoning: false }], apiKey: '', user: null }
+      return {
+        models: [{
+          model: fauxModel.id, server: fauxModel.baseUrl, key: '',
+          contextWindow: fauxModel.contextWindow, maxTokens: fauxModel.maxTokens,
+          input: ['text'], reasoning: false,
+          api: fauxModel.api || FAUX_API, provider: fauxModel.provider || FAUX_PROVIDER,
+        }],
+        apiKey: '', user: null,
+      }
     },
     invalidate() {},
+  }
+}
+
+/**
+ * 假模型 broker，**第一次用到时才注册 provider**。
+ *
+ * 从前它是启动时的第四个模式，provider 在装配阶段就注册好了。改成运行期开关之后
+ * 不能再这么干：真模型部署从不打开这个开关，就没理由在它的启动路径上加载
+ * `@earendil-works/pi-ai/compat`。
+ *
+ * 并发首次调用共用同一次注册（provider 重复注册会互相顶掉），失败则清掉缓存重来。
+ */
+export function createLazyFauxBroker() {
+  let pending = null
+
+  async function build() {
+    const { registerFauxProvider, fauxAssistantMessage } = await import('@earendil-works/pi-ai/compat')
+    const faux = registerFauxProvider({
+      api: FAUX_API,
+      provider: FAUX_PROVIDER,
+      models: [{ id: 'ap-dev', name: '本地开发假模型', contextWindow: 128000, maxTokens: 4096 }],
+      tokensPerSecond: 45,
+    })
+    const responder = (context) => {
+      faux.appendResponses([responder])
+      const texts = []
+      for (const message of context.messages || []) {
+        if (message.role !== 'user') continue
+        if (typeof message.content === 'string') texts.push(message.content)
+        else for (const part of message.content || []) if (part?.type === 'text') texts.push(part.text)
+      }
+      return fauxAssistantMessage(
+        `我是跑在服务端的 pi agent（管理台打开了假模型开关，没有调用真实模型）。\n` +
+          `本次 run 我能看到的会话历史只有：${texts.join(' ｜ ') || '（空）'}`,
+      )
+    }
+    faux.setResponses([responder])
+    return createFauxBroker({ fauxModel: faux.getModel() })
+  }
+
+  return {
+    async getLlmAccess(subject) {
+      if (!pending) pending = build().catch((error) => { pending = null; throw error })
+      return (await pending).getLlmAccess(subject)
+    },
+    invalidate() {},
+  }
+}
+
+/**
+ * 运行期路由：每次取凭据时现读假模型开关。
+ *
+ * 「切开关」因此等价于「下一次 getLlmAccess 读到的值变了」—— 正在跑的 run 用它
+ * 启动时拿到的那份凭据跑完，中途换模型不是这个开关的语义。
+ */
+export function createSwitchableBroker({ config, real, faux }) {
+  return {
+    /**
+     * 一次调用只路由一次，并把这次决定随凭据一起返回。
+     * 上层（标题、压缩、聊天）都用同一份 access 快照，不再各自读一次开关。
+     */
+    async getLlmAccess(subject) {
+      const routedFaux = config.llm?.faux === true
+      const access = await (routedFaux ? faux : real).getLlmAccess(subject)
+      return { ...access, faux: routedFaux }
+    },
+    // 假模型没有缓存；开关关回去之后要用的仍是真模型那份缓存，所以只失效它
+    invalidate: (subject) => real.invalidate?.(subject),
   }
 }

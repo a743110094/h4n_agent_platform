@@ -32,7 +32,7 @@ function withDir(fn) {
  * password 和 platform，各自还要求 CONSOLE_USERS 和 SPEED_API_BASE。
  * dev + faux 是最省事的一对，而且与这组用例要测的东西完全无关。
  */
-const BASE = { SANDBOX_MODE: 'none', AUTH_MODE: 'dev', LLM_MODE: 'faux', DATABASE_URL: 'postgresql://u:p@localhost:5432/ap' }
+const BASE = { SANDBOX_MODE: 'none', AUTH_MODE: 'dev', LLM_MODE: 'db', DATABASE_URL: 'postgresql://u:p@localhost:5432/ap' }
 
 describe('从文件读配置', () => {
   test('默认读 <cwd>/.env', () => {

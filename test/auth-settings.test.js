@@ -8,7 +8,7 @@ const password = 'auth.password.enabled'
 const oidc = 'auth.oidc.enabled'
 const budget = 'limits.max_concurrent_runs'
 const defaults = (extra = {}) => loadConfig({ cwd: '/nonexistent', deferAuthSettings: true, env: {
-  AUTH_MODE: 'password', CONSOLE_USERS: 'admin:local-test-password', LLM_MODE: 'faux', SANDBOX_MODE: 'none',
+  AUTH_MODE: 'password', CONSOLE_USERS: 'admin:local-test-password', LLM_MODE: 'db', SANDBOX_MODE: 'none',
   DATABASE_URL: 'postgresql://u:p@localhost/ap', ...extra,
 } })
 const silent = { warn() {} }

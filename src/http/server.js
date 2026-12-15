@@ -20,6 +20,8 @@ import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
 import { createAuditRoutes } from './routes/audit.js'
+import { llmEffectiveMode } from '../config.js'
+import { FAUX_API } from '../credentials/broker.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
@@ -445,7 +447,7 @@ export function createServer({
         ok: true,
         ...runService.snapshot(),
         authMode: config.auth.mode,
-        llmMode: config.llm.mode,
+        llmMode: llmEffectiveMode(config),
         sandbox: config.sandbox.mode,
         // 界面据此决定要不要显示"开发控制台"入口和 dev 身份输入框
         devConsole: config.devConsole,
@@ -1069,9 +1071,19 @@ export function createServer({
     // 模型清单：只回可公开字段，llmToken 永不下发
     if (req.method === 'GET' && url.pathname === '/v1/models') {
       if (url.searchParams.get('refresh') === '1') broker.invalidate(subject)
+      /**
+       * 模式与清单必须来自**同一次** getLlmAccess 的路由快照：
+       * 不能在这里另读 config.llm.faux。否则切换交错时会出现 /healthz=faux
+       * 而 /v1/models 返回真实清单（或反过来），前端会按错误的模式选模型并误投。
+       */
       const access = await broker.getLlmAccess(subject)
+      const models = Array.isArray(access.models) ? access.models : []
+      const faux = access.faux === true
+      const fauxModel = faux ? (models.find((model) => model.api === FAUX_API) || models[0]) : null
       return sendJson(res, 200, {
-        models: toPublicModels(access.models),
+        models: toPublicModels(models),
+        faux,
+        fauxModelId: fauxModel ? (String(fauxModel.model || fauxModel.id || '').trim() || null) : null,
         user: access.user ? { username: access.user.username, fullname: access.user.fullname } : { username: subject.username },
         stale: Boolean(access.stale),
         credentialSource: subject.credentialSource,
@@ -1412,6 +1424,12 @@ export function createServer({
        */
       const attachments = normalizeAttachments(body.attachments)
       const sessionKey = assertSessionKey(body.sessionKey || 'main')
+      /**
+       * 显式指定了模型就在开 SSE **之前**按当前凭据快照校验一次：
+       * 旧页面留下的过时模型 ID 应得到一个正经 400，而不是「流打开了再回一帧 error」。
+       * 请求进入 execute 后仍会按同一份快照再校验一次，防止校验与执行之间切换。
+       */
+      if (body.model) await runService.assertModelAccess?.({ subject, modelId: body.model })
 
       /**
        * GenUI 提交/取消（G3）：`genuiAnswer: {interactionId, values}` 或

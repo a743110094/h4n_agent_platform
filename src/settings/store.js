@@ -44,6 +44,10 @@ export const SCHEMA = [
     module: 'auth', code: 'auth.oidc.provisioning', type: 'enum', values: ['auto', 'reject'], default: 'auto',
     required: false, secret: false, description: '无账号时：auto=自动建普通用户，reject=拒绝403',
   },
+  {
+    module: 'llm', code: 'llm.faux.enabled', type: 'bool', default: 'false',
+    required: true, secret: false, description: '假模型：不开真的模型，直接返回固定回复（仅用于开发联调，改完即时生效）',
+  },
   ...[
     ['auth.allow_register','auth','bool','false','AUTH_ALLOW_REGISTER','开放自助注册'],
     ['auth.register.require_email','auth','bool','false','REGISTER_REQUIRE_EMAIL','注册时要求邮箱'],
@@ -106,6 +110,7 @@ function integerBounds(code) {
 }
 
 export function configPathFor(code) {
+  if (code === 'llm.faux.enabled') return 'llm.faux'
   if (code.startsWith('mcp.') || code.startsWith('auth.oidc.') || code.startsWith('llm.compaction.')) {
     return code.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase())
   }

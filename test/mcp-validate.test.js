@@ -26,7 +26,7 @@ test('reject prototype keys and non-records at every map boundary', () => {
 test('endpoint allowlist is exact, case sensitive and empty by default', () => {
   assert.throws(() => cleanServers({ docs: { url } }))
   for (const other of [url + '/tools', url.toLowerCase(), url + '?a=1', url + '#x']) assert.throws(() => clean({ url: other }))
-  const config = env => loadConfig({ cwd: '/nonexistent', env: { AUTH_MODE: 'dev', LLM_MODE: 'faux', SANDBOX_MODE: 'local', DATABASE_URL: 'postgres://localhost/test', ...env } }).mcp
+  const config = env => loadConfig({ cwd: '/nonexistent', env: { AUTH_MODE: 'dev', LLM_MODE: 'db', SANDBOX_MODE: 'local', DATABASE_URL: 'postgres://localhost/test', ...env } }).mcp
   assert.equal(config({}).enabled, false)
   assert.equal(config({ MCP_ALLOWED_URLS: url }).allowedUrls, undefined)
 })

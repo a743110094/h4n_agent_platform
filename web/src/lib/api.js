@@ -144,11 +144,20 @@ export function setCachedAuthMode(mode) {
   else localStorage.removeItem(AUTH_MODE_KEY)
 }
 
-function headers(extra = {}) {
-  const result = { ...extra }
+// 页面只持有不透明的身份句柄；检查和构造请求头使用同一份快照，不将凭据放入 Vue 状态。
+const identities = new WeakMap()
+
+export function captureIdentity() {
   const devUser = getDevUsername()
-  if (devUser) result['X-Username'] = devUser
   const token = getAuthToken()
+  const identity = { current: () => devUser === getDevUsername() && token === getAuthToken() }
+  identities.set(identity, { devUser, token })
+  return identity
+}
+
+function headers(extra = {}, { devUser, token } = { devUser: getDevUsername(), token: getAuthToken() }) {
+  const result = { ...extra }
+  if (devUser) result['X-Username'] = devUser
   if (token) result['Authorization'] = `Bearer ${token}`
   return result
 }
@@ -243,13 +252,13 @@ function toApiError(response, payload, text, { method = 'GET', path = '', sentTo
   })
 }
 
-async function request(path, { method = 'GET', body } = {}) {
-  // 发出去之前记下用的是哪个令牌 —— 回来时要靠它判断这条 401 还算不算数
-  const sentToken = getAuthToken()
+async function request(path, { method = 'GET', body, identity = captureIdentity() } = {}) {
+  const credentials = identities.get(identity)
+  const sentToken = credentials.token
   const response = await fetch(path, {
     method,
     credentials: 'include', // sso 模式全靠它把登录态 cookie 带上
-    headers: headers(body ? { 'Content-Type': 'application/json' } : {}),
+    headers: headers(body ? { 'Content-Type': 'application/json' } : {}, credentials),
     body: body ? JSON.stringify(body) : undefined,
   })
   const text = await response.text()
@@ -356,8 +365,12 @@ export const api = {
    * 路径是 `/v1/compact` 而不是 `/v1/sessions/:key/compact`：那个前缀把剩下的
    * 整段都当 sessionKey 解析（同一个理由让会话搜索去了 `/v1/search`）。
    */
-  compactSession: (sessionKey = 'main', instructions = '') =>
-    request('/v1/compact', { method: 'POST', body: { sessionKey, ...(instructions ? { instructions } : {}) } }),
+  compactSession: (sessionKey = 'main', instructions = '', model = '', identity) =>
+    request('/v1/compact', {
+      identity,
+      method: 'POST',
+      body: { sessionKey, ...(instructions ? { instructions } : {}), ...(model ? { model } : {}) },
+    }),
 
   /**
    * 管理员接口。前端画不画入口由 `/v1/auth/me` 回的 `account.role` 决定，
@@ -448,7 +461,7 @@ export const api = {
   adminListMenu: () => request('/v1/admin/menu'),
   adminPatchMenu: (items) => request('/v1/admin/menu', { method: 'PATCH', body: { items } }),
   adminResetMenu: () => request('/v1/admin/menu', { method: 'DELETE' }),
-  models: (refresh = false) => request(`/v1/models${refresh ? '?refresh=1' : ''}`),
+  models: (refresh = false, identity) => request(`/v1/models${refresh ? '?refresh=1' : ''}`, { identity }),
   skills: () => request('/v1/skills'),
 
   listSessions: (params = {}) => request(`/v1/sessions${q(params)}`),
@@ -547,13 +560,14 @@ export const publicApi = {
  *
  * @returns {Promise<void>} 流结束时 resolve。中止请调用方持有 AbortController。
  */
-export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], genuiAnswer = null, signal }, onFrame) {
+export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], genuiAnswer = null, signal, identity = captureIdentity() }, onFrame) {
   const trace = startTrace()
-  const sentToken = getAuthToken()
+  const credentials = identities.get(identity)
+  const sentToken = credentials.token
   const response = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
-    headers: headers({ 'Content-Type': 'application/json' }),
+    headers: headers({ 'Content-Type': 'application/json' }, credentials),
     // projectId / agentId 只在会话第一轮生效（服务端以存储里的绑定为准），所以每轮都带上也无害
     body: JSON.stringify({
       prompt,

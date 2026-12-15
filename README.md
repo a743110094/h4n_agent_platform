@@ -57,7 +57,7 @@ cp .env.example .env.dev
 #   DATABASE_URL=postgresql://user:pass@localhost:5432/agentpod?schema=public
 #   SANDBOX_MANAGER_URL=http://localhost:3000
 #   SANDBOX_MANAGER_CODE=dev-api-code
-#   LLM_MODE=faux
+#   LLM_MODE=db
 #   SKILL_DIRS=builtin-skills:managed-skills
 #   CONSOLE_USERS=admin:changeme
 npm run dev
@@ -75,9 +75,10 @@ name — which is why local development needs the edits above; every such line i
 The defaults cannot simply be `localhost`: compose feeds `.env` into `${DATABASE_URL:-...}` for
 interpolation, so the agent container would try to reach itself.
 
-`LLM_MODE=faux` is a mock model — no API key, no network — but it **never calls a tool**, so
-skills, sandboxes and artifacts cannot be exercised under it; switch to `db` (models managed in
-the admin console) or `direct` when you need those. Tables are created on first start. To try
+When there is no real model to reach, flip the mock-model switch in the admin console
+(**System settings → `llm.faux.enabled`**): no API key, no network, on and off without a restart.
+It **never calls a tool**, though, so skills, sandboxes and artifacts cannot be exercised under
+it; use `db` (models managed in the admin console) or `direct` when you need those. Tables are created on first start. To try
 self-registration too, turn on `AUTH_ALLOW_REGISTER=1`, `REGISTER_VERIFY_EMAIL=1` and
 `MAIL_TRANSPORT=log` — the last one prints the message, code included, into the server log
 instead of sending it.
@@ -205,7 +206,7 @@ When `NODE_ENV=production`, the following are **enforced at startup** (the proce
 
 - `AUTH_MODE=password` (no dev identity trust)
 - `SANDBOX_MODE` ≠ `local` (no in-process execution)
-- `LLM_MODE` ∉ `{faux, direct}` (no mock or direct model access)
+- `LLM_MODE` ≠ `direct` (no direct model access), and the mock-model switch (`llm.faux.enabled`) must be off — checked at startup, and rejected when the console tries to turn it on
 - `DEV_CONSOLE=0` (no debug endpoints exposed)
 - `FALLBACK_COOKIE` must be empty
 
@@ -226,7 +227,7 @@ See [`.env.example`](.env.example) for the complete annotated reference.
 | Variable | Values | Description |
 |----------|--------|-------------|
 | `AUTH_MODE` | `password` \| `dev` | `password`: built-in username/password + JWT sessions. `dev`: trusts `X-Username` header (local only) |
-| `LLM_MODE` | `platform` \| `db` \| `direct` \| `faux` | Model provider. `platform`: fetch the list and each user's llmToken from the backend. `db`: the list admins configure in the console, stored in PostgreSQL and scoped by user group (see [Model configuration and user groups](#model-configuration-and-user-groups)). `direct`: connect to any OpenAI-compatible endpoint (local integration only). `faux`: mock model |
+| `LLM_MODE` | `platform` \| `db` \| `direct` | Model provider. `platform`: fetch the list and each user's llmToken from the backend. `db`: the list admins configure in the console, stored in PostgreSQL and scoped by user group (see [Model configuration and user groups](#model-configuration-and-user-groups)). `direct`: connect to any OpenAI-compatible endpoint (local integration only). The mock model is not a mode: it is the runtime switch `llm.faux.enabled` in the admin console |
 | `LLM_CONFIG_SECRET` | passphrase | Only meaningful under `LLM_MODE=db`: encrypts model API keys at rest. Empty = stored in plaintext |
 | `SANDBOX_MODE` | `manager` \| `http` \| `local` \| `none` | Execution backend. `manager`: cluster with ticket-based auth (recommended). `http`: direct worker connection. `local`: in-process (dev only) |
 | `DATABASE_URL` | — | **Required.** PostgreSQL connection string; sessions, projects, long-term memory, artifacts, shares/market, cron and accounts all live in the database — see the PostgreSQL section below |

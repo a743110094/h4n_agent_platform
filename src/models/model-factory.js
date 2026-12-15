@@ -34,8 +34,10 @@ export function buildModel(llm = {}, { imageCapableModels = [], maxTokensField =
   return {
     id: modelId,
     name: `AP/${modelId}`,
-    api: 'openai-completions',
-    provider: AP_PROVIDER_ID,
+    // 每条记录自带分发身份：假模型带 ap-faux，真模型是 openai-completions。
+    // runtime 只能按模型自己的 api/provider 去取，禁止全局注册表切换。
+    api: String(llm.api || 'openai-completions'),
+    provider: String(llm.provider || AP_PROVIDER_ID),
     // OpenAI SDK 会自己拼 /chat/completions
     baseUrl: String(llm.server || llm.baseUrl || '').replace(/\/+$/, ''),
     reasoning: Boolean(llm.reasoning),

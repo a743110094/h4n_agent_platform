@@ -26,6 +26,8 @@ import { refreshArtifacts, syncSessionArtifacts } from './artifacts.js'
 import { setAgent as syncAgentSelection } from './agents.js'
 import { resumeActiveRun } from './chat.js'
 import { loadSessionRun } from '../lib/resume-offset.js'
+import { currentModelIdentity, resolveModelForAction } from './models.js'
+import { captureOwner, isOwnerCurrent, onOwnerChange } from './ownership.js'
 
 /**
  * 待发附件按会话分开存。
@@ -309,6 +311,16 @@ export async function openSession(key, { keepView = false, gap = null } = {}) {
  * 3. **失败要说人话。** "会话太短"和"刚压过"都不是错误，是"没什么可做的"，
  *    服务端已经翻译好了（见 agent/compact-turn.js），这里原样转达即可。
  */
+let activeCompact = null
+
+// 归属一变（切会话/账号/项目/智能体）就立刻取消旧压缩并放开界面，迟到响应不再改任何状态
+onOwnerChange(() => {
+  if (activeCompact && !activeCompact.stillMine()) {
+    activeCompact = null
+    state.compacting = false
+  }
+})
+
 export async function compactCurrentSession() {
   if (state.live) {
     showBanner('这一轮还在跑，等它结束再压缩 —— 现在压会把正在等的回答打断')
@@ -319,12 +331,29 @@ export async function compactCurrentSession() {
     return false
   }
   const key = state.activeKey
+  const owner = captureOwner()
+  const stillMine = () => isOwnerCurrent(owner)
+  // 同一归属的重复点击忽略；切换归属后旧压缩已取消，允许对新会话发起压缩
+  if (activeCompact?.stillMine()) return false
+  if (activeCompact && !activeCompact.stillMine()) {
+    activeCompact = null
+    state.compacting = false
+  }
+  const ticket = { owner, stillMine }
+  activeCompact = ticket
   state.compacting = true
   try {
-    const result = await api.compactSession(key)
+    const chosen = await resolveModelForAction({ isCurrent: stillMine })
+    // 刷新失败 / 必须重选 / 等待期间归属已变：不携带旧模型、不盲发、不弹提示
+    if (!chosen.ok || !stillMine() || activeCompact !== ticket || state.live) return false
+    // 用户明确选过模型才发送 model；未指定模型保持原语义（不传 model，由服务端按当前模式选默认）
+    const identity = currentModelIdentity()
+    if (!identity) return false
+    const result = await api.compactSession(key, '', chosen.explicit ? chosen.modelId : '', identity)
     // 请求飞行途中用户切走了：这份结果已经不属于当前会话，别去动它的历史
-    if (state.activeKey !== key) return true
+    if (!stillMine() || activeCompact !== ticket || !identity.current()) return false
     await openSession(key)
+    if (activeCompact !== ticket || !stillMine()) return false
     showBanner(
       result.tokensBefore
         ? `上下文已压缩（压缩前约 ${formatTokens(result.tokensBefore)} tokens）—— 更早的对话模型只保留了摘要`
@@ -332,10 +361,14 @@ export async function compactCurrentSession() {
     )
     return true
   } catch (error) {
-    showBanner(`压缩失败：${error.message}`)
+    if (activeCompact === ticket && stillMine()) showBanner(`压缩失败：${error.message}`)
     return false
   } finally {
-    state.compacting = false
+    // 取消/迟到的旧动作不能清掉后来那次压缩的标志
+    if (activeCompact === ticket) {
+      activeCompact = null
+      state.compacting = false
+    }
   }
 }
 
