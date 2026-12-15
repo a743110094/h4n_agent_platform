@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
-import { Errors } from '../errors.js'
+import { AppError, Errors } from '../errors.js'
 import { isAbnormalStop } from '../stop-reason.js'
 import { runTurn } from './run-turn.js'
 import { compactSession } from './compact-turn.js'
@@ -14,15 +14,47 @@ import { buildSandboxCredentialEnv } from './sandbox-credentials.js'
 import { loadSkills, describeSkills, selectSkills } from './skills.js'
 import { buildModel, pickModel } from '../models/model-factory.js'
 import { buildApTools } from '../tools/index.js'
+import { genuiEnabledFor } from '../genui/flag.js'
+import { encodeGenuiControl } from '../sessions/transcript.js'
+import { validateValues } from '../../shared/genui/fields.js'
+import { genuiSystemPrompt } from '../genui/prompt.js'
+import { resolveSkillUiSchema } from '../genui/skills.js'
+
 import { memoryPrompt } from '../memory/capture.js'
 import { projectPrompt } from '../projects/store.js'
 import { agentSystemPrompt, selectAgentSkills, selectAgentTools } from '../agents/prompt.js'
 import { generateTitle } from '../sessions/title.js'
 
+/** 错误码 → HTTP 状态（G3）。400/409/410/403 分别对应"改一改再交"/"已消费"/"已失效"/"不是你的" */
+export const GENUI_HTTP_STATUS = {
+  invalid_values: 400,
+  interaction_not_found: 404,
+  interaction_consumed: 409,
+  schema_changed: 409,
+  forbidden: 403,
+  genui_disabled: 400,
+  skill_unavailable: 409,
+}
+
+/**
+ * GenUI 提交在"没被接受"时的错误。**与普通业务错误分开**：这些是结构化的、
+ * 要带 code 与 fieldErrors 给前端区分"可修复（保留草稿）"与"转只读失效"。
+ */
+class GenuiRejection extends Error {
+  constructor(code, message, { fieldErrors = {}, status } = {}) {
+    super(message)
+    this.name = 'GenuiRejection'
+    this.code = code
+    this.fieldErrors = fieldErrors
+    this.httpStatus = status || GENUI_HTTP_STATUS[code] || 400
+  }
+}
+
 export function createRunService({
   config, logger, store, sandbox, broker, metrics, workspace = null,
   skillManager = null, memory = null, memoryCapture = null, projects = null, crons = null,
   artifacts = null, usage = null, registry = null, quota = null, agents = null,
+  genuiStore = null,
 }) {
   const active = new Map() // runId -> { username, abort, startedAt, source }
   const perUser = new Map() // username -> count
@@ -206,8 +238,139 @@ export function createRunService({
     else perUser.set(username, left)
   }
 
+  /**
+   * 解析并消费一条 genuiAnswer（提交或取消），返回要交给模型的本轮用户消息。
+   *
+   * 校验顺序（任何一步失败都**不消费**，用户可改完重交；只有 schema_changed 会把交互
+   * 置为 invalidated，因为旧表单已经对不上当前技能定义）：
+   *   1. 开关（关掉后 genuiAnswer 明确拒绝，不做任何事）
+   *   2. 交互存在且属于这个 username + sessionKey（跨用户/跨会话 404 语义）
+   *   3. 尚未消费（pending）—— 已提交/已取消 → interaction_consumed
+   *   4. kind=skill-params：重查当前技能状态（最终合并 + 启用 + agent 白名单），
+   *      技能消失/停用 → skill_unavailable；schema 或技能内容 hash 变了 → schema_changed
+   *   5. 提交：按**存储的** fields 校验 values（不套用新 schema）；失败 → invalid_values（可修复）
+   *   6. 原子消费（map.update 行锁，并发最多一次）
+   */
+  async function resolveGenuiAnswer({ username, sessionKey, answer, logger: runLogger }) {
+    if (!genuiEnabledFor(config, username) || !genuiStore) {
+      throw new GenuiRejection('genui_disabled', '当前部署未启用 GenUI')
+    }
+    const interactionId = String(answer?.interactionId || '')
+    if (!interactionId) throw new GenuiRejection('interaction_not_found', '缺少 interactionId')
+    const record = await genuiStore.get({ username, interactionId })
+    if (!record) throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
+    if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该交互不属于这个会话')
+    if (record.status !== 'pending') {
+      throw new GenuiRejection('interaction_consumed', `该表单已${record.status === 'cancelled' ? '取消' : '提交'}，不能重复操作`, { status: 409 })
+    }
+
+    const cancelled = answer?.cancelled === true
+    if (cancelled && answer?.values !== undefined) {
+      throw new GenuiRejection('invalid_values', '取消时不能同时提交 values')
+    }
+
+    // skill-params：提交时重查当前技能（按最终合并版本），hash 不一致拒绝
+    if (!cancelled && record.kind === 'skill-params' && record.skill?.name) {
+      const { runSkills } = await resolveRunSkills(username, sessionKey, runLogger)
+      const current = runSkills.find((skill) => skill.name === record.skill.name)
+      if (!current) {
+        throw new GenuiRejection('skill_unavailable', `技能 ${record.skill.name} 已停用或不可用，请重新发起`)
+      }
+      const resolved = await resolveSkillUiSchema(current)
+      if (resolved.status !== 'ok') {
+        throw new GenuiRejection('skill_unavailable', `技能 ${record.skill.name} 的 UI 声明已失效，请重新发起`)
+      }
+      if (resolved.identityHash !== record.skill.identityHash) {
+        await genuiStore.consume({ username, interactionId, sessionKey, action: 'submit', invalidReason: 'schema_changed' })
+        throw new GenuiRejection('schema_changed', '技能已更新，旧表单已失效，请重新填写')
+      }
+    }
+
+    let values
+    if (!cancelled) {
+      const checked = validateValues(record.fields, answer?.values)
+      if (!checked.ok) {
+        throw new GenuiRejection('invalid_values', '提交的值不符合表单约束', { fieldErrors: checked.fieldErrors })
+      }
+      values = checked.values || answer.values
+    }
+
+    const consumed = await genuiStore.consume({
+      username, interactionId, sessionKey,
+      action: cancelled ? 'cancel' : 'submit',
+      ...(cancelled ? {} : { values }),
+    })
+    if (!consumed.ok) {
+      if (consumed.code === 'interaction_not_found') throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
+      throw new GenuiRejection('interaction_consumed', '该表单已被处理，不能重复操作')
+    }
+
+    const control = cancelled
+      ? { interactionId, cancelled: true }
+      : { interactionId, values: consumed.record.values }
+    return { promptText: encodeGenuiControl(control), record: consumed.record }
+  }
+
+  /**
+   * 本轮最终生效的技能（平台 + 个人合并 → 用户停用清单 → agent 白名单）。
+   * 抽出来给 execute 与 genuiAnswer 校验共用 —— 两边必须用同一个最终版本。
+   */
+  async function resolveRunSkills(username, sessionKey, runLogger) {
+    let agent = null
+    try {
+      if (agents?.enabled) {
+        const existing = await store.load({ username, sessionKey })
+        agent = await agents.resolveForRun({ username, agentId: String(existing?.agentId || ''), version: existing?.agentVersion })
+      }
+    } catch (error) {
+      runLogger.warn?.('genuiAnswer 读取会话 agent 失败，按通用 agent 校验技能', { err: error?.message })
+    }
+    const runSkills = selectAgentSkills(
+      await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
+      agent,
+    )
+    return { runSkills, agent }
+  }
+
   return {
     snapshot,
+
+    /**
+     * 接受一条 GenUI 提交/取消（HTTP 层在开 SSE 之前调它，好把校验失败变成正经的
+     * 4xx 结构化响应而不是一条 error 帧）。
+     *
+     * 成功：原子消费交互并返回 `{prompt, interactionId, status}` —— prompt 是
+     * 要传给 execute 的本轮用户消息（`{"genuiAnswer":{…}}`）。失败：抛 AppError，
+     * `details` 带 `code` 与 `fieldErrors`（invalid_values 可修复；其余转只读失效）。
+     *
+     * 消费后 execute 失败（并发满/模型报错）不回滚：交互已被用户确认，重新提交
+     * 只会得到 interaction_consumed。这是有意的——"最多执行一次"优先于"失败可重试"。
+     */
+    async acceptGenuiAnswer({ subject, sessionKey = 'main', answer }) {
+      const { username } = subject
+      const runLogger = logger.child({ username, sessionKey, op: 'genui' })
+      try {
+        const resolved = await resolveGenuiAnswer({ username, sessionKey, answer, logger: runLogger })
+        return {
+          prompt: resolved.promptText,
+          interactionId: answer?.interactionId,
+          status: resolved.record?.status || (answer?.cancelled ? 'cancelled' : 'submitted'),
+        }
+      } catch (error) {
+        if (error instanceof GenuiRejection) {
+          const status = error.httpStatus
+          throw new AppError(error.message, {
+            code: error.code,
+            status,
+            details: {
+              code: error.code,
+              ...(Object.keys(error.fieldErrors || {}).length ? { fieldErrors: error.fieldErrors } : {}),
+            },
+          })
+        }
+        throw error
+      }
+    },
 
     /**
      * 技能清单，给界面展示用。
@@ -258,6 +421,7 @@ export function createRunService({
       const { username } = subject
       const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
       const runLogger = logger.child({ runId, username, source })
+      const effectivePrompt = prompt
 
       /**
        * Token 额度（分组上配的那两个，见 telemetry/quota.js）。
@@ -333,6 +497,42 @@ export function createRunService({
          */
         const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId })
 
+        /**
+         * 本轮最终生效的技能（平台 + 个人合并 → 按用户停用清单 → 按 agent 白名单）。
+         * 排在 buildApTools 之前：GenUI 的 skill-params 必须按**最终合并版本**解析
+         * ui.schema.json（个人覆盖平台），不能按 skillName 缓存或只看平台那一份。
+         */
+        const runSkills = selectAgentSkills(
+          await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
+          context.agent,
+        )
+        const genuiOn = genuiEnabledFor(config, username)
+        /**
+         * 带来源 scope 的最终技能清单：个人目录里读出来的覆盖同名平台技能，所以
+         * 同名时**以最终那份为准**（个人赢）；不在个人集合里的算 platform。
+         */
+        const personalNames = new Set(personalSkills(username).map((skill) => skill.name))
+        const genuiConfig = {
+          enabled: genuiOn,
+          store: genuiStore,
+          skills: runSkills.map((skill) => ({ ...skill, scope: personalNames.has(skill.name) ? 'personal' : 'platform' })),
+          /**
+           * artifact.create 的确认闸门：本会话还有未确认的 artifact-config 表单时拒绝创建。
+           * 关掉 GenUI 时是 undefined，artifact 行为与从前完全一致。
+           */
+          artifactGate: genuiOn && genuiStore
+            ? async () => {
+              const pending = await genuiStore.pendingArtifactConfig({ username, sessionKey })
+              if (!pending.length) return ''
+              return `本会话还有一张未确认的作品配置表单（${pending[0].interactionId}），等用户提交确认后才能创建作品`
+            }
+            : undefined,
+        }
+
+        const toolGenui = genuiOn
+          ? genuiConfig
+          : { enabled: false }
+
         // 移植过来的 AP 工具：闭包里绑本 run 的上下文，凭据取不出来（见 src/tools/context.js）
         const { tools: apTools, skipped, hooks: toolHooks } = buildApTools({
           runId,
@@ -347,8 +547,11 @@ export function createRunService({
           projectId: context.projectId,
           // 作品挂在会话下，所以 sessionKey 必须一路带到工具上下文里
           sessionKey,
+          genui: toolGenui,
           config: {
             browserCookieDomains: config.sandbox?.browserCookieDomains || ['.xiaocaicai.com'],
+            // 作品确认闸门也作用于 artifact 工具（genui 关掉时 undefined）
+            genui: toolGenui,
             imageCapable: (model.input || []).includes('image'),
             webSearch: config.webSearch,
             // 预览 iframe 允许的外部源。工具描述要照着它告诉模型"能不能用 CDN"，
@@ -379,14 +582,14 @@ export function createRunService({
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
         const titling = context.isNew && config.sessions?.autoTitle !== false && config.llm?.mode !== 'faux'
-          ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
+          ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt: effectivePrompt, logger: runLogger })
           : null
 
         const result = await runTurn({
           runId,
           username,
           sessionKey,
-          prompt,
+          prompt: effectivePrompt,
           attachments,
           model,
           apTools: runTools,
@@ -401,11 +604,8 @@ export function createRunService({
             injectMeToken: config.sandbox?.injectMeToken === true,
           }),
           skillLibsDir: config.skills.libsDir,
-          skills: selectAgentSkills(
-            await applyDisabled(mergeSkills(skills, personalSkills(username), runLogger), username, runLogger),
-            context.agent,
-          ),
-          contextPrompts: context.prompts,
+          skills: runSkills,
+          contextPrompts: genuiOn ? [...context.prompts, genuiSystemPrompt()] : context.prompts,
           workspace,
           /**
            * 一轮结束后要不要驻留沙盒（见 docs/SANDBOX-LIFECYCLE.md）。

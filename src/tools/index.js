@@ -16,6 +16,7 @@ import { workstationBrowserPlugin } from './workstation-browser.js'
 import { memoryPlugin } from './memory.js'
 import { cronPlugin } from './cron.js'
 import { artifactPlugin } from './artifact.js'
+import { genuiPlugin } from './genui.js'
 
 /**
  * 已完成迁移的插件，以及各自的启用条件。
@@ -28,6 +29,8 @@ const PLUGIN_REGISTRY = [
   { plugin: skillSavePlugin, requires: ['skills'] }, // 要用户工作空间（USER_WORKSPACE_ROOT）
   { plugin: workstationBrowserPlugin, requires: ['browser'] }, // 要沙盒提供浏览器能力
   { plugin: artifactPlugin, requires: ['artifacts'] }, // 要 ARTIFACTS_ENABLED + DATA_DIR
+  // GenUI：默认关，按 GENUI_ENABLED + 灰度白名单（在 run-service 里判定后传 genui.enabled）
+  { plugin: genuiPlugin, requires: ['genui'] },
 ]
 
 function describeMissing(requires, capabilities) {
@@ -40,6 +43,7 @@ function describeMissing(requires, capabilities) {
 export function buildApTools({
   runId, username, credential, logger, config = {}, sandboxSession = null, workspace = null,
   memory = null, crons = null, artifacts = null, projectId = '', sessionKey = '',
+  genui = null,
 }) {
   const ctx = createToolContext({
     runId,
@@ -63,6 +67,7 @@ export function buildApTools({
     memory: ctx.memory.available,
     cron: ctx.crons.available,
     artifacts: ctx.artifacts.available,
+    genui: Boolean(genui?.enabled),
   }
 
   const enabled = []
@@ -76,7 +81,9 @@ export function buildApTools({
     enabled.push(entry.plugin)
   }
 
-  const { tools, hooks } = loadPlugins(enabled, { ctx, config })
+  // 工具的 config 上下文：genui 工具需要 store / 已启用技能清单（按本轮最终合并过滤后的）
+  const toolConfig = config.genui !== undefined || genui ? { ...config, genui } : config
+  const { tools, hooks } = loadPlugins(enabled, { ctx, config: toolConfig })
 
   if (skipped.length) {
     logger.debug?.('部分工具因缺少前置能力未注册', { runId, username, skipped })
