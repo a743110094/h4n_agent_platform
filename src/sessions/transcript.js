@@ -139,12 +139,13 @@ export function applyGenuiStatus(messages = [], recordsById = new Map()) {
 
 /**
  * @param {string} jsonl pi 的会话文件内容
- * @returns {{sessionId: string, messages: Array}}
+ * @returns {{sessionId: string, messages: Array, checkpoint?: {runId: string, seq: number}}}
  */
 export function parseTranscript(jsonl = '') {
   const messages = []
   const callsById = new Map() // toolCallId -> 挂在某条 assistant 上的 toolCall 对象
   let sessionId = ''
+  let checkpoint
 
   for (const line of String(jsonl || '').split('\n')) {
     const trimmed = line.trim()
@@ -158,6 +159,10 @@ export function parseTranscript(jsonl = '') {
       continue
     }
 
+    if (entry.type === 'custom' && entry.customType === 'ap.runCheckpoint') {
+      checkpoint = entry.data
+      continue
+    }
     if (entry.type === 'session') {
       sessionId = entry.id || sessionId
       continue
@@ -266,7 +271,7 @@ export function parseTranscript(jsonl = '') {
     }
   }
 
-  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)) }
+  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)), checkpoint }
 }
 
 export { MAX_MESSAGES }

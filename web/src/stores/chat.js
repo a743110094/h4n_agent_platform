@@ -14,6 +14,7 @@
  * "不许在模块顶层跨模块调用"的纪律，见 sessions.js 开头。
  */
 import { reactive } from 'vue'
+import { resumeOffset } from '../lib/resume-offset.js'
 
 import { api, streamChat, resumeRun, ApiError } from '../lib/api.js'
 import { checkGenuiStatus, checkInteraction } from '../modules/genui/guard.js'
@@ -132,7 +133,7 @@ export async function send() {
  * @param {string} [params.runId] 已知的 runId。重连那条路一开始就知道；
  *   新发起的那条要等服务端的 run_start 帧才知道，所以默认空。
  */
-async function driveRun({ start, runId = '', isRejection = null }) {
+async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
   const controller = new AbortController()
   /**
    * 被拒的 genui 提交（4xx）：这一轮没有真正跑起来，不能留下一个空助手气泡，
@@ -152,7 +153,7 @@ async function driveRun({ start, runId = '', isRejection = null }) {
      * 断线重连时把它当断点带回去，服务端只重放它之后的 —— 见
      * src/agent/run-registry.js。
      */
-    lastSeq: 0,
+    lastSeq: from,
     /** 正在重连时的 { attempt, max }，给气泡上那行"连接断开，正在重连…"用 */
     reconnecting: null,
     retry: null,
@@ -194,7 +195,8 @@ async function driveRun({ start, runId = '', isRejection = null }) {
     live.done = true
     // 跑到一半断掉的工具，状态停在"执行中"会一直转圈，改成"未完成"
     for (const block of live.blocks) if (block.status === 'running') block.status = 'aborted'
-    if (!rejection) state.turns.push(live)
+    // 已落库轮次只接到 final 时，不再追加空助手气泡。
+    if (!rejection && (!from || live.blocks.length || live.error || live.warning)) state.turns.push(live)
     state.live = null
   }
 
@@ -482,7 +484,7 @@ async function driveRun({ start, runId = '', isRejection = null }) {
  * 整段吞掉异常：接不回来是个可以接受的降级（历史还在，用户重发一次就是），
  * 而为它弹一条报错只会让人以为是自己刚才那句话出了问题。
  */
-export async function resumeActiveRun(sessionKey) {
+export async function resumeActiveRun(sessionKey, checkpoint) {
   if (!state.features.runResume || state.live) return false
   try {
     const { runs = [] } = await api.runs(sessionKey)
@@ -490,12 +492,13 @@ export async function resumeActiveRun(sessionKey) {
     if (!live) return false
 
     // 飞行途中用户又切走了：这一轮已经不属于当前会话
-    if (state.activeKey !== sessionKey) return false
+    if (state.activeKey !== sessionKey || state.live) return false
 
+    const from = resumeOffset(live, checkpoint)
     await driveRun({
       runId: live.runId,
-      // from=0：这一轮的帧我们一帧都没见过（页面是新的），要整段重放
-      start: (onFrame, signal) => resumeRun({ runId: live.runId, from: 0, signal }, onFrame),
+      from,
+      start: (onFrame, signal) => resumeRun({ runId: live.runId, from, signal }, onFrame),
     })
     return true
   } catch {

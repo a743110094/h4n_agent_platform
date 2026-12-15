@@ -1043,7 +1043,7 @@ export function createServer({
       if (req.method === 'GET') {
         const row = await store.load({ username: subject.username, sessionKey })
         if (!row) throw Errors.notFound('会话不存在')
-        const { sessionId, messages } = parseTranscript(row.jsonl)
+        const { sessionId, messages, checkpoint } = parseTranscript(row.jsonl)
         /**
          * GenUI 生命周期 overlay（G1/G2）：给历史里的 genui 卡片挂上
          * status / submittedValues（截断 ≤200 字符/值）。状态以持久化记录为准
@@ -1055,6 +1055,7 @@ export function createServer({
         return sendJson(res, 200, {
           sessionKey,
           sessionId: row.sessionId || sessionId,
+          checkpoint,
           title: row.title || '',
           entryCount: row.entryCount || 0,
           /** GenUI 是否对该用户生效（前端据此决定是否渲染 genui 卡片，旧客户端可忽略） */

@@ -34,6 +34,7 @@ import { createMemorySessionStore } from './helpers/memory-session-store.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
 import { buildModel } from '../src/models/model-factory.js'
 import { TITLE_PROMPT } from '../src/sessions/title.js'
+import { resumeOffset } from '../web/src/lib/resume-offset.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BUILTIN_SKILLS = path.resolve(__dirname, '../builtin-skills')
@@ -210,6 +211,42 @@ describe('GenUI 场景端到端', () => {
   /** requestId 每个响应都不同，比"历史重放结果一致"时要刨掉它 */
   const stripRequestId = ({ requestId: _ignored, ...rest }) => rest
 
+  test('历史已保存但项目绑定未结束：只接 final；下一轮同文仍完整重放', async () => {
+    await setup({ genuiEnabled: false })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const patch = sessions.patch.bind(sessions)
+    sessions.patch = async (params) => {
+      if (params.projectId) {
+        entered.resolve()
+        await release.promise
+      }
+      return patch(params)
+    }
+    scriptModel([() => fauxAssistantMessage('同文'), () => fauxAssistantMessage('同文')])
+    const body = { sessionKey: 'overlap', projectId: 'p_test', prompt: '继续' }
+    const first = postStream(body)
+    let checkpoint
+    try {
+      await Promise.race([entered.promise, first.then(() => assert.fail('未进入项目绑定'))])
+      const history = await getHistory(body.sessionKey)
+      checkpoint = history.checkpoint
+      const [run] = registry.listFor('zhangsan')
+      assert.equal(run.done, false)
+      assert.equal(history.messages.filter((m) => m.text === '同文').length, 1)
+      const from = resumeOffset(run, checkpoint)
+      assert.deepEqual(registry.subscribe(run.runId, from, () => {}).replay.map((f) => f.type), ['final'])
+      assert.equal(resumeOffset(run), 0)
+    } finally {
+      release.resolve()
+      await first
+    }
+    const second = await postStream(body)
+    const id = second.frames.find((f) => f.event === 'run_start').data.runId
+    const next = registry.listFor('zhangsan').find((r) => r.runId === id)
+    assert.equal(resumeOffset(next, checkpoint), 0)
+    assert.equal((await getHistory(body.sessionKey)).messages.filter((m) => m.text === '同文').length, 2)
+  })
   // ───────────────────────── 场景 1：clarification ─────────────────────────
   test('场景 1 clarification：生成澄清表单 → 提交 → 下一轮模型真实消费 values 并继续', async () => {
     await setup()

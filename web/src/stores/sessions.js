@@ -275,7 +275,7 @@ export async function openSession(key, { keepView = false } = {}) {
      * **不 await** —— 那是一条可能挂着好几分钟的流，await 它等于让
      * "切到这条会话"这个动作一直转圈。
      */
-    resumeActiveRun(key)
+    resumeActiveRun(key, detail.checkpoint)
     return true
   } catch (error) {
     if (error.status !== 404) {

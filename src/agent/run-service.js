@@ -490,9 +490,10 @@ export function createRunService({
        * 重连时拿它当断点。顺序不能反：先发后记的话，客户端可能拿到一个
        * 缓冲里还不存在的序号，然后带着它回来问一段谁也给不出的历史。
        */
+      let lastSeq = 0
       const emit = (type, data) => {
-        const seq = runRegistry?.append(runId, type, data) || 0
-        onFrame(type, data, seq)
+        lastSeq = runRegistry?.append(runId, type, data) || 0
+        onFrame(type, data, lastSeq)
       }
 
       const startedAt = Date.now()
@@ -628,6 +629,7 @@ export function createRunService({
           : null
 
         const result = await runTurn({
+          getFrameSeq: () => lastSeq,
           runId,
           username,
           sessionKey,

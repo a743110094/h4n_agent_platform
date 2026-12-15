@@ -197,6 +197,7 @@ export async function runTurn({
   toolHooks = null,
   onFrame = () => {},
   onStart = () => {},
+  getFrameSeq,
   // 默认值与 config.js 的 llm.retry 保持一致，这样测试里不传也是同一套行为
   retry = { enabled: true, maxRetries: 3, baseDelayMs: 2000, extraPatterns: [] },
   /**
@@ -435,6 +436,10 @@ export async function runTurn({
     if (timedOut) throw Errors.timeout(`本轮执行超过 ${Math.round(timeoutMs / 1000)}s，已中止`)
 
     // ---- 5. 回写：会话只写回这个 username 自己的那一条 ----
+    // 与正文原子保存断点。标题、项目绑定等收尾期间 registry 仍活跃；
+    // custom 不进模型上下文，冷刷新只需接这个 run 尚未入库的尾帧。
+    const seq = getFrameSeq?.()
+    if (seq) sessionManager.appendCustomEntry('ap.runCheckpoint', { runId, seq })
     const sessionFile = sessionManager.getSessionFile()
     const jsonl = sessionFile ? await readFile(sessionFile, 'utf8') : ''
     const entries = sessionManager.getEntries()
