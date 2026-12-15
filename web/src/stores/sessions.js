@@ -237,7 +237,7 @@ export async function loadMoreSessions() {
  *   不给这个出口的话，那次"背后的准备"会把视图掰回 chat，于是用户看到的是
  *   "管理台 → 聊天页闪一下 → 又回管理台" —— 也就是这套路由最初被吐槽的样子。
  */
-export async function openSession(key, { keepView = false } = {}) {
+export async function openSession(key, { keepView = false, gap = null } = {}) {
   if (state.live) return // 正在跑的时候切会话会把流式结果丢在半路
   // 在作品库里点会话列表 = "我要去看那条对话"，得先回到对话视图
   if (!keepView) state.view = 'chat'
@@ -268,7 +268,7 @@ export async function openSession(key, { keepView = false } = {}) {
   const loadId = ++sessionLoadId
   const current = () => state.activeKey === key && sessionLoadId === loadId
   try {
-    const { detail, run } = await loadSessionRun(api, key, state.features.runResume, current)
+    const { detail, run } = await loadSessionRun(api, key, state.features.runResume, current, gap)
     if (!current() || state.live) return true
     if (detail) {
       syncAgentSelection(detail.agentId)

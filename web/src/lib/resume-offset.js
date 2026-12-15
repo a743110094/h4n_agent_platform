@@ -5,7 +5,7 @@ export function resumeOffset(run, checkpoint) {
 }
 
 /** 先取历史，再查本人名下的精确会话。404 只有活动流或二次读到历史才能恢复。 */
-export async function loadSessionRun(api, key, enabled, current) {
+export async function loadSessionRun(api, key, enabled, current, gap = null) {
   let detail, missing
   try {
     detail = await api.getSession(key)
@@ -24,6 +24,8 @@ export async function loadSessionRun(api, key, enabled, current) {
     const run = active[0]
     // 首轮没有历史时，缓冲缺帧也没有可供 resync 的快照，避免循环重载。
     if (missing && run.truncated) throw missing
+    const from = resumeOffset(run, detail?.checkpoint)
+    if ((run.truncated && !from) || (gap?.runId === run.runId && from <= gap.seq)) return { detail }
     return { detail, run }
   }
 

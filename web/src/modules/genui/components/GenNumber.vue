@@ -1,4 +1,5 @@
 <script setup>
+import { useId } from 'vue'
 import { useBoundProp } from '@json-render/vue'
 
 import GenField from './GenField.vue'
@@ -17,14 +18,14 @@ const props = defineProps({
 })
 
 const [, setValue] = useBoundProp(props.value, props.binding)
-const inputId = `gen-${props.name}`
+const inputId = useId()
 
 function onInput(event) {
   const raw = event.target.value
   if (raw === '') { setValue(null); return }
   const num = Number(raw)
   if (!Number.isFinite(num)) return
-  setValue(props.integer ? Math.trunc(num) : num)
+  setValue(num)
 }
 </script>
 

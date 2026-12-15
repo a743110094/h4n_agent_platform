@@ -140,6 +140,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
    * 由调用方（submitGenuiAnswer）拿错误去标红字段或转只读。
    */
   let rejection = null
+  let accepted = false
   const live = reactive({
     role: 'assistant',
     blocks: [],
@@ -196,7 +197,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     // 跑到一半断掉的工具，状态停在"执行中"会一直转圈，改成"未完成"
     for (const block of live.blocks) if (block.status === 'running') block.status = 'aborted'
     // 已落库轮次只接到 final 时，不再追加空助手气泡。
-    if (!rejection && (!from || live.blocks.length || live.error || live.warning)) state.turns.push(live)
+    if ((!isRejection || accepted) && (!from || live.blocks.length || live.error || live.warning)) state.turns.push(live)
     state.live = null
   }
 
@@ -218,6 +219,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     {
         switch (type) {
           case 'run_start':
+            accepted = true
             live.runId = data.runId
             // 服务端已确认此键，即使首轮尚未落库，刷新也能按地址续接。
             if (data.sessionKey === state.activeKey && state.features.runResume) state.pendingNew = false
@@ -431,7 +433,7 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
      * 接，那就是一个未捕获的 rejection。丢掉是对的。
      */
     if (!settled) {
-      if (isRejection?.(error)) rejection = error
+      if (!accepted && isRejection?.(error)) rejection = error
       else if (error.name === 'AbortError') live.error = live.error || '已停止'
       else if (error instanceof ApiError && error.status) { live.error = error.message; live.requestId = error.requestId }
       else {
@@ -452,13 +454,14 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
     if (!settled && !resyncRequested && !controller.signal.aborted && !live.error && !rejection) {
       await resumeAfterDrop()
     }
+    if (isRejection && !accepted && !rejection) rejection = { uncertain: true }
     // 兜底：出错、中止、连接断了都收不到 final
     settle()
     /**
      * 接不上，整条会话重新加载一次 —— 权威记录在服务端，
      * 界面上这份残缺的不如直接换掉。
      */
-    if (resyncRequested) await openSession(state.activeKey)
+    if (resyncRequested) await openSession(state.activeKey, { gap: { runId: live.runId, seq: live.lastSeq } })
     await refreshSessions()
     /**
      * 这一轮可能刚往记忆里写了几条，侧栏那个数字要跟上。
@@ -500,6 +503,7 @@ async function answerGenui(block, answer) {
   if (state.live) {
     return { ok: false, code: 'busy', message: '当前有一轮对话正在进行，请稍后再试' }
   }
+  const key = state.activeKey
   const rejection = await driveRun({
     start: (onFrame, signal) => streamChat(
       {
@@ -516,6 +520,16 @@ async function answerGenui(block, answer) {
     isRejection: (error) => error instanceof ApiError && error.status >= 400 && error.status < 500 && !error.redirecting,
   })
 
+  if (rejection?.uncertain) {
+    const detail = await api.getSession(key).catch(() => null)
+    const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.genui?.interactionId === answer.interactionId)?.genui
+    if (saved && saved.status !== 'pending') {
+      block.status = saved.status
+      block.submittedValues = saved.submittedValues
+      return { ok: true }
+    }
+    return { ok: false, code: 'busy', message: saved ? '未收到确认，请重试' : '结果未知，请检查网络后刷新确认' }
+  }
   if (rejection) {
     const code = rejection.details?.code || rejection.code || ''
     const fieldErrors = rejection.details?.fieldErrors || {}

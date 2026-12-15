@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted } from 'vue'
+import { useId } from 'vue'
+
 import { useBoundProp } from '@json-render/vue'
 
 import GenField from './GenField.vue'
@@ -18,19 +19,13 @@ const props = defineProps({
 })
 
 const [, setValue] = useBoundProp(props.value, props.binding)
-const inputId = `gen-${props.name}`
-
-const shown = computed(() => (typeof props.value === 'number' ? props.value : props.min))
-// 滑块没有"空"这个可见状态：未填时显示的就是 min，把它写回 state，否则必填校验会说"未填"
-onMounted(() => {
-  if (props.value === null || props.value === undefined) setValue(props.min)
-})
-const step = computed(() => (props.integer ? 1 : (props.max - props.min) / 100 || 1))
+const inputId = useId()
 
 function onInput(event) {
+  if (!event.target.value) return setValue(null)
   const num = Number(event.target.value)
   if (!Number.isFinite(num)) return
-  setValue(props.integer ? Math.round(num) : num)
+  setValue(num)
 }
 </script>
 
@@ -38,16 +33,17 @@ function onInput(event) {
   <GenField :for-id="inputId" :label="label" :required="required" :description="description" :error="error">
     <div class="gen-slider-row">
       <input
-        :id="inputId"
         type="range"
         :min="min"
         :max="max"
-        :step="step"
-        :value="shown"
+        :step="integer ? 1 : 'any'"
+        :value="value ?? min"
+        :aria-label="label"
         :aria-invalid="error ? 'true' : undefined"
         @input="onInput"
       />
-      <span class="gen-slider-value">{{ shown }}</span>
+      <input :id="inputId" type="number" class="gen-input" :min="min" :max="max" :step="integer ? 1 : 'any'"
+        :value="value ?? ''" :aria-invalid="error ? 'true' : undefined" @input="onInput" />
     </div>
   </GenField>
 </template>

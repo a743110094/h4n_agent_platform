@@ -41,7 +41,7 @@ export const FIELD_NAME_RE = /^[a-z][a-zA-Z0-9_]{0,63}$/
  * 敏感字段名。禁止收集密码/令牌这类凭据 —— 凭据走既有凭据代理，不能经会话文本/SSE 落盘。
  * 宁可错杀（一个叫 `key` 的业务字段改名即可），也不能让凭据进 transcript。
  */
-const SENSITIVE_NAME_RE = /(pass(word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?id)/i
+const SENSITIVE_NAME_RE = /(^key$|pass(word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?id)/i
 
 export function isSensitiveName(name) {
   return SENSITIVE_NAME_RE.test(String(name || ''))
@@ -231,7 +231,7 @@ export function validateField(field, path = 'field') {
       }
     }
 
-    if (field.default !== undefined) {
+    if (!errors.length && field.default !== undefined) {
       const problem = checkConstraints(field, field.default)
       if (problem) fail(`default 不符合字段约束：${problem}`, `${path}.default`)
     }
@@ -353,7 +353,7 @@ export function validateValues(fields, values) {
   }
   for (const field of fields || []) {
     const value = values[field.name]
-    const empty = value === undefined || value === null || (typeof value === 'string' && value.trim() === '') || (Array.isArray(value) && value.length === 0)
+    const empty = value === undefined || value === null || (typeof value === 'string' && value.trim() === '') || (field.type === 'string[]' && Array.isArray(value) && value.length === 0)
     if (empty) {
       if (field.required) fail(field.name, '此项必填')
       continue
@@ -377,22 +377,8 @@ export function sanitizeValuesForDisplay(fields, values) {
   for (const field of fields || []) {
     if (!values || !(field.name in values)) continue
     const raw = values[field.name]
-    if (Array.isArray(raw)) {
-      const parts = raw.map((item) => String(item))
-      let acc = []
-      let used = 0
-      for (const part of parts) {
-        const clipped = part.length > max ? `${part.slice(0, max)}…` : part
-        if (used + clipped.length > max) { acc.push('…'); break }
-        acc.push(clipped)
-        used += clipped.length
-      }
-      out[field.name] = acc.join('、').slice(0, max)
-    } else if (typeof raw === 'string') {
-      out[field.name] = raw.length > max ? `${raw.slice(0, max)}…` : raw
-    } else {
-      out[field.name] = raw
-    }
+    const display = Array.isArray(raw) ? raw.join('、') : raw
+    out[field.name] = typeof display === 'string' && display.length > max ? `${display.slice(0, max - 1)}…` : display
   }
   return out
 }

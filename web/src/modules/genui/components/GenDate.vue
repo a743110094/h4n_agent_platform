@@ -1,4 +1,5 @@
 <script setup>
+import { useId } from 'vue'
 import { useBoundProp } from '@json-render/vue'
 
 import GenField from './GenField.vue'
@@ -14,7 +15,7 @@ const props = defineProps({
 })
 
 const [, setValue] = useBoundProp(props.value, props.binding)
-const inputId = `gen-${props.name}`
+const inputId = useId()
 </script>
 
 <template>

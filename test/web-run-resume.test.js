@@ -65,6 +65,57 @@ afterEach(() => {
   globalThis.performance = originalPerformance
 })
 
+test('旧历史不循环接截断流，仅新断点允许重接', async () => {
+  const run = { runId: 'new', sessionKey: 's', done: false, truncated: true, lastSeq: 20 }
+  const detail = { checkpoint: { runId: 'old', seq: 6 } }
+  const source = { getSession: async () => detail, runs: async () => ({ runs: [run] }) }
+  const load = gap => loadSessionRun(source, 's', true, () => true, gap)
+  assert.equal((await load()).run, undefined)
+  detail.checkpoint = { runId: 'new', seq: 10 }
+  assert.equal((await load({ runId: 'new', seq: 10 })).run, undefined)
+  assert.equal((await load({ runId: 'new', seq: 9 })).run, run)
+})
+
+for (const cancel of [false, true]) test(`表单 cancel=${cancel}：断网、5xx 查询状态，run_start 后不重发`, async () => {
+  globalThis.document = { documentElement: { dataset: {} }, createElement: () => ({}) }
+  const { state } = await import('../web/src/stores/state.js')
+  const { submitGenuiAnswer, cancelGenuiInteraction } = await import('../web/src/stores/chat.js')
+  state.activeKey = 's'
+  const block = { interactionId: 'g', status: 'pending', fields: [{ name: 'tags', type: 'string[]' }] }
+  const send = () => cancel ? cancelGenuiInteraction(block) : submitGenuiAnswer(block, { tags: ['x'.repeat(500)] })
+  let posts = 0, reads = 0
+  globalThis.fetch = async url => {
+    if (url.endsWith('/chat/stream')) {
+      posts++
+      if (posts === 1) throw new TypeError('offline')
+      if (posts === 2) return new globalThis.Response('{}', { status: 503 })
+      return sseResponse([{ event: 'run_start', data: { runId: 'r' } }, { event: 'error', data: { message: 'model failed' } }])
+    }
+    if (url.endsWith('/sessions/s')) {
+      reads++
+      return globalThis.Response.json({ messages: [{ toolCalls: [{ genui: block }] }] })
+    }
+    return globalThis.Response.json({ sessions: [] })
+  }
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await send()).ok, false)
+    assert.equal(block.status, 'pending')
+  }
+  assert.equal((await send()).ok, true)
+  assert.equal(block.status, cancel ? 'cancelled' : 'submitted')
+  if (!cancel) assert.equal(block.submittedValues.tags, 'x'.repeat(199) + '…')
+  assert.equal((await send()).ok, false)
+  assert.deepEqual([posts, reads], [3, 2])
+  const unknown = { ...block, status: 'pending' }
+  globalThis.fetch = async url => {
+    if (url.endsWith('/chat/stream')) throw new TypeError('lost after acceptance')
+    return globalThis.Response.json({ sessions: [], messages: [{ toolCalls: [{ genui: block }] }] })
+  }
+  await (cancel ? cancelGenuiInteraction(unknown) : submitGenuiAnswer(unknown, {}))
+  assert.equal(unknown.status, block.status)
+  assert.deepEqual(unknown.submittedValues, block.submittedValues)
+})
+
 describe('首轮刷新', () => {
   const run = { sessionKey: 'chat', runId: 'r', done: false, lastSeq: 8 }
   const missing = Object.assign(new Error('missing'), { status: 404 })

@@ -182,6 +182,7 @@ export function registerGenuiTool(api) {
         return fail('internal', '交互 id 冲突，请重试')
       }
 
+      await genuiConfig.onCreated?.(interactionId)
       // 模型下一步只需知道"表单已经展示"，完整载荷在 details（→ genui 帧 / JSONL）
       return textResult(
         JSON.stringify({

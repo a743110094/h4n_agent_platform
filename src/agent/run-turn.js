@@ -202,6 +202,7 @@ export async function runTurn({
   audit = null,
   auditContext = {},
   onFrame = () => {},
+  onSaved,
   onStart = () => {},
   getFrameSeq,
   // 默认值与 config.js 的 llm.retry 保持一致，这样测试里不传也是同一套行为
@@ -485,6 +486,8 @@ export async function runTurn({
       // 只发了附件、一个字没写时退回文件名 —— 总好过一条叫"未命名会话"的记录。
       title: deriveTitle(prompt || attachments.map((item) => item.name).join('、')),
     })
+
+    onSaved?.()
 
     return {
       runId,

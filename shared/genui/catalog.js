@@ -190,7 +190,7 @@ export const genuiCatalog = defineCatalog(schema, {
 })
 
 /** 字段定义 → 单个渲染元素的 { type, props }（纯函数，确定性） */
-function elementForField(field) {
+function elementForField(field, kind) {
   const common = {
     name: field.name,
     label: field.label,
@@ -205,7 +205,7 @@ function elementForField(field) {
   const maxLen = (key) => field[key] ?? null
 
   if (field.type === 'enum') {
-    const type = field.name === 'entry' && options ? 'GenFileArtifactPicker' : (options.length <= 5 ? 'GenRadioGroup' : 'GenSelect')
+    const type = kind === 'artifact-config' && field.name === 'entry' && options.every(option => typeof option.value === 'string') ? 'GenFileArtifactPicker' : (options.length <= 5 ? 'GenRadioGroup' : 'GenSelect')
     return { type, props: { ...common, value: valuePath, options } }
   }
   if (field.type === 'string[]') {
@@ -254,7 +254,7 @@ export function deriveSpec(interaction) {
   for (let i = 0; i < fields.length; i += 1) {
     const field = fields[i]
     const id = `field_${i}`
-    const { type, props } = elementForField(field)
+    const { type, props } = elementForField(field, interaction.kind)
     elements[id] = { type, props, children: [] }
     childIds.push(id)
   }

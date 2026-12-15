@@ -1436,6 +1436,7 @@ export function createServer({
       let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
+          artifactCancelled: genuiAccepted?.artifactCancelled,
           traceId,
           requestId,
           subject,

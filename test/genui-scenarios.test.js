@@ -134,14 +134,14 @@ describe('GenUI 场景端到端', () => {
   let server
   let base
 
-  async function setup({ genuiEnabled = true } = {}) {
+  async function setup({ genuiEnabled = true, sandbox = fakeSandbox(), agent = null } = {}) {
     root = await mkdtemp(path.join(tmpdir(), 'ap-genui-scn-'))
     config = {
       dataDir: root,
       auth: { mode: 'dev' },
       memory: { enabled: false, capture: false },
       projects: { enabled: false },
-      agents: { enabled: false },
+      agents: { enabled: Boolean(agent) },
       cron: { enabled: false },
       limits: { maxConcurrentRuns: 8, maxRunsPerUser: 2, runTimeoutMs: 30000 },
       skills: { dirs: [BUILTIN_SKILLS], libsDir: '' },
@@ -158,7 +158,8 @@ describe('GenUI 场景端到端', () => {
       getLlmAccess: async () => ({ models: [{ model: 'test-model', server: faux.getModel().baseUrl, key: 'k' }], apiKey: 'k' }),
     }
     runService = createRunService({
-      config, logger: silent, store: sessions, sandbox: fakeSandbox(), broker,
+      config, logger: silent, store: sessions, sandbox, broker,
+      agents: agent && { enabled: true, resolveForRun: async () => agent },
       metrics: { recordRun() {} },
       registry,
       genuiStore,
@@ -210,6 +211,59 @@ describe('GenUI 场景端到端', () => {
 
   /** requestId 每个响应都不同，比"历史重放结果一致"时要刨掉它 */
   const stripRequestId = ({ requestId: _ignored, ...rest }) => rest
+
+  test('无沙盒不收技能参数，也不能提交已出卡的技能', async () => {
+    const sandbox = fakeSandbox()
+    await setup({ sandbox })
+    const ask = () => callRenderUi({ kind: 'skill-params', title: '参数', skillName: 'skill-author' })
+    scriptModel([ask, () => fauxAssistantMessage('ok'), ask])
+    const first = await postStream({ prompt: 'go', sessionKey: 'skill' })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    sandbox.mode = 'none'
+    const denied = await postStream({ sessionKey: 'skill', genuiAnswer: { interactionId, values: {} } })
+    assert.equal(denied.json.details.code, 'skill_unavailable')
+    const second = await postStream({ prompt: 'go', sessionKey: 'other' })
+    assert.match(second.frames.find(f => f.event === 'tool_result').data.preview, /skill_not_found/)
+    assert.ok(!second.frames.some(f => f.event === 'genui'))
+  })
+
+  test('部分工具 agent 不注入 render_ui', async () => {
+    await setup({ agent: { id: 'limited', version: 1, name: 'limited', systemPrompt: 'limited-only', tools: ['artifact'] } })
+    let prompt
+    scriptModel([context => {
+      prompt = getCurrentSystemPrompt(context.messages)
+      return fauxAssistantMessage('ok')
+    }])
+    await postStream({ prompt: 'go', sessionKey: 'agent', agentId: 'limited' })
+    assert.match(prompt, /limited-only/)
+    assert.doesNotMatch(prompt, /render_ui/)
+  })
+
+  for (const reason of ['timeout', 'save']) test(`出卡后 ${reason} 不遗留闸门`, async () => {
+    await setup()
+    const save = sessions.save
+    if (reason === 'save') sessions.save = async () => { throw new Error('save failed') }
+    else config.limits.runTimeoutMs = 500
+    scriptModel([
+      () => callRenderUi({ kind: 'artifact-config', title: '确认' }),
+      async () => {
+        if (reason === 'timeout') await new Promise(resolve => setTimeout(resolve, 700))
+        return fauxAssistantMessage('ok')
+      },
+    ])
+    const sessionKey = 'orphan'
+    const first = await postStream({ prompt: 'go', sessionKey })
+    const { interactionId } = first.frames.find(f => f.event === 'genui').data
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId })).status, 'invalidated')
+    assert.equal((await fetch(`${base}/v1/sessions/${sessionKey}`, { headers: { 'X-Username': 'zhangsan' } })).status, 404)
+    sessions.save = save
+    config.limits.runTimeoutMs = 30000
+    scriptModel([() => fauxAssistantMessage([fauxToolCall('artifact', {
+      action: 'create', kind: 'markdown', title: '重试', files: [{ path: 'README.md', content: '# ok' }],
+    })], { stopReason: 'toolUse' })])
+    await postStream({ prompt: 'retry', sessionKey })
+    assert.equal((await artifacts.list({ username: 'zhangsan', sessionKey })).length, 1)
+  })
 
   test('历史已保存但项目绑定未结束：只接 final；下一轮同文仍完整重放', async () => {
     await setup({ genuiEnabled: false })
@@ -596,16 +650,19 @@ describe('GenUI 场景端到端', () => {
         const parsed = JSON.parse(answer).genuiAnswer
         assert.equal(parsed.cancelled, true)
         assert.equal(parsed.values, undefined, '取消控制项不带 values（不会被当成字段值）')
-        return fauxAssistantMessage('好的，作品没有创建，需要时再告诉我。')
+        return fauxAssistantMessage([fauxToolCall('artifact', {
+          action: 'create', kind: 'markdown', title: '拒绝', files: [{ path: 'README.md', content: '# test' }],
+        })], { stopReason: 'toolUse' })
       },
+      () => fauxAssistantMessage('好的，作品没有创建，需要时再告诉我。'),
     ])
     const first = await postStream({ prompt: '做个作品', sessionKey: 's9' })
     const genui = first.frames.find((f) => f.event === 'genui').data
     const cancelled = await postStream({ sessionKey: 's9', genuiAnswer: { interactionId: genui.interactionId, cancelled: true } })
     assert.equal(cancelled.status, 200)
-    // 第二轮模型没有调 render_ui / artifact：不再出卡、不落库
+    // 即使模型尝试创建，取消轮也不能写入。
     assert.equal(cancelled.frames.filter((f) => f.event === 'genui').length, 0, '取消后不再出同一张卡')
-    assert.equal(cancelled.frames.filter((f) => f.event === 'tool_result').length, 0, '取消后不调任何工具')
+    assert.match(cancelled.frames.find(f => f.event === 'tool_result').data.preview, /用户已取消/)
     assert.equal((await artifacts.list({ username: 'zhangsan', sessionKey: 's9' })).length, 0, '取消不落库')
     // 历史里只有一张卡，且是 cancelled
     const hist = await getHistory('s9')
@@ -702,6 +759,7 @@ describe('GenUI 场景端到端', () => {
         kind: 'clarification', title: '确认', fields: [
           { name: 'a', label: 'A', type: 'string', required: true, maxLength: 500 },
           { name: 'b', label: 'B', type: 'boolean', required: false },
+          { name: 'tags', label: 'tags', type: 'string[]', required: false },
         ],
       }),
       () => fauxAssistantMessage('请确认。'),
@@ -717,8 +775,11 @@ describe('GenUI 场景端到端', () => {
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: genui.interactionId })).status, 'pending')
 
     // 提交长 value → submittedValues 截断 ≤200
+    const bad = await postStream({ sessionKey: 's6', genuiAnswer: { interactionId: genui.interactionId, values: { a: 'ok', b: [] } } })
+    assert.equal(bad.status, 400)
+    assert.equal(findCard(await getHistory('s6'), genui.interactionId).genui.status, 'pending')
     const longText = 'x'.repeat(500)
-    const submitted = await postStream({ sessionKey: 's6', genuiAnswer: { interactionId: genui.interactionId, values: { a: longText, b: true } } })
+    const submitted = await postStream({ sessionKey: 's6', genuiAnswer: { interactionId: genui.interactionId, values: { a: longText, b: true, tags: [longText] } } })
     assert.equal(submitted.status, 200)
 
     const hist1 = await getHistory('s6')
@@ -726,8 +787,9 @@ describe('GenUI 场景端到端', () => {
     assert.deepEqual(stripRequestId(hist1), stripRequestId(hist2), '提交后两次历史响应一致')
     const card = findCard(hist1, genui.interactionId)
     assert.equal(card.genui.status, 'submitted')
-    assert.ok(card.genui.submittedValues.a.length <= 201, `展示值已截断：${card.genui.submittedValues.a.length}`)
-    assert.ok(card.genui.submittedValues.a.startsWith('x'.repeat(200)), '保留前 200 字符后加省略号')
+    assert.ok(card.genui.submittedValues.a.length <= 200, `展示值已截断：${card.genui.submittedValues.a.length}`)
+    assert.equal(card.genui.submittedValues.a, 'x'.repeat(199) + '…')
+    assert.equal(card.genui.submittedValues.tags, card.genui.submittedValues.a)
     // 用户消息的 text 只是可读摘要（调试包取 text，不含表单值原文）
     const userMsg = hist1.messages.find((m) => m.genuiAnswer?.interactionId === genui.interactionId)
     assert.ok(!String(userMsg.text).includes('genuiAnswer'))

@@ -303,6 +303,9 @@ export function createRunService({
       const policy = config.runtime?.configSnapshot() ?? config
       const existing = await store.load({ username, sessionKey })
       const agent = await resolveSessionAgent(username, existing, '', policy)
+      if (!sandbox || sandbox.mode === 'none' || (agent && !agent.tools?.includes('render_ui'))) {
+        throw new GenuiRejection('skill_unavailable', '当前会话无法使用技能表单')
+      }
       const runSkills = await resolveRunSkills(username, agent, runLogger)
       const current = runSkills.find((skill) => skill.name === record.skill.name)
       if (!current) {
@@ -388,6 +391,7 @@ export function createRunService({
           prompt: resolved.promptText,
           interactionId: answer?.interactionId,
           status: resolved.record.status,
+          artifactCancelled: resolved.record.kind === 'artifact-config' && resolved.record.status === 'cancelled',
           consumedBy: resolved.record.consumedBy,
         }
       } catch (error) {
@@ -457,7 +461,7 @@ export function createRunService({
      * @param {{username: string, credential: string}} params.subject 服务端校验过的主体
      */
     async execute({
-      subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '',
+      subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '', artifactCancelled = false,
       source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
       /**
        * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
@@ -519,6 +523,9 @@ export function createRunService({
        * 真正决定这一轮失败的是最后那次。
        */
       let modelErrorMessage = ''
+      const unsaved = new Set()
+      let failed = false
+      const invalidate = interactionId => genuiStore.consume({ username, sessionKey, interactionId, action: 'submit', invalidReason: 'history_not_saved' })
       const startedAt = Date.now()
       try {
         const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy })
@@ -573,7 +580,7 @@ export function createRunService({
          * 排在 buildApTools 之前：GenUI 的 skill-params 必须按**最终合并版本**解析
          * ui.schema.json（个人覆盖平台），不能按 skillName 缓存或只看平台那一份。
          */
-        const runSkills = await resolveRunSkills(username, context.agent, runLogger)
+        const runSkills = sandboxSession && sandboxSession.mode !== 'none' ? await resolveRunSkills(username, context.agent, runLogger) : []
         const genuiOn = genuiEnabledFor(config, username)
         /**
          * 带来源 scope 的最终技能清单：个人目录里读出来的覆盖同名平台技能，所以
@@ -583,6 +590,10 @@ export function createRunService({
         const genuiConfig = {
           enabled: genuiOn,
           store: genuiStore,
+          onCreated: async id => {
+            if (failed) await invalidate(id)
+            else unsaved.add(id)
+          },
           skills: runSkills.map((skill) => ({ ...skill, scope: personalNames.has(skill.name) ? 'personal' : 'platform' })),
           /**
            * artifact.create 的确认闸门：本会话还有未确认的 artifact-config 表单时拒绝创建。
@@ -590,6 +601,7 @@ export function createRunService({
            */
           artifactGate: genuiOn && genuiStore
             ? async () => {
+              if (artifactCancelled) return '用户已取消本轮作品创建'
               const pending = await genuiStore.pendingArtifactConfig({ username, sessionKey })
               if (!pending.length) return ''
               return `本会话还有一张未确认的作品配置表单（${pending[0].interactionId}），等用户提交确认后才能创建作品`
@@ -668,6 +680,7 @@ export function createRunService({
           : null
 
         const result = await runTurn({
+          onSaved: () => unsaved.clear(),
           getFrameSeq: () => lastSeq,
           runId,
           username,
@@ -691,7 +704,9 @@ export function createRunService({
           skillLibsDir: config.skills.libsDir,
           skills: runSkills,
           agentPrompt: context.agent?.systemPrompt ? agentSystemPrompt(context.agent) : undefined,
-          contextPrompts: genuiOn ? [...context.prompts, genuiSystemPrompt()] : context.prompts,
+          contextPrompts: runTools.some(tool => tool.name === 'render_ui')
+            ? [...context.prompts, genuiSystemPrompt({ skills: runSkills.length > 0, artifacts: runTools.some(tool => tool.name === 'artifact') })]
+            : context.prompts,
           workspace,
           /**
            * 一轮结束后要不要驻留沙盒（见 docs/SANDBOX-LIFECYCLE.md）。
@@ -894,6 +909,8 @@ export function createRunService({
       } catch (error) {
         const durationMs = Date.now() - startedAt
         metrics?.recordRun({ username, source, status: error.code || 'ERROR', durationMs })
+        failed = true
+        for (const id of unsaved) await invalidate(id).catch(err => runLogger.warn('表单失效失败', { message: err.message }))
         runLogger.warn('run 失败', { code: error.code, message: error.message, durationMs })
         diagnostics?.finish(runId, error.code || 'INTERNAL', error.message)
         emit('error', { runId, code: error.code || 'INTERNAL', message: error.message, retryable: Boolean(error.retryable) })

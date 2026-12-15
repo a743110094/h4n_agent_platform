@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useBoundProp } from '@json-render/vue'
 
 import AppIcon from '@/components/AppIcon.vue'
@@ -17,7 +17,7 @@ const props = defineProps({
 })
 
 const [, setValue] = useBoundProp(props.value, props.binding)
-const inputId = `gen-${props.name}`
+const inputId = useId()
 
 const selected = computed(() => {
   const index = props.options.findIndex((item) => item.value === props.value)

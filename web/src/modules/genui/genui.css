@@ -162,8 +162,8 @@
   min-width: 0;
   accent-color: var(--brand-accent);
 }
-.gen-slider-value {
-  flex: 0 0 auto;
+.gen-slider-row .gen-input {
+  flex: 0 0 35%;
   min-width: 36px;
   color: var(--foreground);
   font-family: var(--font-mono);

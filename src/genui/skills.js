@@ -51,6 +51,9 @@ function toField(name, property, required, at) {
 
   let type = rawType
   if (Array.isArray(property.enum)) {
+    if (property.enum.some(value => rawType === 'integer' ? !Number.isInteger(value) : typeof value !== rawType)) {
+      errors.push({ path: `${at}.enum`, message: '枚举值必须符合声明类型' })
+    }
     if (rawType === 'string' || rawType === 'number' || rawType === 'integer') type = 'enum'
     else errors.push({ path: `${at}.enum`, message: 'enum 只能用于 string / number / integer' })
   }
@@ -106,6 +109,7 @@ export function parseSkillUiSchema(raw) {
   const required = doc.required === undefined ? [] : doc.required
   if (!Array.isArray(required) || !required.every((item) => typeof item === 'string')) {
     errors.push({ path: 'required', message: 'required 必须是字符串数组' })
+    return { ok: false, errors }
   } else {
     for (const name of required) {
       if (!names.includes(name)) errors.push({ path: `required.${name}`, message: `required 里的 ${name} 不在 properties 中` })

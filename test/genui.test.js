@@ -50,7 +50,7 @@ after(() => faux?.unregister())
 
 function fakeSandbox() {
   return {
-    mode: 'none',
+    mode: 'http',
     async exec() { return { exitCode: 0, stdout: '', stderr: '' } },
     async release() {},
   }
@@ -127,7 +127,7 @@ describe('GenUI 闭环', () => {
       cron: { enabled: false },
       limits: { maxConcurrentRuns: 8, maxRunsPerUser: 2, runTimeoutMs: 30000 },
       skills: { dirs: [skillDir], libsDir: '' },
-      sandbox: { mode: 'none' },
+      sandbox: { mode: 'http' },
       llm: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 1, extraPatterns: [] } },
       genui: { enabled: genuiEnabled, allowUsers },
     }
@@ -377,11 +377,21 @@ describe('GenUI 闭环', () => {
     assert.equal(seenUsers.filter((text) => text.includes('genuiAnswer')).length, 0)
   })
 
+  test('澄清不能收集独立 key', async () => {
+    await setup()
+    scriptModel([() => renderUiCall({ kind: 'clarification', title: '输入', fields: [
+      { name: 'key', label: '密钥', type: 'string', required: true },
+    ] })])
+    const first = await postStream({ prompt: 'go', sessionKey: 'key' })
+    assert.ok(!first.frames.some(f => f.event === 'genui'))
+    assert.match(first.frames.find(f => f.event === 'tool_result').data.preview, /invalid_fields/)
+  })
+
   test('skill schema 非法（含敏感字段/非 scalar）→ 不生成 GenUI，工具返回 invalid_skill_schema', async () => {
     await setup({
       skillSchema: {
         type: 'object', additionalProperties: false,
-        properties: { apiKey: { type: 'string', title: '密钥' } },
+        properties: { key: { type: 'string', title: '密钥' } },
         required: [],
       },
     })
@@ -454,6 +464,24 @@ describe('GenUI 闭环', () => {
 })
 
 describe('genui 载荷与 transcript 纯函数', () => {
+  test('非法技能声明与澄清敏感字段都在出卡前拒绝', async () => {
+    const { parseSkillUiSchema } = await import('../src/genui/skills.js')
+    const { buildInteraction } = await import('../shared/genui/catalog.js')
+    for (const change of [
+      { required: null }, { properties: { key: { type: 'string' } }, required: [] },
+      { properties: { n: { type: 'integer', enum: [1, 1.5] } }, required: [] },
+      { properties: { s: { type: 'string', pattern: '[', default: 'abc' } }, required: [] },
+    ]) {
+      const result = parseSkillUiSchema(JSON.stringify({ ...SKILL_SCHEMA, ...change }))
+      assert.equal(result.ok, false)
+      assert.ok(result.errors.length)
+    }
+    const form = { interactionId: 'gi_test', kind: 'clarification', title: '确认' }
+    assert.equal(buildInteraction({ ...form, fields: [{ name: 'key', type: 'string', label: 'key', required: false }] }).ok, false)
+    const numeric = buildInteraction({ ...form, fields: [{ name: 'entry', type: 'enum', label: 'entry', required: true, enum: [1, 2] }] })
+    assert.equal(numeric.genui.spec.elements.field_0.type, 'GenRadioGroup')
+    assert.equal(numeric.genui.spec.elements.field_0.props.options[1].value, 2)
+  })
   test('preview 截断不影响 details：6000 字符 genui 仍完整', async () => {
     const big = {
       schemaVersion: 1, interactionId: 'gi_big', kind: 'clarification', title: '大表单',
