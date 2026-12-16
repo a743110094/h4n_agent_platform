@@ -56,19 +56,19 @@ function installBrowserGlobals() {
   globalThis.history = { pushState: write('push'), replaceState: write('replace') }
 }
 
-let store = null
+let vuePath
 try {
-  require.resolve('vue')
-  installBrowserGlobals()
-  store = await import('../web/src/stores/app.js')
-} catch {
-  store = null
+  vuePath = require.resolve('vue')
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find module 'vue'")) throw error
 }
+if (vuePath) installBrowserGlobals()
+const store = vuePath ? await import('../web/src/stores/app.js') : null
 /**
  * `pathToFileURL` 不能省：Windows 上 `require.resolve` 回的是 `C:\…`，
  * 而 ESM 的 import() 只认 file:// —— 直接喂进去会抛 ERR_UNSUPPORTED_ESM_URL_SCHEME。
  */
-const vue = store ? await import(pathToFileURL(require.resolve('vue')).href) : null
+const vue = vuePath ? await import(pathToFileURL(vuePath).href) : null
 
 describe('地址栏与界面同步', { skip: store ? false : '没装 web/node_modules（先跑 npm run web:install）' }, () => {
   const { state } = store || {}

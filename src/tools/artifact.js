@@ -172,6 +172,17 @@ export function registerArtifactTool(api) {
 
       try {
         if (action === 'create') {
+          /**
+           * GenUI 确认闸门：本会话里还有一张未确认的 artifact-config 表单时，不许直接 create。
+           * 否则模型可以先弹确认、用户还没点就先把作品建出来 —— 确认就成了一张摆设。
+           */
+          const gate = api.config?.genui?.artifactGate
+          if (typeof gate === 'function') {
+            const blocked = await gate()
+            if (blocked) {
+              return jsonResult({ ok: false, code: 'genui_confirmation_pending', error: blocked })
+            }
+          }
           const meta = await artifacts.create({
             kind: String(params?.kind || '').trim(),
             title: params?.title,

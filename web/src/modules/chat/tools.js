@@ -145,7 +145,10 @@ export function layoutBlocks(blocks = []) {
       const card = readArtifactCard(block)
       if (card) { out.push({ kind: 'artifact', key: `artifact-${index}`, card }); return }
     }
-    out.push({ kind: block.type, key: `${block.type}-${index}`, block })
+    // render_ui 的结构化载荷已经渲染成 GenUI 卡片，工具调用的 JSON 预览不再重复展示
+    if (block.type === 'tool' && block.toolName === 'render_ui') return
+    const key = block.type === 'genui' && block.interactionId ? `genui:${block.interactionId}` : `${block.type}-${index}`
+    out.push({ kind: block.type, key, block })
   })
   return out
 }

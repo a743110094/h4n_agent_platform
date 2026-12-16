@@ -28,9 +28,11 @@ import { createProjectRoutes } from './routes/projects.js'
 import { createMcpRoutes } from './routes/mcp.js'
 import { createAgentRoutes } from './routes/agents.js'
 import { createCronRoutes } from './routes/crons.js'
-import { parseTranscript } from '../sessions/transcript.js'
+import { applyGenuiStatus, collectGenuiInteractions, parseTranscript } from '../sessions/transcript.js'
 import { describeCredential } from '../tools/context.js'
 import { resolveTraceId } from '../trace.js'
+import { genuiEnabledFor } from '../genui/flag.js'
+import { GENUI_SCHEMA_VERSION } from '../../shared/genui/fields.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /**
@@ -242,9 +244,22 @@ export function createServer({
   skillManager = null, memory = null, projects = null, crons = null, scheduler = null, cronVault = null,
   artifacts = null, shares = null, users = null, usage = null, diagnostics = null, modelStore = null, groups = null,
   mcp = null, agents = null, mailer = null, settings = null, audit = null, menu = null,
-  auditOperations = null, auditTaskRuns = null,
+  auditOperations = null, auditTaskRuns = null, genuiStore = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
+
+  // 历史和重连必须共用当前持久化状态；读取失败时不能相信缓存中的 pending。
+  async function refreshGenui(messages, username) {
+    const cards = collectGenuiInteractions(messages)
+    if (!cards.length) return
+    const records = await Promise.all(cards.map(({ interactionId }) =>
+      genuiStore?.get({ username, interactionId }).catch(() => null)))
+    const byId = new Map(records.filter(Boolean).map((record) => [record.interactionId, record]))
+    applyGenuiStatus(messages, byId)
+    if (!genuiEnabledFor(config, username)) {
+      for (const card of cards) if (card.status === 'pending') card.status = 'invalidated'
+    }
+  }
 
   /**
    * 登录限流的两道闸。两者的计数口径不同，理由见 src/http/rate-limit.js 文件头：
@@ -335,6 +350,7 @@ export function createServer({
   function featureFlags() {
     return {
       sessionStore: store.driver,
+      genui: Boolean(config.genui?.enabled),
       // memory 这一层要么整体在、要么整体不在：`file` 之外的驱动也能用，
       // 因为它落的是 DATA_DIR，与会话驱动无关
       memory: Boolean(memory?.enabled),
@@ -1012,6 +1028,8 @@ export function createServer({
         cached: Boolean(subject.cached),
         // 界面据此决定画不画「管理员」那一块。没接账号存储时为 null
         account: users ? await users.get(subject.username) : null,
+        // 该用户此刻是否在 GenUI 灰度内（前端据此决定是否启用 GenUI 渲染与提交）
+        genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
       })
     }
 
@@ -1204,12 +1222,30 @@ export function createServer({
       if (req.method === 'GET') {
         const row = await store.load({ username: subject.username, sessionKey })
         if (!row) throw Errors.notFound('会话不存在')
-        const { sessionId, messages } = parseTranscript(row.jsonl)
+        const { sessionId, messages, checkpoint, olderArtifactCalls } = parseTranscript(row.jsonl)
+        // 只补回仍阻塞创建的旧卡，不把窗口外的正文或其它工具带回来。
+        if (olderArtifactCalls.length && genuiEnabledFor(config, subject.username)) {
+          const pending = await genuiStore?.pendingArtifactConfig({ username: subject.username, sessionKey })
+          const ids = new Set(pending?.map(row => row.interactionId))
+          const toolCalls = olderArtifactCalls.filter(call => ids.has(call.genui.interactionId))
+          if (toolCalls.length) messages.unshift({ role: 'assistant', text: '', toolCalls })
+        }
+        /**
+         * GenUI 生命周期 overlay（G1/G2）：给历史里的 genui 卡片挂上
+         * status / submittedValues（截断 ≤200 字符/值）。状态以持久化记录为准
+         * （ap_kv，跨刷新/重启/副本），transcript 里的控制项兜底。
+         *
+         * 纯展示：这里绝不触发任何动作，也不消费 pending 交互。
+         */
+        await refreshGenui(messages, subject.username)
         return sendJson(res, 200, {
           sessionKey,
           sessionId: row.sessionId || sessionId,
+          checkpoint,
           title: row.title || '',
           entryCount: row.entryCount || 0,
+          /** GenUI 是否对该用户生效（前端据此决定是否渲染 genui 卡片，旧客户端可忽略） */
+          genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
           /**
            * 这条会话用的是什么角色。前端打开会话时拿它同步 agent 选择器 ——
            * 不回的话选择器会一直写着"通用 agent"，而这条对话明明是别的角色开的。
@@ -1386,9 +1422,6 @@ export function createServer({
        * "请求成功、内容里有段错误"。校验放在这里，坏请求就还是一个正正经经的 400。
        */
       const attachments = normalizeAttachments(body.attachments)
-      // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）
-      if (!body.prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
-
       const sessionKey = assertSessionKey(body.sessionKey || 'main')
       /**
        * 显式指定了模型就在开 SSE **之前**按当前凭据快照校验一次：
@@ -1397,14 +1430,45 @@ export function createServer({
        */
       if (body.model) await runService.assertModelAccess?.({ subject, modelId: body.model })
 
-      const stream = openSse(res)
+      /**
+       * GenUI 提交/取消（G3）：`genuiAnswer: {interactionId, values}` 或
+       * `{interactionId, cancelled:true}`。
+       *
+       * 必须在 openSse **之前**完成校验与一次性消费：校验失败要回正经的 4xx 结构化
+       * JSON（code + fieldErrors），一旦写下 200 就只能变成一条 error 帧了。
+       * 消费成功后的 prompt 是 `{"genuiAnswer":{…}}` —— 它作为本轮用户消息进入
+       * transcript，模型与刷新后的历史都从这一条还原。
+       */
+      let prompt = body.prompt || ''
+      let genuiAccepted = null
+      if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
+        if (attachments.length) throw Errors.badRequest('表单提交或取消不能携带附件', { code: 'invalid_values' })
+        if (!genuiEnabledFor(config, subject.username)) {
+          throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
+        }
+        if (typeof body.genuiAnswer !== 'object' || Array.isArray(body.genuiAnswer)) {
+          throw Errors.badRequest('genuiAnswer 必须是对象', { code: 'invalid_values' })
+        }
+        genuiAccepted = await runService.acceptGenuiAnswer({
+          subject, sessionKey, answer: body.genuiAnswer,
+        })
+        prompt = genuiAccepted.prompt
+      }
+
+      // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）；genuiAnswer 自带 prompt
+      if (!prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
+
+      // 表单等准入成功再写 200，否则抢槽失败无法返回可重试的 HTTP 429。
+      let stream = genuiAccepted ? null : openSse(res)
       try {
         await runService.execute({
+          genuiSource: genuiAccepted && { interactionId: genuiAccepted.interactionId, consumedBy: genuiAccepted.consumedBy },
+          artifactCancelled: genuiAccepted?.artifactCancelled,
           traceId,
           requestId,
           subject,
           sessionKey,
-          prompt: body.prompt || '',
+          prompt,
           attachments,
           modelId: body.model,
           // 只对**新会话**生效：已有会话的归属以存储为准（见 run-service 的 buildContext）
@@ -1426,6 +1490,9 @@ export function createServer({
            */
           // seq 来自 run 缓冲，写成 SSE 的 id —— 断线的人带着它回来接着听
           onFrame: (type, data, seq) => {
+            // buildContext 失败也会发 error；只有 run_start 才能确认表单准入。
+            if (!stream && type !== 'run_start') return
+            stream ??= openSse(res)
             stream.send(type, data, seq)
             if (type === 'final' || type === 'error') stream.end()
           },
@@ -1434,8 +1501,21 @@ export function createServer({
         // 错误帧已在 runService 里发过，这里只保证连接收尾
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
+        if (!stream) {
+          const rollback = await runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted }).catch(error => {
+            reqLogger.warn('退回表单失败', { message: error.message })
+            throw new AppError('表单状态未确认，请稍后刷新会话', { status: 503, code: 'rollback_failed', retryable: true })
+          })
+          if (rollback.ok && appError.status === 429) {
+            throw new AppError(appError.message, { code: 'run_busy', status: 429, retryable: true, details: { code: 'run_busy' } })
+          }
+          if (rollback.ok) throw new AppError(appError.message, {
+            code: 'run_not_started', status: appError.status, retryable: true, details: { code: 'run_not_started' },
+          })
+          throw error
+        }
       } finally {
-        stream.end()
+        stream?.end()
       }
       return
     }
@@ -1518,6 +1598,17 @@ export function createServer({
       })
       if (!subscription) throw Errors.notFound('run 不存在或已过期')
 
+      // 查状态期间新帧仍由 pending 队列接收；不要修改 registry 内的原始帧。
+      if (!subscription.truncated) {
+        const toolCalls = []
+        for (const [i, frame] of subscription.replay.entries()) {
+          if (frame.type !== 'genui') continue
+          const genui = { ...frame.data }
+          subscription.replay[i] = { ...frame, data: genui }
+          toolCalls.push({ genui })
+        }
+        if (toolCalls.length) await refreshGenui([{ toolCalls }], subject.username)
+      }
       stream.current = openSse(res)
 
       /**

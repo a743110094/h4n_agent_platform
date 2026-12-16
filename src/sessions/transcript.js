@@ -12,6 +12,7 @@
  */
 import { toolResultPreview } from '../agent/events.js'
 import { describeStop } from '../stop-reason.js'
+import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '../../shared/genui/fields.js'
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
@@ -35,13 +36,117 @@ function readUserContent(content) {
 }
 
 /**
+ * GenUI 提交/取消控制项的用户消息编码：**整条消息就是一段 JSON**。
+ *
+ *   {"genuiAnswer":{"interactionId":"gi_x","values":{...}}}
+ *   {"genuiAnswer":{"interactionId":"gi_x","cancelled":true}}
+ *
+ * 仅解析服务端标记的消息。普通用户文本即使逐字相同也不是控制项。
+ */
+export function parseGenuiControl(text) {
+  const raw = String(text || '').trim()
+  if (!raw.startsWith('{') || !raw.includes('genuiAnswer')) return null
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  if (Object.keys(parsed).length !== 1) return null
+  const answer = parsed.genuiAnswer
+  if (!answer || typeof answer !== 'object' || typeof answer.interactionId !== 'string' || !answer.interactionId) return null
+  if (answer.cancelled === true) {
+    if (Object.keys(answer).some((key) => key !== 'interactionId' && key !== 'cancelled')) return null
+    return { answer: { interactionId: answer.interactionId, cancelled: true }, summary: `已取消表单（${answer.interactionId}）` }
+  }
+  if (!answer.values || typeof answer.values !== 'object' || Array.isArray(answer.values)) return null
+  if (Object.keys(answer).some((key) => key !== 'interactionId' && key !== 'values')) return null
+  return {
+    answer: { interactionId: answer.interactionId, values: answer.values },
+    summary: `已提交表单（${answer.interactionId}）`,
+  }
+}
+
+/** 把提交/取消控制项编码成用户消息文本（写入 transcript 的唯一入口） */
+export function encodeGenuiControl(answer) {
+  const payload = answer.cancelled === true
+    ? { interactionId: answer.interactionId, cancelled: true }
+    : { interactionId: answer.interactionId, values: answer.values }
+  return JSON.stringify({ genuiAnswer: payload })
+}
+
+/** 历史里出现过的全部 genui 卡片（按出现顺序，同一 interactionId 只留第一张） */
+export function collectGenuiInteractions(messages = []) {
+  const out = []
+  const seen = new Set()
+  for (const message of messages) {
+    for (const call of message.toolCalls || []) {
+      if (!call?.genui?.interactionId || seen.has(call.genui.interactionId)) continue
+      seen.add(call.genui.interactionId)
+      out.push(call.genui)
+    }
+  }
+  return out
+}
+
+/**
+ * 给历史里的 genui 卡片挂上生命周期状态（G1/G2/G7）。
+ *
+ * 状态来源按权威性：持久化记录（ap_kv，status/values/cancelledAt）> transcript 里的
+ * 控制项（兜底：记录被清理但消息还在时仍能显示已提交/已取消）。已提交值只给
+ * 展示用的截断副本（单值 ≤200 字符），原始值只留在服务端存储。
+ *
+ * 纯展示：不触发任何动作。pending 卡片的历史重放由前端按 status 决定是否可交互。
+ */
+export function applyGenuiStatus(messages = [], recordsById = new Map()) {
+  const genuiById = new Map()
+  const answers = new Map()
+  for (const message of messages) {
+    for (const call of message.toolCalls || []) {
+      if (call?.genui?.interactionId) genuiById.set(call.genui.interactionId, call.genui)
+    }
+    const id = message.genuiAnswer?.interactionId
+    if (!id) continue
+    if (!recordsById.has(id)) answers.set(id, message.genuiAnswer)
+  }
+  for (const [id, genui] of genuiById) {
+    const record = recordsById.get(id)
+    const answer = answers.get(id)
+    let status = record?.status === 'pending' ? 'pending' : 'invalidated'
+    let values
+    /**
+     * 状态只允许四个值（pending|submitted|cancelled|invalidated）。前端要求"只有明确
+     * pending 才可交互" —— 所以存储里出现未知/缺省状态时**不能回落成 pending**，
+     * 而是 invalidated（只读失效）。记录不存在（已被清理）才按 transcript 控制项兜底，
+     * 两者都没有时不可交互。
+     */
+    if (record && !GENUI_STATUSES.includes(record.status)) {
+      status = 'invalidated'
+    } else if (record?.status === 'submitted') { status = 'submitted'; values = record.values }
+    else if (record?.status === 'cancelled') status = 'cancelled'
+    else if (record?.status === 'invalidated') status = 'invalidated'
+    else if (answer?.cancelled === true) status = 'cancelled'
+    else if (answer?.values) { status = 'submitted'; values = answer.values }
+    genui.status = status
+    if (record?.reservedUntil) genui.unconfirmed = true
+    if (record?.execution && !record.historySaved) genui.executed = true
+    if (status === 'submitted' && values) genui.submittedValues = sanitizeValuesForDisplay(genui.fields, values)
+    if (status === 'cancelled') genui.cancelled = true
+  }
+  return messages
+}
+
+/**
  * @param {string} jsonl pi 的会话文件内容
- * @returns {{sessionId: string, messages: Array}}
+ * @returns {{sessionId: string, messages: Array, checkpoint?: {runId: string, seq: number}}}
  */
 export function parseTranscript(jsonl = '') {
   const messages = []
   const callsById = new Map() // toolCallId -> 挂在某条 assistant 上的 toolCall 对象
   let sessionId = ''
+  let checkpoint
+  let controlId
 
   for (const line of String(jsonl || '').split('\n')) {
     const trimmed = line.trim()
@@ -55,6 +160,14 @@ export function parseTranscript(jsonl = '') {
       continue
     }
 
+    if (entry.type === 'custom' && entry.customType === 'ap.genuiAnswer') {
+      controlId = entry.data?.interactionId
+      continue
+    }
+    if (entry.type === 'custom' && entry.customType === 'ap.runCheckpoint') {
+      checkpoint = entry.data
+      continue
+    }
     if (entry.type === 'session') {
       sessionId = entry.id || sessionId
       continue
@@ -88,7 +201,26 @@ export function parseTranscript(jsonl = '') {
 
     if (message.role === 'user') {
       const { text, images } = readUserContent(message.content)
+      const control = controlId && parseGenuiControl(text)
+      const marked = control && control.answer.interactionId === controlId
+      controlId = undefined
       if (!text.trim() && !images) continue
+      /**
+       * GenUI 的提交/取消以**结构化控制项**进入用户消息（JSON 编码）。
+       * 它不是用户自然语言 —— 拆出来挂在 user 消息的 `genuiAnswer` 上，text 里只留
+       * 可读的一句摘要（或不留），前端据此给对应卡片置 submitted/cancelled。
+       * 历史解析必须认得出它，否则会把它当普通文本渲染成用户气泡。
+       */
+      if (marked) {
+        messages.push({
+          role: 'user',
+          text: control.summary,
+          images,
+          timestamp,
+          genuiAnswer: control.answer,
+        })
+        continue
+      }
       messages.push({ role: 'user', text, images, timestamp })
       continue
     }
@@ -136,11 +268,26 @@ export function parseTranscript(jsonl = '') {
       call.pending = false
       call.isError = Boolean(message.isError)
       Object.assign(call, toolResultPreview({ content: message.content }))
+      /**
+       * GenUI 结构化载荷来自 toolResult 的 `details`（pi 原样落盘，不经 preview 截断）。
+       * 挂在发起它的那次 toolCall 上（call.genui），与 SSE 的 genui 帧同一份形状。
+       * 形状不合契约或没有 interactionId 的丢弃（G8）。
+       */
+      const genui = message.details?.genui
+      if (genui && validateInteraction(genui).ok) call.genui = genui
     }
   }
 
-  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)) }
+  const olderArtifactCalls = []
+  for (let i = 0; i < messages.length - MAX_MESSAGES; i++) {
+    for (const call of messages[i].toolCalls || []) {
+      if (call.genui?.kind === 'artifact-config') olderArtifactCalls.push(call)
+    }
+  }
+  return { sessionId, messages: attachTurnStats(messages.slice(-MAX_MESSAGES)), checkpoint, olderArtifactCalls }
 }
+
+export { MAX_MESSAGES }
 
 /**
  * 给每一轮算「耗时 + 工具调用次数」，挂在该轮**最后一条** assistant 消息上。

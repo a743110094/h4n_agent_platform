@@ -159,6 +159,8 @@ export async function runTurn({
   username,
   sessionKey = 'main',
   prompt,
+  genuiSource,
+  genuiStore,
   /** 用户带上来的附件。已由 HTTP 层的 normalizeAttachments 校验过形状与大小 */
   attachments = [],
   model,
@@ -202,7 +204,10 @@ export async function runTurn({
   audit = null,
   auditContext = {},
   onFrame = () => {},
+  createdInteractions,
+  onSaved,
   onStart = () => {},
+  getFrameSeq,
   // 默认值与 config.js 的 llm.retry 保持一致，这样测试里不传也是同一套行为
   retry = { enabled: true, maxRetries: 3, baseDelayMs: 2000, extraPatterns: [] },
   /**
@@ -249,6 +254,12 @@ export async function runTurn({
       : sandbox
     // ---- 1. 会话水合：只读这个 username 自己的那一条 ----
     const saved = await store.load({ username, sessionKey })
+    if (genuiSource) {
+      const record = await genuiStore.get({ username, interactionId: genuiSource.interactionId })
+      if (!saved?.jsonl || record?.sessionKey !== sessionKey || record.consumedBy !== genuiSource.consumedBy) {
+        throw Errors.conflict('来源表单已失效，请刷新会话')
+      }
+    }
     let sessionManager
     if (saved?.jsonl) {
       const sessionFile = path.join(sessionDir, `${saved.sessionId || 'session'}.jsonl`)
@@ -363,6 +374,21 @@ export async function runTurn({
       startupWaitMs: mcpStartupWaitMs,
       logger,
     })
+    if (genuiSource) {
+      const source = { username, sessionKey, ...genuiSource }
+      // SDK 在执行工具前等待此钩子（含 MCP）；持久化失败必须阻止执行。
+      extensionFactories.unshift(pi => {
+        pi.on('tool_call', async ({ toolName, toolCallId }) => {
+          await genuiStore.recordTool(source, { toolName, toolCallId, state: 'started' })
+        })
+        pi.on('tool_result', async ({ toolName, toolCallId, details, isError }) => {
+          await genuiStore.recordTool(source, {
+            toolName, toolCallId, state: isError || details?.ok === false ? 'failed' : 'finished',
+            ...(toolName === 'artifact' && details?.artifact?.id ? { artifactId: details.artifact.id } : {}),
+          })
+        })
+      })
+    }
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
@@ -421,6 +447,12 @@ export async function runTurn({
       installRetryPolicy(session, { patterns: retryPatterns, logger })
     }
 
+    // 准入、沙盒和 MCP 初始化不占模型运行预算。预留与中止计时器共用截止时间。
+    const deadline = genuiSource
+      ? await genuiStore.startRun({ username, sessionKey, ...genuiSource }, timeoutMs)
+      : Date.now() + timeoutMs
+    if (deadline <= Date.now()) throw Errors.timeout('本轮执行已超时')
+
     // ---- 4. 事件订阅 ----
     // 编码器有状态（记着每条助手消息已经发到哪儿了），所以**一个 run 一个**，
     // 不能像从前那样每帧现造 —— 那正是"每帧都重发全文"的来源。
@@ -439,7 +471,7 @@ export async function runTurn({
     const timer = setTimeout(() => {
       timedOut = true
       session?.abort().catch(() => {})
-    }, timeoutMs)
+    }, deadline - Date.now())
 
     /**
      * 附件参与进来的唯一一处。
@@ -458,6 +490,7 @@ export async function runTurn({
     if (shape) logger.debug?.('本轮带了附件', { runId, ...shape, imagesSent: images.length })
 
     try {
+      if (genuiSource) sessionManager.appendCustomEntry('ap.genuiAnswer', { interactionId: genuiSource.interactionId })
       await session.prompt(promptText, images.length ? { images } : undefined)
     } finally {
       clearTimeout(timer)
@@ -467,6 +500,10 @@ export async function runTurn({
     if (timedOut) throw Errors.timeout(`本轮执行超过 ${Math.round(timeoutMs / 1000)}s，已中止`)
 
     // ---- 5. 回写：会话只写回这个 username 自己的那一条 ----
+    // 与正文原子保存断点。标题、项目绑定等收尾期间 registry 仍活跃；
+    // custom 不进模型上下文，冷刷新只需接这个 run 尚未入库的尾帧。
+    const seq = getFrameSeq?.()
+    if (seq) sessionManager.appendCustomEntry('ap.runCheckpoint', { runId, seq })
     const sessionFile = sessionManager.getSessionFile()
     const jsonl = sessionFile ? await readFile(sessionFile, 'utf8') : ''
     const entries = sessionManager.getEntries()
@@ -475,11 +512,16 @@ export async function runTurn({
       sessionKey,
       sessionId: sessionManager.getSessionId(),
       jsonl,
+      expectedLines: saved?.lineCount ?? 0,
+      genuiSource,
+      interactionIds: createdInteractions?.size ? [...createdInteractions] : undefined,
       entryCount: entries.length,
       // 只是个候选标题：store 只在这条会话还没有标题时采纳它（用户改过名的不覆盖）。
       // 只发了附件、一个字没写时退回文件名 —— 总好过一条叫"未命名会话"的记录。
-      title: deriveTitle(prompt || attachments.map((item) => item.name).join('、')),
+      title: genuiSource ? '' : deriveTitle(prompt || attachments.map((item) => item.name).join('、')),
     })
+
+    onSaved?.()
 
     return {
       runId,

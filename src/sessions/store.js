@@ -41,6 +41,12 @@ function toListRow(username) {
   })
 }
 
+// 同一会话的追加与删除在所有进程间串行；锁随事务提交/回滚释放。
+async function lockSession(tx, { username, sessionKey }) {
+  const key = JSON.stringify([username, sessionKey])
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`
+}
+
 const LIST_SELECT = {
   sessionKey: true, sessionId: true, title: true, entryCount: true,
   projectId: true, agentId: true, agentVersion: true, pinned: true, archived: true, createdAt: true, updatedAt: true,
@@ -82,6 +88,7 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
       })
       return {
         sessionId: head.sessionId,
+        lineCount: lines.length,
         entryCount: head.entryCount,
         title: head.title || '',
         projectId: head.projectId || '',
@@ -94,9 +101,40 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
     async save(row) {
       assertScoped(row, 'store.save')
       await client.$transaction(async (tx) => {
+        await lockSession(tx, row)
         const already = await tx.cloudSessionEntry.count({
           where: { username: row.username, sessionKey: row.sessionKey },
         })
+        // 同一快照的另一个 run 已提交，不能把本轮的尾部拼到它的历史上。
+        if (row.expectedLines !== undefined && already !== row.expectedLines) {
+          throw new Error('会话已更新，请刷新后重试')
+        }
+        // 删除后同键重建可能恰好有相同行数；只有原卡的这次消费可以写回答案。
+        if (row.genuiSource) {
+          const { interactionId, consumedBy } = row.genuiSource
+          const where = { collection_owner_id: { collection: 'genui', owner: row.username, id: interactionId } }
+          const source = await tx.kv.findUnique({
+            where,
+            select: { payload: true },
+          })
+          if (source?.payload?.sessionKey !== row.sessionKey || source.payload.consumedBy !== consumedBy) {
+            throw new Error('来源表单已失效，请刷新会话')
+          }
+          // 与正文同时提交；过期回收若先拿到行锁，不能覆盖新一轮消费。
+          const { reservedUntil: _lease, ...payload } = source.payload
+          await tx.kv.update({
+            where: { ...where, payload: { path: ['consumedBy'], equals: consumedBy } },
+            data: { payload: { ...payload, historySaved: true } },
+          })
+        }
+        // 首轮也可能在生成表单后被删除，此时前后行数都是 0。
+        if (row.interactionIds?.length) {
+          const count = await tx.kv.count({ where: {
+            collection: 'genui', owner: row.username, id: { in: row.interactionIds },
+            payload: { path: ['sessionKey'], equals: row.sessionKey },
+          } })
+          if (count !== row.interactionIds.length) throw new Error('表单所在会话已删除')
+        }
         const lines = String(row.jsonl || '').split('\n').filter(Boolean)
 
         // 只写新增部分：pi 的会话是 append-only，历史行不会被改写
@@ -104,7 +142,8 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
         for (let i = already; i < lines.length; i += 1) {
           toAppend.push({ username: row.username, sessionKey: row.sessionKey, seq: i, payload: lines[i] })
         }
-        if (toAppend.length) await tx.cloudSessionEntry.createMany({ data: toAppend, skipDuplicates: true })
+        // 两个事务同时读到同一行数时，由唯一序号约束让后写者整笔回滚。
+        if (toAppend.length) await tx.cloudSessionEntry.createMany({ data: toAppend })
 
         // COALESCE 保住已有标题：save 每轮都带候选标题，若它能覆盖，
         // 用户改过的名字会在下一轮对话后被悄悄改回去（rename 才是显式改名入口）。
@@ -236,6 +275,11 @@ export async function createPrismaStore({ config, logger, client: sharedClient =
     async remove(query) {
       assertScoped(query, 'store.remove')
       return client.$transaction(async (tx) => {
+        await lockSession(tx, query)
+        // 与正文一起删除，不能用事务外枚举得到的旧交互列表。
+        await tx.kv.deleteMany({ where: {
+          collection: 'genui', owner: query.username, payload: { path: ['sessionKey'], equals: query.sessionKey },
+        } })
         await tx.cloudSessionEntry.deleteMany({ where: { username: query.username, sessionKey: query.sessionKey } })
         const result = await tx.cloudSession.deleteMany({ where: { username: query.username, sessionKey: query.sessionKey } })
         return result.count > 0

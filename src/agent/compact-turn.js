@@ -160,6 +160,7 @@ export async function compactSession({
       sessionKey,
       sessionId: sessionManager.getSessionId(),
       jsonl,
+      expectedLines: saved.lineCount,
       entryCount: entries.length,
     })
 

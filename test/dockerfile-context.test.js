@@ -97,6 +97,14 @@ describe('Agent Dockerfile 构建上下文（仓库根）', () => {
     assert.deepEqual(wildcards, [], 'Dockerfile 里出现了整目录拷贝')
   })
 
+  test('shared/ 共享契约在构建阶段与运行阶段都被拷进镜像', () => {
+    // src/ 与 shared/genui/* 在运行时被 import：漏了 shared/ 镜像一启动就 ERR_MODULE_NOT_FOUND。
+    // 这里静态核对两条 COPY（构建期拷源码、运行期从 build 拷产物）都在。
+    const text = joinContinuations(read(DOCKERFILE))
+    assert.match(text, /COPY\s+shared\/\s+\.\/shared\//, '构建阶段缺 COPY shared/ ./shared/')
+    assert.match(text, /COPY\s+--from=build\s+\/build\/shared\/\s+\.\/shared\//, '运行阶段缺 COPY --from=build /build/shared/ ./shared/')
+  })
+
   test('使用多阶段构建', () => {
     const text = read(DOCKERFILE)
     assert.match(text, /FROM\s+\S+\s+AS\s+/i, '没有检测到多阶段构建（FROM ... AS ...）')

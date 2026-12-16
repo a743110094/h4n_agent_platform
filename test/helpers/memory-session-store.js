@@ -22,7 +22,7 @@ function assertScoped(query, where) {
   if (!query?.username) throw new Error(`${where}: 缺少 username —— 会话读写必须按用户隔离（隔离契约 #4）`)
 }
 
-export function createMemorySessionStore() {
+export function createMemorySessionStore(storage) {
   const rows = new Map() // `${username}::${sessionKey}` -> row
 
   return {
@@ -35,6 +35,15 @@ export function createMemorySessionStore() {
       assertScoped(row, 'store.save')
       const key = `${row.username}::${row.sessionKey}`
       const existing = rows.get(key)
+      if (storage && row.genuiSource) {
+        const { interactionId, consumedBy } = row.genuiSource
+        const saved = await storage.mapFor('genui', row.username).update(interactionId, current => {
+          if (current.consumedBy !== consumedBy || current.sessionKey !== row.sessionKey) throw new Error('来源表单已失效')
+          const { reservedUntil: _lease, ...record } = current
+          return { ...record, historySaved: true }
+        })
+        if (!saved) throw new Error('来源表单已删除')
+      }
       rows.set(key, {
         username: row.username,
         sessionKey: row.sessionKey,

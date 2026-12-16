@@ -21,6 +21,13 @@ const copiedDebug = ref(false)
 
 const turns = computed(() => (state.live ? [...state.turns, state.live] : state.turns))
 
+// 超窗卡回滚会在头部补轮次；历史不一定有 runId，按轮对象保留组件和草稿。
+const turnKeys = new WeakMap()
+function turnKey(turn) {
+  if (!turnKeys.has(turn)) turnKeys.set(turn, Symbol())
+  return turnKeys.get(turn)
+}
+
 const starter = ref(null)
 // Only an unsent conversation uses the selected head. Existing sessions are version-pinned.
 const newEmpty = computed(() => state.pendingNew && !state.loadingSession && !turns.value.length)
@@ -243,7 +250,7 @@ function usePrompt(prompt) {
       </div>
 
       <div v-else class="messages-inner">
-        <template v-for="(turn, index) in turns" :key="index">
+        <template v-for="turn in turns" :key="turnKey(turn)">
           <UserMessage
             v-if="turn.role === 'user'"
             :turn="turn"

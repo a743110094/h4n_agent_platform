@@ -14,18 +14,21 @@
  * "不许在模块顶层跨模块调用"的纪律，见 sessions.js 开头。
  */
 import { reactive } from 'vue'
+import { resumeOffset } from '../lib/resume-offset.js'
 
 import { api, streamChat, resumeRun, ApiError } from '../lib/api.js'
+import { checkGenuiStatus, checkInteraction } from '../modules/genui/guard.js'
+import { sanitizeValuesForDisplay } from '../modules/genui/shared.js'
 import { formatTurnStats } from '../lib/format.js'
 import { toWire } from '../modules/chat/attachments.js'
 import { composeElementPrompt } from '../modules/artifacts/artifact-view.js'
 import { state } from './state.js'
 import { hideBanner } from './ui.js'
-import { clearDraft, openSession, refreshSessions } from './sessions.js'
+import { clearDraft, openSession, refreshSessions, toTurns } from './sessions.js'
 import { refreshArtifacts } from './artifacts.js'
 import { loadMemory } from './app.js'
 import { currentModelIdentity, resolveModelForAction } from './models.js'
-import { captureOwner, isComposerCurrent } from './ownership.js'
+import { captureOwner, isComposerCurrent, isOwnerCurrent } from './ownership.js'
 
 /* ═══════════════ 发送与流式 ═══════════════ */
 
@@ -156,8 +159,16 @@ export async function send() {
  * @param {string} [params.runId] 已知的 runId。重连那条路一开始就知道；
  *   新发起的那条要等服务端的 run_start 帧才知道，所以默认空。
  */
-async function driveRun({ start, runId = '' }) {
+async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
   const controller = new AbortController()
+  /**
+   * 被拒的 genui 提交（4xx）：这一轮没有真正跑起来，不能留下一个空助手气泡，
+   * 由调用方（submitGenuiAnswer）拿错误去标红字段或转只读。
+   */
+  let rejection = null
+  let accepted = false
+  const owner = captureOwner()
+  let completed = false
   const live = reactive({
     role: 'assistant',
     blocks: [],
@@ -171,7 +182,7 @@ async function driveRun({ start, runId = '' }) {
      * 断线重连时把它当断点带回去，服务端只重放它之后的 —— 见
      * src/agent/run-registry.js。
      */
-    lastSeq: 0,
+    lastSeq: from,
     /** 正在重连时的 { attempt, max }，给气泡上那行"连接断开，正在重连…"用 */
     reconnecting: null,
     retry: null,
@@ -213,7 +224,8 @@ async function driveRun({ start, runId = '' }) {
     live.done = true
     // 跑到一半断掉的工具，状态停在"执行中"会一直转圈，改成"未完成"
     for (const block of live.blocks) if (block.status === 'running') block.status = 'aborted'
-    state.turns.push(live)
+    // 已落库轮次只接到 final 时，不再追加空助手气泡。
+    if ((!isRejection || accepted) && (!from || live.blocks.length || live.error || live.warning)) state.turns.push(live)
     state.live = null
   }
 
@@ -235,7 +247,10 @@ async function driveRun({ start, runId = '' }) {
     {
         switch (type) {
           case 'run_start':
+            accepted = true
             live.runId = data.runId
+            // 服务端已确认此键，即使首轮尚未落库，刷新也能按地址续接。
+            if (data.sessionKey === state.activeKey && state.features.runResume) state.pendingNew = false
             break
           case 'model':
             live.meta = data.id
@@ -322,11 +337,17 @@ async function driveRun({ start, runId = '' }) {
             // 与历史走同一个格式化函数、同一份服务端算出来的数 —— 刷新前后不会变样
             live.meta = formatTurnStats(data.turnStats)
             live.stats = data.turnStats
+            completed = true
             // final 就是最后一帧，这一轮到此为止 —— 不要再等流关闭（见 settle）
             settle()
             break
           case 'error':
             live.error = data.message || '执行失败'
+            if (isRejection) {
+              if (data.genuiOutcome === 'rolled_back') rejection = { code: 'busy', message: live.error }
+              else if (data.genuiOutcome === 'saved') completed = true
+              else rejection = { uncertain: true, outcome: data.genuiOutcome }
+            }
             break
           /**
            * 服务端说"接不上了"：缓冲撑爆过，中间少了帧。
@@ -339,6 +360,50 @@ async function driveRun({ start, runId = '' }) {
             live.reconnecting = null
             resyncRequested = true
             break
+          /**
+           * GenUI 表单卡片。与其它帧走同一条路径（新发起与断线重连共用本函数），
+           * 只把数据落到块上，不触发任何动作 —— 重放/重连永远不会自动提交。
+           */
+          case 'genui': {
+            const checked = checkInteraction(data)
+            if (!checked.ok) {
+              pushBlock(live, {
+                type: 'genui',
+                invalid: true,
+                reason: checked.reason,
+                title: data?.title || '表单',
+              })
+              break
+            }
+            /**
+             * 只有明确 status==='pending' 才可交互；缺失/未知状态绝不回落成 pending，
+             * 直接按失效文字降级（不绑定任何 action）。
+             */
+            const lifecycle = checkGenuiStatus(data)
+            if (!lifecycle.ok) {
+              pushBlock(live, {
+                type: 'genui',
+                invalid: true,
+                reason: lifecycle.reason,
+                title: data?.title || '表单',
+              })
+              break
+            }
+            // 刷新后历史可能已包含这张卡。只允许 pending 前进，不能被旧帧复活。
+            if (runId) {
+              let prior
+              for (const turn of state.turns) {
+                prior = turn.blocks?.find((block) => block.type === 'genui' && block.interactionId === data.interactionId)
+                if (prior) break
+              }
+              if (prior) {
+                if (prior.status === 'pending' && !lifecycle.interactive) Object.assign(prior, data)
+                break
+              }
+            }
+            pushBlock(live, { ...data, type: 'genui' })
+            break
+          }
           default:
             break
         }
@@ -375,7 +440,7 @@ async function driveRun({ start, runId = '' }) {
          * 流正常读完了。**但这不等于这一轮结束了** —— 也可能是刚接上又断了。
          * 只有 settle 过（收到 final）才算完，否则继续下一次重试。
          */
-        if (settled || resyncRequested) return
+        if (settled || resyncRequested || live.error) return
       } catch (error) {
         if (error.name === 'AbortError') return
         /**
@@ -402,7 +467,8 @@ async function driveRun({ start, runId = '' }) {
      * 接，那就是一个未捕获的 rejection。丢掉是对的。
      */
     if (!settled) {
-      if (error.name === 'AbortError') live.error = live.error || '已停止'
+      if (!accepted && isRejection?.(error)) rejection = error
+      else if (error.name === 'AbortError') live.error = live.error || '已停止'
       else if (error instanceof ApiError && error.status) { live.error = error.message; live.requestId = error.requestId }
       else {
         /**
@@ -419,8 +485,31 @@ async function driveRun({ start, runId = '' }) {
      * 中间的反代掐了长连接）—— fetch 那边不会抛，它只是读到了流末尾。
      * 这一类从前完全没人管，表现是气泡停在半路然后被 settle 收掉。
      */
-    if (!settled && !resyncRequested && !controller.signal.aborted && !live.error) {
+    if (!settled && !resyncRequested && !controller.signal.aborted && !live.error && !rejection) {
       await resumeAfterDrop()
+    }
+    if (isRejection && !completed && !rejection) rejection = { uncertain: true }
+    // 刷新接流时历史可能读到临时消费；旧帧不能覆盖后续重试的状态。
+    if (runId && !resyncRequested && isOwnerCurrent(owner)) {
+      const detail = await api.getSession(owner.activeKey).catch(() => null)
+      if (detail && isOwnerCurrent(owner) && (!state.live || state.live === live)) {
+        const cards = new Map()
+        for (const turn of [...state.turns, live]) {
+          for (const block of turn.blocks || []) if (block.type === 'genui') cards.set(block.interactionId, block)
+        }
+        // 超窗作品卡在预留期间不进历史，回滚后才重新出现在窗口前。
+        const missing = []
+        for (const message of detail.messages || []) {
+          for (const call of message.toolCalls || []) {
+            const latest = call.genui
+            if (!latest) continue
+            const card = cards.get(latest.interactionId)
+            if (card) syncGenuiCard(card, latest)
+            else if (latest.kind === 'artifact-config' && latest.status === 'pending') missing.push(call)
+          }
+        }
+        if (missing.length) state.turns.unshift(...toTurns([{ role: 'assistant', toolCalls: missing }]))
+      }
     }
     // 兜底：出错、中止、连接断了都收不到 final
     settle()
@@ -428,7 +517,7 @@ async function driveRun({ start, runId = '' }) {
      * 接不上，整条会话重新加载一次 —— 权威记录在服务端，
      * 界面上这份残缺的不如直接换掉。
      */
-    if (resyncRequested) await openSession(state.activeKey)
+    if (resyncRequested) await openSession(state.activeKey, { gap: { runId: live.runId, seq: live.lastSeq } })
     await refreshSessions()
     /**
      * 这一轮可能刚往记忆里写了几条，侧栏那个数字要跟上。
@@ -440,40 +529,125 @@ async function driveRun({ start, runId = '' }) {
      */
     if (state.features.memory) loadMemory('personal', true)
   }
+  return rejection
+}
+
+function syncGenuiCard(card, latest) {
+  Object.assign(card, { submittedValues: undefined, cancelled: false, unconfirmed: false, executed: false }, latest)
+}
+
+/** 只接会话查询选中的那一轮。不能 await 整条流，否则历史会一直显示加载中。 */
+export function resumeActiveRun(run, checkpoint) {
+  const from = resumeOffset(run, checkpoint)
+  return driveRun({
+    runId: run.runId,
+    from,
+    start: (onFrame, signal) => resumeRun({ runId: run.runId, from, signal }, onFrame),
+  })
 }
 
 /**
- * 刷新页面之后，把这条会话上**还在跑**的那一轮接回来。
+ * 提交 / 取消一张 GenUI 表单：`genuiAnswer` 走 `/v1/chat/stream`。
  *
- * 为什么需要它：会话正文要等一轮**结束**才落库，所以刷新之后拉回来的历史里
- * 根本没有正在生成的这一轮。不问一句的话，用户看到的是"我刚发的那句话之后
- * 就没了"—— 而服务端其实一直在跑，token 也一直在烧。
+ * 校验失败（4xx）分两类：
+ *   invalid_values        可修复 —— 返回 fieldErrors，卡片保持可编辑、草稿在内存里
+ *   其余（已消费/已失效/不存在/无权限/技能不可用）—— 卡片转只读失效并带上原因
  *
- * 只接**这条会话**的，且只接还没跑完的：刚跑完的那些正文已经落库，
- * 历史里就有，再接一遍会让同一段回答出现两次。
- *
- * 整段吞掉异常：接不回来是个可以接受的降级（历史还在，用户重发一次就是），
- * 而为它弹一条报错只会让人以为是自己刚才那句话出了问题。
+ * 成功时把卡片本身置为 submitted/cancelled 只读态；不往界面里塞一条"用户消息"
+ * （服务端 transcript 里的控制项由 toTurns 识别，不渲染成自然语言气泡）。
  */
-export async function resumeActiveRun(sessionKey) {
-  if (!state.features.runResume || state.live) return false
-  try {
-    const { runs = [] } = await api.runs(sessionKey)
-    const live = runs.find((run) => !run.done)
-    if (!live) return false
-
-    // 飞行途中用户又切走了：这一轮已经不属于当前会话
-    if (state.activeKey !== sessionKey) return false
-
-    await driveRun({
-      runId: live.runId,
-      // from=0：这一轮的帧我们一帧都没见过（页面是新的），要整段重放
-      start: (onFrame, signal) => resumeRun({ runId: live.runId, from: 0, signal }, onFrame),
-    })
-    return true
-  } catch {
-    return false
+async function answerGenui(block, answer) {
+  if (!block || block.status !== 'pending') {
+    return { ok: false, code: 'interaction_consumed', message: '该表单已处理，不能重复操作' }
   }
+  if (state.live) {
+    return { ok: false, code: 'busy', message: '当前有一轮对话正在进行，请稍后再试' }
+  }
+  const owner = captureOwner()
+  const stillMine = () => isOwnerCurrent(owner) && block.status === 'pending'
+  const retry = () => ({ ok: false, code: 'busy', message: state.banner || '请确认会话与模型后重试' })
+  if (activeSend?.stillMine()) return retry()
+  const ticket = { owner, stillMine }
+  activeSend = ticket
+  let chosen
+  try {
+    chosen = await resolveModelForAction({ isCurrent: stillMine })
+    if (!chosen.ok || !stillMine() || activeSend !== ticket || state.live) return retry()
+  } finally {
+    if (activeSend === ticket) activeSend = null
+  }
+  const identity = currentModelIdentity()
+  if (!identity) return retry()
+  const key = owner.activeKey
+  const rejection = await driveRun({
+    start: (onFrame, signal) => streamChat(
+      {
+        prompt: '',
+        sessionKey: key,
+        identity,
+        model: chosen.modelId,
+        projectId: owner.projectId,
+        agentId: owner.agentId,
+        genuiAnswer: answer,
+        signal,
+      },
+      onFrame,
+    ),
+    isRejection: (error) => error instanceof ApiError && error.status >= 400 && error.status < 500 && !error.redirecting,
+  })
+
+  if (rejection?.uncertain) {
+    if (!isOwnerCurrent(owner)) return retry()
+    const detail = await api.getSession(key).catch(() => null)
+    const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.genui?.interactionId === answer.interactionId)?.genui
+    if (!isOwnerCurrent(owner)) return retry()
+    if (!saved && (rejection.outcome === 'executed' || rejection.outcome === 'unconfirmed')) {
+      block.status = answer.cancelled ? 'cancelled' : 'submitted'
+      block[rejection.outcome] = true
+      return { ok: false, code: 'rejected', message: '请刷新会话确认执行结果' }
+    }
+    if (saved && saved.status !== 'pending') {
+      syncGenuiCard(block, saved)
+      if (saved.unconfirmed) return { ok: false, code: 'busy', message: '表单状态未确认，请稍后刷新会话' }
+      if (saved.executed || saved.status === 'invalidated') {
+        return { ok: false, code: 'rejected', message: saved.executed ? '工具已执行，历史未确认，请检查执行结果' : '表单已失效' }
+      }
+      return { ok: true }
+    }
+    return { ok: false, code: 'busy', message: saved ? '未收到确认，请重试' : '结果未知，请检查网络后刷新确认' }
+  }
+  if (rejection) {
+    const code = rejection.details?.code || rejection.code || ''
+    const fieldErrors = rejection.details?.fieldErrors || {}
+    if (rejection.status === 429 || code === 'busy' || code === 'run_busy' || code === 'run_not_started' ||
+        (rejection.status === 400 && !rejection.details?.code)) {
+      return { ok: false, code: 'busy', message: rejection.message }
+    }
+    if (code === 'invalid_values') {
+      return { ok: false, code, fieldErrors, message: rejection.message }
+    }
+    block.status = 'invalidated'
+    block.invalidReason = rejection.message || '表单已失效'
+    return { ok: false, code: code || 'rejected', message: rejection.message }
+  }
+
+  if (answer.cancelled) {
+    block.status = 'cancelled'
+  } else {
+    block.status = 'submitted'
+    block.submittedValues = sanitizeValuesForDisplay(block.fields || [], answer.values || {})
+  }
+  return { ok: true }
+}
+
+/** 提交表单（值由 GenUICard 从渲染器状态里取出） */
+export function submitGenuiAnswer(block, values) {
+  return answerGenui(block, { interactionId: block?.interactionId, values: values || {} })
+}
+
+/** 取消表单（结构化控制项 `{interactionId, cancelled:true}`，随 transcript 回放） */
+export function cancelGenuiInteraction(block) {
+  return answerGenui(block, { interactionId: block?.interactionId, cancelled: true })
 }
 
 export async function stop() {

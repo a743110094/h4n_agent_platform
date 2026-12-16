@@ -552,7 +552,7 @@ export function hasStoredIdentity() {
  * 发送与流式（含断线重连）搬到了 ./chat.js。
  * 它与 sessions.js / artifacts.js 互相 import，理由见 sessions.js 开头。
  */
-export { send, stop, resumeActiveRun } from './chat.js'
+export { send, stop } from './chat.js'
 
 /* ═══════════════ 地址栏 ═══════════════ */
 

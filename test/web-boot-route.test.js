@@ -46,14 +46,14 @@ function installBrowserGlobals() {
   globalThis.history = { pushState() {}, replaceState() {} }
 }
 
-let store = null
+let vuePath
 try {
-  require.resolve('vue')
-  installBrowserGlobals()
-  store = await import('../web/src/stores/app.js')
-} catch {
-  store = null
+  vuePath = require.resolve('vue')
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find module 'vue'")) throw error
 }
+if (vuePath) installBrowserGlobals()
+const store = vuePath ? await import('../web/src/stores/app.js') : null
 
 test('admin market: auth gate, preset toggle, reload, retry and stale responses', { skip: !store }, async (t) => {
   const { state, useAdminAgentMarket } = store

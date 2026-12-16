@@ -213,6 +213,7 @@ export async function resolveModelForAction({ isCurrent = () => true } = {}) {
 
   if (!models.length) {
     state.modelId = ''
+    if (previousMode !== 'real') state.modelNeedsReselect = true
     showBanner('没有可用于本次操作的模型，请重新选择模型或联系管理员')
     return { ok: false }
   }

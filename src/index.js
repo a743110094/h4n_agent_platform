@@ -38,6 +38,7 @@ import { createUserStore } from './identity/user-store.js'
 import { createMailer } from './mail/mailer.js'
 import { createCronStore } from './cron/store.js'
 import { createCronCredentialVault } from './cron/credentials.js'
+import { createGenuiStore } from './genui/store.js'
 import { createScheduler } from './cron/scheduler.js'
 
 
@@ -145,6 +146,9 @@ async function main() {
   const shares = createShareStore({ config, storage, logger, artifacts })
   const crons = createCronStore({ config, storage, logger })
   const cronVault = createCronCredentialVault({ config, storage, logger })
+  // GenUI 交互状态（ap_kv, collection=genui, owner=username）。与开关无关地建起来：
+  // 关掉开关后历史仍要能读回已提交状态（纯展示），所以 store 一直存在。
+  const genuiStore = createGenuiStore({ storage, logger })
 
   let realBroker
   let llmInfoClient = null
@@ -197,6 +201,7 @@ async function main() {
   const runService = createRunService({
     config, logger, store, sandbox, broker, metrics, workspace, skillManager,
     memory, memoryCapture, projects, crons, artifacts, usage, diagnostics, quota, registry: runRegistry, agents, mcp, audit,
+    genuiStore,
   })
   // 调度器要用 runService，所以只能排在它后面建
   const scheduler = createScheduler({
@@ -210,7 +215,7 @@ async function main() {
     config, logger, identity, broker, runService, store, metrics, workspace, skillManager,
     memory, projects, crons, scheduler, cronVault, artifacts, shares, users, usage, diagnostics, modelStore, groups,
     agents, mcp,
-    mailer, settings, audit, menu, auditOperations, auditTaskRuns,
+    mailer, settings, audit, menu, auditOperations, auditTaskRuns, genuiStore,
   })
 
   await app.listen(config.port)

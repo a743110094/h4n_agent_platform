@@ -25,6 +25,7 @@ import { showBanner, reportLoadError } from './ui.js'
 import { refreshArtifacts, syncSessionArtifacts } from './artifacts.js'
 import { setAgent as syncAgentSelection } from './agents.js'
 import { resumeActiveRun } from './chat.js'
+import { loadSessionRun } from '../lib/resume-offset.js'
 import { currentModelIdentity, resolveModelForAction } from './models.js'
 import { captureOwner, isOwnerCurrent, onOwnerChange } from './ownership.js'
 
@@ -36,6 +37,7 @@ import { captureOwner, isOwnerCurrent, onOwnerChange } from './ownership.js'
  * 而"关掉浏览器之后附件还在"并不是谁真正需要的东西。
  */
 const attachmentDrafts = new Map()
+let sessionLoadId = 0
 /** 引用上下文也按会话存：切走再切回来，那枚 chip 该还在 */
 const contextDrafts = new Map()
 
@@ -51,6 +53,12 @@ export function toTurns(messages = []) {
   const turns = []
   for (const message of messages) {
     if (message.role === 'user') {
+      /**
+       * GenUI 提交/取消控制项：服务端把它挂在 user 消息的 `genuiAnswer` 上，
+       * 对应卡片的状态已由历史接口的 genui.status 给出。它不是用户说的话，
+       * 不渲染成用户气泡。
+       */
+      if (message.genuiAnswer) continue
       // 文本附件是拼进 prompt 正文发出去的，这里把它折回 chip ——
       // 否则刷新之后同一条消息会从"两个附件"变成一堵几千字的墙
       // 两层都要折回来：选中的元素、以及拼进正文的文本附件。
@@ -103,6 +111,12 @@ export function toTurns(messages = []) {
         resultLength: call.resultLength || 0,
         images: call.images || [],
       })
+      /**
+       * GenUI 卡片挂在发起它的 toolCall 上（与实时 genui 帧同一形状），保持原位置。
+       * 状态原样透传：只有明确 status==='pending' 才可交互；缺失/未知 status 由
+       * GenUICard 守卫降级为只读（不会回落成可提交）。
+       */
+      if (call.genui) turn.blocks.push({ type: 'genui', ...call.genui })
     }
     if (message.error) turn.error = message.error
     if (message.warning) turn.warning = message.warning
@@ -225,7 +239,7 @@ export async function loadMoreSessions() {
  *   不给这个出口的话，那次"背后的准备"会把视图掰回 chat，于是用户看到的是
  *   "管理台 → 聊天页闪一下 → 又回管理台" —— 也就是这套路由最初被吐槽的样子。
  */
-export async function openSession(key, { keepView = false } = {}) {
+export async function openSession(key, { keepView = false, gap = null } = {}) {
   if (state.live) return // 正在跑的时候切会话会把流式结果丢在半路
   // 在作品库里点会话列表 = "我要去看那条对话"，得先回到对话视图
   if (!keepView) state.view = 'chat'
@@ -252,23 +266,21 @@ export async function openSession(key, { keepView = false } = {}) {
    */
   state.pendingNew = !findSession(key)
   state.loadingSession = true
+  // 同一键也可能 A → B → A；只允许最后一次打开的请求接管页面。
+  const loadId = ++sessionLoadId
+  const current = () => state.activeKey === key && sessionLoadId === loadId
   try {
-    const detail = await api.getSession(key)
-    // 请求飞行途中用户又切走了：这份历史已经不属于当前会话，丢掉
-    if (state.activeKey !== key) return false
-    state.turns = toTurns(detail.messages || [])
+    const { detail, run } = await loadSessionRun(api, key, state.features.runResume, current, gap)
+    if (!current() || state.live) return true
+    if (detail) {
+      syncAgentSelection(detail.agentId)
+      state.turns = toTurns(detail.messages || [])
+    }
     state.pendingNew = false
-    // 选择器跟着这条会话的角色走：它显示的是"现在在跟谁说话"，
-    // 而这条对话的角色是当年钉下来的（后端不会再改）
-    syncAgentSelection(detail.agentId)
-    /**
-     * 历史归位之后，看看这条会话上还有没有正在跑的一轮要接回来。
-     * **不 await** —— 那是一条可能挂着好几分钟的流，await 它等于让
-     * "切到这条会话"这个动作一直转圈。
-     */
-    resumeActiveRun(key)
+    if (run) resumeActiveRun(run, detail?.checkpoint)
     return true
   } catch (error) {
+    if (!current() || state.live) return true
     if (error.status !== 404) {
       reportLoadError('会话加载失败', error)
       return false
@@ -277,7 +289,7 @@ export async function openSession(key, { keepView = false } = {}) {
     state.pendingNew = true
     return false
   } finally {
-    if (state.activeKey === key) state.loadingSession = false
+    if (current()) state.loadingSession = false
   }
 }
 
@@ -365,6 +377,7 @@ export function startNewSession() {
   state.view = 'chat'
   saveDraft()
   state.activeKey = newSessionKey()
+  state.loadingSession = false
   state.pendingNew = true
   state.turns = []
   // 新会话名下还没有作品，本地过滤自然得到空列表

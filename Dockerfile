@@ -43,6 +43,7 @@ RUN cd web && \
 
 # 拷入源码并构建前端
 COPY prisma/ ./prisma/
+COPY shared/ ./shared/
 COPY prisma.config.ts ./
 COPY src/ ./src/
 COPY web/ ./web/
@@ -61,6 +62,10 @@ RUN node --input-type=module -e "\
   const cfg = await import('./src/config.js'); \
   if (typeof cfg.loadConfig !== 'function') throw new Error('config.js 没导出 loadConfig'); \
   console.log('✅ 源码可按 ESM 解析');"
+RUN node --input-type=module -e "\
+  const fields = await import('./shared/genui/fields.js'); \
+  if (typeof fields.validateInteraction !== 'function') throw new Error('shared/genui/fields.js 没导出 validateInteraction'); \
+  console.log('✅ shared/genui 共享契约可加载');"
 
 # ── 运行时阶段 ─────────────────────────────────────────────────────────
 FROM node:22-bookworm-slim
@@ -82,7 +87,8 @@ WORKDIR /app
 COPY --from=build /build/node_modules/ ./node_modules/
 COPY --from=build /build/package.json ./
 
-# 源码 + 前端产物
+# 源码 + 共享契约 + 前端产物
+COPY --from=build /build/shared/ ./shared/
 COPY --from=build /build/src/ ./src/
 COPY --from=build /build/web/dist/ ./web/dist/
 # Prisma schema、迁移与 config：运行时 entrypoint 靠 `prisma migrate deploy` 建/升级表
