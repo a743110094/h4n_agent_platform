@@ -9,10 +9,8 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url))
-test('chat observation refreshes, expands runs independently and resets on session switch', { skip: !process.env.CHROME_BIN }, async () => {
-  const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
-  const profile = await mkdtemp(path.join(os.tmpdir(), 'session-ui-'))
-  const fixture = `
+const options = { skip: !process.env.CHROME_BIN }
+test('chat observation refreshes, expands runs independently and resets on session switch', options, () => checkView(`
     import {createApp,h,ref,nextTick} from 'vue';
     import '/src/assets/tokens.css'; import View from '/src/components/SessionObservability.vue'; import {api} from '/src/lib/api.js';
     const key=ref('first'), calls=[]; api.sessionObservability=async k=>({summary:{covered:2,runs:3},runs:(k==='first'?['one','two','three']:['other']).map(runId=>({runId,startedAt:new Date()}))});
@@ -20,10 +18,62 @@ test('chat observation refreshes, expands runs independently and resets on sessi
     createApp({render:()=>h('header',{style:'position:relative;width:300px;height:40px'},[h(View,{key:key.value,sessionKey:key.value})])}).mount('#app');
     const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.includes(text)); const click=async text=>{button(text).click();await nextTick();await nextTick()};
     await click('会话观测'); document.querySelector('[title="刷新"]').click(); await nextTick(); await nextTick(); if(!button('第 3 轮')||!document.body.innerText.includes('2 / 3')) throw Error(); await click('第 1 轮'); await click('第 2 轮'); if(calls.join()!=='one,two'||document.querySelectorAll('.diagnostics').length!==2) throw Error(); const dialog=document.querySelector('#session-observe'); if(Math.abs(dialog.getBoundingClientRect().top-document.querySelector('header').getBoundingClientRect().bottom)>1) throw Error('panel not flush with chat header'); const colors=[]; for(const theme of ['light','dark']) { document.documentElement.dataset.theme=theme; colors.push(getComputedStyle(dialog).backgroundColor); if(dialog.scrollWidth>dialog.clientWidth || getComputedStyle(document.querySelector('.metrics')).gridTemplateColumns.split(' ').length!==2) throw Error(); const header=document.querySelector('.round-toggle'); if(Math.abs(header.getBoundingClientRect().bottom-header.nextElementSibling.getBoundingClientRect().top)>1) throw Error(); } if(colors[0]===colors[1]) throw Error(); key.value='second'; await nextTick(); await click('会话观测'); if(!button('第 1 轮')||button('第 2 轮')||document.querySelector('.diagnostics')) throw Error(); document.body.dataset.result='passed';
-  `
+`))
+
+test('admin lookup isolates runs, restarts the same ID and retries a failed page without losing events', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import Panel from '/src/modules/admin/DiagnosticsPanel.vue'
+  import { api } from '/src/lib/api.js'
+  let resolveFirst, requests = 0, fail = true
+  api.runDiagnostics = async (runId, admin, after) => {
+    if (!admin) throw Error('wrong scope')
+    requests++
+    const run = { runId, status: 'error', errorCode: 'TIMEOUT', traceId: 't'.repeat(100), startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T00:00:02Z' }
+    if (runId === 'old') return new Promise(resolve => { resolveFirst = () => resolve({run, events: [], nextCursor: null}) })
+    if (after === '1' && fail) { fail = false; throw Error('offline') }
+    const event = { seq: after ? '2' : '1', eventType: after ? 'error' : 'usage', occurredAt: run.startedAt, source: 'sdk', details: { input: 0 } }
+    return { run, events: [event], usage: requests > 4 ? null : {input: 0, output: 1250, cacheRead: 0}, nextCursor: after ? null : '1' }
+  }
+  const root = document.querySelector('#app')
+  root.style.width = '320px'
+  createApp(Panel).mount(root)
+  const input = root.querySelector('input')
+  const check = (ok, message) => { if (!ok) { document.body.dataset.error = message; throw Error(message) } }
+  const submit = async value => {
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    root.querySelector('button').click()
+    await nextTick(); await nextTick()
+  }
+  const more = async label => {
+    const button = [...root.querySelectorAll('button')].find(b => b.textContent === label)
+    button.click(); await nextTick(); await nextTick()
+  }
+  await submit('   ')
+  check(requests === 0, 'blank submitted')
+  await submit('old'); await submit(' new '); resolveFirst(); await nextTick(); await nextTick()
+  check(root.innerText.includes('new') && !root.innerText.includes('old'), 'late response')
+  check([...root.querySelectorAll('dd')].map(el => el.textContent).join('|') === '2.0 秒|0|1,250|0', 'totals')
+  await more('加载更多事件')
+  check(root.querySelectorAll('li').length === 1 && root.querySelector('[role=alert]'), 'page lost')
+  await more('重试')
+  check(root.querySelectorAll('li').length === 2 && root.innerText.includes('运行错误'), 'retry')
+  root.querySelector('summary').click()
+  check(root.innerText.includes('"input": 0') && root.scrollWidth <= root.clientWidth, 'narrow details')
+  await submit('new')
+  check(root.querySelectorAll('li').length === 1 && root.innerText.includes('未采集'), 'refresh')
+  document.body.dataset.result = 'passed'
+`))
+
+async function checkView(fixture) {
+  const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'session-ui-'))
   const server = await createServer({ root: 'web', server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'fixture', resolveId(id) { if(id==='/observation-test.js') return '\0observation-test.js' }, load(id) { if(id==='\0observation-test.js') return fixture }, configureServer(s) { s.middlewares.use('/observation-fixture', (_req,res)=>{ res.setHeader('Content-Type','text/html'); res.end('<meta charset="utf-8"><div id="app"></div><script type="module" src="/observation-test.js"></script>') }) } }] })
   try {
     await server.listen(); const url = `http://127.0.0.1:${server.httpServer.address().port}/observation-fixture`
     const { stdout } = await promisify(execFile)(process.env.CHROME_BIN,['--headless','--disable-gpu',`--user-data-dir=${profile}`,'--virtual-time-budget=10000','--dump-dom',url],{timeout:30000}); assert.match(stdout, /<body data-result="passed">/)
   } finally { await server.close(); await rm(profile,{recursive:true,force:true}) }
-})
+}

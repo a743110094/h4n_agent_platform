@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
-import RunDiagnostics from '@/components/RunDiagnostics.vue'
+import { computed, ref, watch } from 'vue'
+import DiagnosticsPanel from '@/modules/admin/DiagnosticsPanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import SettingsPanel from '@/modules/admin/SettingsPanel.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
@@ -50,8 +50,15 @@ import {
 
 const { market, refresh: refreshMarket } = useAdminAgentMarket()
 
-const lookup = ref('')
-const selectedRun = ref('')
+const tabs = ref(null)
+watch([tabs, () => state.adminTab, canManageAgentMarket], ([nav], _, onCleanup) => {
+  if (!nav) return
+  const observer = new ResizeObserver(() => {
+    nav.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+  })
+  observer.observe(nav)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const me = computed(() => state.account?.username || '')
 
 /* ═══════════════ 审计台账 ═══════════════ */
@@ -710,13 +717,14 @@ function partialNote(row) {
       </button>
       <h1><AppIcon name="shield" :size="15" />管理员控制台</h1>
 
-      <nav class="tabs">
+      <nav ref="tabs" class="tabs" aria-label="管理台导航">
         <button type="button" :class="{ on: state.adminTab === 'users' }" @click="setAdminTab('users')">账号</button>
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
         <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
         <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
+        <button type="button" :class="{ on: state.adminTab === 'diagnostics' }" :aria-current="state.adminTab === 'diagnostics' ? 'page' : null" @click="setAdminTab('diagnostics')">运行诊断</button>
         <button type="button" :class="{ on: state.adminTab === 'settings' }" @click="setAdminTab('settings')">系统设置</button>
         <button type="button" :class="{ on: state.adminTab === 'menu' }" @click="setAdminTab('menu')">菜单</button>
       </nav>
@@ -745,7 +753,7 @@ function partialNote(row) {
         {{ state.adminSettings.length }} 项配置
       </span>
 
-      <div class="head-right">
+      <div v-if="state.adminTab !== 'diagnostics'" class="head-right">
         <!--
           同一个搜索框，两种行为，故意不统一：
 
@@ -814,17 +822,9 @@ function partialNote(row) {
         </button>
       </div>
     </header>
-    <details class="admin-diagnostics">
-      <summary>查询运行诊断</summary>
-      <form @submit.prevent="selectedRun = lookup.trim()">
-        <label>运行 ID <input v-model="lookup" required></label>
-        <button type="submit" :disabled="!lookup.trim()">查询</button>
-      </form>
-      <RunDiagnostics v-if="selectedRun" :key="selectedRun" :run-id="selectedRun" admin />
-    </details>
 
     <section class="ad-body">
-      <p v-if="!['market', 'settings'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
+      <p v-if="!['market', 'settings', 'diagnostics'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
 
       <!-- ══════════ 账号 ══════════ -->
       <template v-if="state.adminTab === 'market'">
@@ -1165,6 +1165,7 @@ function partialNote(row) {
           <button type="button" class="ghost-btn" :disabled="auditLoading || !auditHasNext" @click="auditPageJump(1)">下一页</button>
         </div>
       </template>
+      <DiagnosticsPanel v-else-if="state.adminTab === 'diagnostics'" />
       <SettingsPanel v-else-if="state.adminTab === 'settings'" />
       <template v-else-if="state.adminTab === 'users'">
         <!-- ── 新建 ── -->
@@ -2213,9 +2214,10 @@ function partialNote(row) {
   transform: rotate(180deg);
 }
 
-/* ── 两页的切换 ── */
 .tabs {
   display: flex;
+  overflow-x: auto;
+  white-space: nowrap;
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-sm);
@@ -3100,7 +3102,13 @@ function partialNote(row) {
   margin-top: 14px;
 }
 
+@media (max-width: 1280px) {
+  .ad-head { flex-wrap: wrap; height: auto; padding: 10px 16px; }
+  .tabs { order: 1; width: 100%; }
+  .head-right { max-width: 100%; flex-wrap: wrap; }
+}
 @media (max-width: 860px) {
+  .ad-body { padding: 16px; }
   .acts {
     flex-wrap: wrap;
   }

@@ -160,6 +160,7 @@ describe('状态 → 地址', () => {
       [{ ...base, view: 'cron' }, 'cron'],
       [{ ...base, view: 'skills' }, 'skills'],
       [{ ...base, view: 'admin', adminTab: 'groups' }, 'admin'],
+      [{ ...base, view: 'admin', adminTab: 'diagnostics' }, 'admin'],
     ]
     for (const [state, name] of cases) {
       const route = parsePath(pathFor(state))
