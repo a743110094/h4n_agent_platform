@@ -88,6 +88,7 @@ export function setUserSearch(keyword) {
 export async function openAdmin() {
   state.view = 'admin'
   state.panel = ''
+  if (state.adminTab === 'diagnostics') return
   /**
    * 分组和账号一起取：账号表里那一列要显示**分组名**，而账号记录上存的是 id。
    * 等切到分组页才取的话，账号表会先显示一串 `grp_8f2c…`，然后突然变成中文名 ——
@@ -636,7 +637,9 @@ export function resetAuditState() {
 }
 
 export async function setAdminTab(tab) {
+  const enteringUsers = tab === 'users' && state.adminTab !== 'users'
   state.adminTab = tab
+  if (enteringUsers && !state.adminUsers.length && !state.adminLoading) await Promise.all([refreshUsers(), refreshGroups()])
   if (tab === 'usage' && !state.adminUsage) await refreshUsage()
   /**
    * 审计页：进来先看当前模式那一份。另两种模式等切过去时才取
