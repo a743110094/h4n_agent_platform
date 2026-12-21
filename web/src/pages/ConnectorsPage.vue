@@ -11,7 +11,17 @@ import ConnectorGrants from '@/modules/connectors/ConnectorGrants.vue'
 const props = defineProps({ standalonePreview: Boolean })
 const managing = ref(false)
 const admin = computed(() => !props.standalonePreview && state.account?.role === 'admin')
-const catalog = ref([]), catalogError = ref(''), loading = ref(false), reload = ref(0)
+const oauthStatus = new URLSearchParams(window.location.search).get('mcp_oauth')
+const catalog = ref([]), catalogError = ref(''), loading = ref(false), reload = ref(0), authorizing = ref(''), authMessage = ref(oauthStatus === 'error' ? '授权失败，请重试。' : oauthStatus === 'success' ? '连接器已授权。' : '')
+async function authorize(server) {
+  authorizing.value = server.code; authMessage.value = ''
+  try {
+    const result = await api.authorizeMcp(server.id)
+    if (result.authorizationUrl) window.location.assign(result.authorizationUrl)
+    else authMessage.value = '连接器已授权。'
+  } catch (error) { authMessage.value = `授权失败：${error.message}` }
+  finally { authorizing.value = '' }
+}
 const catalogResults = computed(() => catalog.value.filter(({ name, code, description }) =>
   `${name} ${code} ${description || ''}`.toLowerCase().includes(query.value.trim().toLowerCase())))
 watch(() => [state.features.mcp, managing.value, reload.value], async (_, __, invalidate) => {
@@ -267,6 +277,7 @@ function toggleAdded(item) {
             <p v-else-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，智能体应用也不会调用连接器。</p>
             <template v-else>
               <div class="toolbar"><strong>可用连接器 · {{ catalog.length }}</strong><label class="search"><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器" placeholder="搜索连接器" /></label><button class="ghost-btn" :disabled="loading" @click="reload++">刷新</button></div>
+              <p v-if="authMessage" role="status">{{ authMessage }}</p>
               <p v-if="loading" role="status">正在加载目录…</p>
               <p v-else-if="catalogError" role="alert">目录加载失败：{{ catalogError }}</p>
               <div v-else-if="catalogResults.length" class="card-grid live-content">
@@ -277,6 +288,7 @@ function toggleAdded(item) {
                   </div>
                   <p>{{ server.description || '暂无描述' }}</p>
                   <div class="card-foot"><AppIcon name="link" :size="13" />MCP · 可在智能体应用配置中绑定</div>
+                  <button type="button" class="ghost-btn" :disabled="authorizing === server.code" @click.stop="authorize(server)">{{ authorizing === server.code ? '正在授权…' : '登录连接器' }}</button>
                 </article>
               </div>
               <p v-else class="empty">{{ query ? '没有匹配的连接器。' : '暂无可用连接器。' }}</p>

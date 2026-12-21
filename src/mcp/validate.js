@@ -25,8 +25,8 @@ const NAME_RE = /^[A-Za-z0-9_-]{1,40}$/
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/
 
 /**
- * 条目里认得的字段。**白名单**而不是黑名单：pi 的配置还支持 `oauth`、`cwd`、`env`，
- * 那些在服务器场景里要么没有意义（每 run 临时目录、没有浏览器回调），要么危险。
+ * 条目里认得的字段。**白名单**而不是黑名单：pi 的配置还支持 `oauth`、`cwd`、`env`。
+ * `oauth` 由平台统一授权流程管理，连接器目录不能自带；stdio 相关字段会越过沙盒隔离。
  */
 const ALLOWED_FIELDS = new Set(['url', 'headers', 'description', 'enabled', 'exposure', 'toolExposure', 'timeout'])
 
@@ -36,7 +36,7 @@ const REJECTED_FIELDS = {
   args: 'stdio 传输这个部署不支持：它会在平台容器里起任意进程，越过沙盒隔离',
   env: 'stdio 传输这个部署不支持：它会在平台容器里起任意进程，越过沙盒隔离',
   cwd: 'stdio 传输这个部署不支持：它会在平台容器里起任意进程，越过沙盒隔离',
-  oauth: 'OAuth 登录暂不支持（服务器侧没有浏览器可以完成授权回调），请改用 headers 带上令牌',
+  oauth: 'OAuth 参数不能由连接器配置提供',
 }
 
 const MAX_DESCRIPTION = 200

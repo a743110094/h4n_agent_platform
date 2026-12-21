@@ -513,6 +513,10 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
        * 这是"服务器很慢"与"用户干等"之间的那个旋钮。
        */
       startupWaitMs: num(env.MCP_STARTUP_WAIT_MS, 10_000),
+      /* 浏览器 OAuth 回调地址；必须与授权服务器登记的 redirect_uri 一致。 */
+      oauthCallbackUrl: str(env.MCP_OAUTH_CALLBACK_URL, 'https://agent-test.emxee.vip/v1/mcp/oauth/callback'),
+      oauthClientId: str(env.MCP_OAUTH_CLIENT_ID, 'emxee-connector-client'),
+      oauthClientName: str(env.MCP_OAUTH_CLIENT_NAME, 'AgentPod'),
     },
 
     cron: {

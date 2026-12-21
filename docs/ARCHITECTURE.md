@@ -8,7 +8,9 @@
 
 `/v1/mcp/catalog` 仅返回已启用、且是公共或归属当前账号的服务摘要（ID、名称、Code、说明、可见性）。Agent 快照只存绑定 ID；保存绑定时校验权限，每轮连接前按当前账号重新筛选。即使知道条目 ID，其他账号也不能发现、绑定或调用私有服务。通用聊天和未绑定 Agent 不连接；停用、删除或收回公共权限在下一轮生效。
 
-`MCP_ENABLED=0` 默认关闭；启用后仍限数据库表 `connector_allowed_urls` 明列的完整 HTTPS 端点（空表不放行）。升级时须手动登记仍需授权的地址，已有服务器不会自动获准。例如：`INSERT INTO connector_allowed_urls (url) VALUES ('https://docs.example.com/mcp') ON CONFLICT DO NOTHING`；撤销用 `DELETE FROM connector_allowed_urls WHERE url = 'https://docs.example.com/mcp'`。不支持 stdio、OAuth 或旧版 SSE 传输。仅接受字面量 Authorization / X-API-Key，拒绝重定向。完整端点白名单不锁定 DNS：启用前必须用出站网络策略阻断内网、IPv6 保留地址和云元数据，否则保持关闭。
+需要 OAuth 的连接器由用户在「连接器」页逐个登录：`POST /v1/mcp/oauth/authorize` 发起授权，`GET /v1/mcp/oauth/callback`（可用 `MCP_OAUTH_CALLBACK_URL` 配置）完成回调。令牌按用户与服务 code 隔离，加密存入 `ap_kv` 的 `mcp-oauth` 集合；每轮运行时按当前账号加载并自动刷新。连接器目录仍拒绝自带的 `oauth` 字段，授权参数由平台统一管理。
+
+`MCP_ENABLED=0` 默认关闭；启用后仍限数据库表 `connector_allowed_urls` 明列的完整 HTTPS 端点（空表不放行）。升级时须手动登记仍需授权的地址，已有服务器不会自动获准。例如：`INSERT INTO connector_allowed_urls (url) VALUES ('https://docs.example.com/mcp') ON CONFLICT DO NOTHING`；撤销用 `DELETE FROM connector_allowed_urls WHERE url = 'https://docs.example.com/mcp'`。不支持 stdio 或旧版 SSE 传输。除每用户 OAuth 外，也可用字面量 Authorization / X-API-Key 作为静态凭据；拒绝重定向。完整端点白名单不锁定 DNS：启用前必须用出站网络策略阻断内网、IPv6 保留地址和云元数据，否则保持关闭。
 
 ## 一句话
 

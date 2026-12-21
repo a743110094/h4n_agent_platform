@@ -25,6 +25,7 @@ import { createMemoryStore } from './memory/store.js'
 import { createMemoryCapture } from './memory/capture.js'
 import { createProjectStore } from './projects/store.js'
 import { createMcpStore } from './mcp/store.js'
+import { createMcpOAuthStore } from './mcp/oauth-store.js'
 import { createAgentStore } from './agents/store.js'
 import { createArtifactStore } from './artifacts/store.js'
 import { createShareStore } from './artifacts/shares.js'
@@ -140,6 +141,7 @@ async function main() {
   const memoryCapture = createMemoryCapture({ memory, config, logger })
   const projects = createProjectStore({ config, storage, logger })
   const mcp = createMcpStore({ config, storage, logger })
+  mcp.oauth = createMcpOAuthStore({ storage, config })
   const agents = createAgentStore({ config, storage, logger })
   const artifacts = createArtifactStore({ config, storage, logger })
   // 分享**依赖**作品而不是反过来：作品不知道自己被分享了也照样成立

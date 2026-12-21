@@ -330,6 +330,7 @@ export const api = {
   addConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'POST', body: { url } }),
   removeConnectorGrant: (url) => request('/v1/admin/connector-allowed-urls', { method: 'DELETE', body: { url } }),
   getMcpCatalog: () => request('/v1/mcp/catalog'),
+  authorizeMcp: (server) => request('/v1/mcp/oauth/authorize', { method: 'POST', body: { server } }),
   getMcp: () => request('/v1/admin/connectors'),
   putMcp: (body) => request('/v1/admin/connectors', { method: 'PUT', body }),
   health: () => request('/healthz'),

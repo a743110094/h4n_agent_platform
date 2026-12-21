@@ -239,6 +239,9 @@ See [`.env.example`](.env.example) for the complete annotated reference.
 | `MCP_ENABLED` | `0` | Enable the administrator-managed MCP catalog (streamable HTTP). Grant full HTTPS endpoints via SQL in `connector_allowed_urls(url)` before enabling (empty table denies all). Only explicitly bound agent versions can use enabled entries; generic chat has no MCP tools. |
 | `MCP_MAX_SERVERS` | `10` | Maximum servers in the shared catalog |
 | `MCP_STARTUP_WAIT_MS` | `10000` | MCP startup wait budget in milliseconds |
+| `MCP_OAUTH_CALLBACK_URL` | `https://agent-test.emxee.vip/v1/mcp/oauth/callback` | Public callback URL for per-user connector OAuth; must match the redirect URI registered with the authorization server |
+| `MCP_OAUTH_CLIENT_ID` | `emxee-connector-client` | Pre-registered OAuth client ID for connector sign-in |
+| `MCP_OAUTH_CLIENT_NAME` | `AgentPod` | Client name used when connector sign-in falls back to dynamic client registration |
 | `MEMORY_ENABLED` | `1` | Long-term cross-session memory |
 | `PROJECTS_ENABLED` | `1` | Project-based session grouping with instructions |
 | `SESSION_AUTO_TITLE` | `1` | Let the model name each conversation on its first turn (once per session) |

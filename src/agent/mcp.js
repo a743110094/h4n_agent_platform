@@ -42,16 +42,22 @@ export function toMcpEntries(mcpServers, allowedUrls, logger) {
   }
 }
 
-export async function buildMcpExtensions({ mcpServers, allowedUrls, agentDir, startupWaitMs, logger }) {
+const unavailableOAuthStore = {
+  load: () => undefined,
+  save() { throw new Error('MCP OAuth unavailable') },
+  withRefreshLock: fn => fn(),
+}
+
+export async function buildMcpExtensions({ mcpServers, allowedUrls, oauth, username, agentDir, startupWaitMs, logger }) {
   const servers = toMcpEntries(mcpServers, allowedUrls, logger)
   if (!servers.length) return []
   const { StreamableHttpTransport } = await import(transportModule.href)
   const endpoints = new Map(servers.map(s => [s.name, s.config]))
   const mcp = createMcpExtension({
     credentials: {
+      // pi's credential-store API is synchronous; tokens load asynchronously in authProvider below.
       tokens: () => undefined,
-      // Pi requests a store even for public endpoints; never load or persist OAuth credentials.
-      forServer: () => ({ load: () => undefined, save() { throw new Error('MCP OAuth is disabled') } }),
+      forServer: (name) => oauth?.forUser(username, name) ?? unavailableOAuthStore,
     },
     loadConfig: () => ({ servers, errors: [] }),
     logPath: path.join(agentDir, 'mcp.log'),
@@ -60,7 +66,7 @@ export async function buildMcpExtensions({ mcpServers, allowedUrls, agentDir, st
       if (!approved || config.url !== approved.url) throw new Error('Unapproved MCP endpoint')
       return new StreamableHttpTransport({
         url: approved.url, headers: approved.headers, // literal; never pi config expressions
-        // No authProvider: a challenge must not start OAuth discovery or refresh.
+        authProvider: oauth?.provider({ username, server: name, serverUrl: approved.url, onChallenge(challenge) { oauth.challenges.set(`${username}:${name}`, challenge) } }),
         fetch(url, init) {
           if (String(url) !== approved.url) throw new Error('Unapproved MCP request')
           return fetch(url, { ...init, redirect: 'error' })
