@@ -2,12 +2,25 @@ import { assertPublicHttpsUrl } from '../../mcp/validate.js'
 import { Errors } from '../../errors.js'
 import { McpVersionConflictError } from '../../mcp/store.js'
 
-export function createMcpRoutes({ mcp }) {
-  return async ({ req, res, url, subject, sendJson }) => {
-    if (url.pathname !== '/v1/mcp/catalog' || req.method !== 'GET') return false
-    if (!mcp?.enabled) throw Errors.notFound('本部署未启用 MCP')
-    sendJson(res, 200, { servers: await mcp.listAvailable({ username: subject.username }) })
-    return true
+export function createMcpRoutes({ mcp, config }) {
+  return async ({ req, res, url, subject, sendJson, readJsonBody }) => {
+    if (!mcp?.enabled) return false
+    if (req.method === 'GET' && url.pathname === '/v1/mcp/catalog') {
+      sendJson(res, 200, { servers: await mcp.listAvailable({ username: subject.username }) })
+      return true
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/mcp/oauth/authorize') {
+      if (!mcp.oauth) throw Errors.notFound('MCP OAuth 不可用')
+      const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+      const entries = await mcp.loadForRun({ username: subject.username, ids: [body?.server] })
+      const [server, entry] = Object.entries(entries)[0] ?? []
+      if (!entry) throw Errors.notFound('无权访问该 MCP 服务器')
+      try {
+        sendJson(res, 200, await mcp.oauth.begin({ username: subject.username, server, serverUrl: entry.url }))
+      } catch (error) { throw Errors.badRequest(error.message) }
+      return true
+    }
+    return false
   }
 }
 

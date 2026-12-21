@@ -223,6 +223,7 @@ export async function runTurn({
    */
   mcpServers = null,
   mcpAllowedUrls = [],
+  mcpOAuth = null,
   mcpStartupWaitMs,
   logger = console,
 }) {
@@ -370,6 +371,8 @@ export async function runTurn({
     const extensionFactories = await buildMcpExtensions({
       allowedUrls: mcpAllowedUrls,
       mcpServers,
+      oauth: mcpOAuth,
+      username,
       agentDir,
       startupWaitMs: mcpStartupWaitMs,
       logger,

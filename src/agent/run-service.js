@@ -765,6 +765,7 @@ export function createRunService({
           timeoutMs: policy.limits.runTimeoutMs,
           mcpServers,
           mcpAllowedUrls: policy.mcp?.enabled === true ? Object.values(mcpServers ?? {}).map(entry => entry.url) : [],
+          mcpOAuth: mcp?.oauth,
           mcpStartupWaitMs: policy.mcp?.startupWaitMs,
           // `?.` 不是防御性冗余：测试里的 config 是手搭的局部对象，没有 llm 段。
           // 缺了就走 runTurn 签名上的默认值（与 config.js 的默认值一致）。

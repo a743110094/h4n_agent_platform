@@ -442,6 +442,21 @@ export function createServer({
 
   async function route({ req, res, url, reqLogger, traceId, requestId }) {
     // ---------- 无需身份 ----------
+    const oauthCallbackPath = mcp?.oauth?.callbackUrl ? new URL(mcp.oauth.callbackUrl).pathname : ''
+    if (req.method === 'GET' && url.pathname === oauthCallbackPath) {
+      try {
+        if (url.searchParams.has('error')) throw new Error(url.searchParams.get('error_description') || url.searchParams.get('error'))
+        await mcp.oauth.complete({ transaction: url.searchParams.get('state'), response: {
+          code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss') ?? undefined,
+        } })
+        res.writeHead(302, { Location: '/connectors?mcp_oauth=success', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
+        return res.end()
+      } catch (error) {
+        reqLogger.warn('MCP OAuth callback failed', { message: error.message })
+        res.writeHead(302, { Location: '/connectors?mcp_oauth=error', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
+        return res.end()
+      }
+    }
     if (url.pathname === '/healthz') {
       return sendJson(res, 200, {
         ok: true,
