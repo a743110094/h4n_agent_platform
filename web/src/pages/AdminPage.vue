@@ -1255,6 +1255,7 @@ function partialNote(row) {
                   而不是拿 username 顶上去 —— 旁边那列已经是 username 了。
                 -->
                 <td>{{ user.nickname || '—' }}</td>
+                <!--
                   外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的（默认 sub），
                   给运维按 IdP 那边的 id 反查账号用。**不是** username 的副本，
                   也不是绑定状态 oidcBinding.sub；非 OIDC 账号没有这个值，留空显示 —。
