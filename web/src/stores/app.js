@@ -808,7 +808,12 @@ function requireLogin() {
     showBanner(message)
     return message
   }
-  if (state.needLogin || location.pathname === '/login') return ''
+  if (state.needLogin) return ''
+  if (location.pathname === '/login') {
+    setAuthToken('')
+    state.account = null
+    return ''
+  }
   const methods = loginMethods(state.health)
   if (!methods.password && !methods.oidc) return ''
   setAuthToken('')
