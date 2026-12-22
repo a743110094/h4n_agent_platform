@@ -1,0 +1,3 @@
+- `APP_PATHS` 增加 `^/login$`，`parsePath` 识别登录页，`syncUrl` 不覆盖它。独立渲染登录组件，读取 `/healthz`，无会话不启动业务请求；已确认登录则回首页。删除 `initRoute` 根据缓存弹框的逻辑。
+- 不依赖 401 的 `authMode` 或 `sso_retry`。自动跳转前设置标签页级 `sessionStorage` 标记，会话校验通过才清除。失败保留目标供手动重试，手动 SSO 不用 `/login` 覆盖目标。
+- 嵌入页网关鉴权失效时提示登录失效，不设置 `state.needLogin`，不跳转。

@@ -6,7 +6,7 @@
  *   - AUTH_MODE=dev 时后端信任 `X-Username` 头，界面上那个输入框就是喂它的。
  * 两种模式下都不会有凭据落到前端。
  *
- * 未登录时后端回 401，password 模式弹登录框，见下面 handleUnauthorized()。
+ * 当前身份失效时由应用按登录开关分流。
  */
 
 const DEV_USERNAME_KEY = 'ap.devUsername'
