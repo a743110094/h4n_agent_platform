@@ -1437,6 +1437,7 @@ export function createServer({
        * "请求成功、内容里有段错误"。校验放在这里，坏请求就还是一个正正经经的 400。
        */
       const attachments = normalizeAttachments(body.attachments)
+      // history=0 由页面在进入时生成新键；同页后续轮次必须沿用该键。
       const sessionKey = assertSessionKey(body.sessionKey || 'main')
       /**
        * 显式指定了模型就在开 SSE **之前**按当前凭据快照校验一次：
@@ -1444,6 +1445,22 @@ export function createServer({
        * 请求进入 execute 后仍会按同一份快照再校验一次，防止校验与执行之间切换。
        */
       if (body.model) await runService.assertModelAccess?.({ subject, modelId: body.model })
+
+      let embeddedContext
+      if (body.embed === 1) {
+        const { agentId } = body
+        if (typeof agentId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) {
+          throw Errors.badRequest('内嵌对话需要有效的 agentId')
+        }
+        if (typeof body.sessionKey !== 'string' || !body.sessionKey) throw Errors.badRequest('内嵌对话需要 sessionKey')
+        if (!agents?.enabled) throw Errors.notFound('未启用 agent 功能')
+        const username = subject.username
+        const existing = await store.load({ username, sessionKey })
+        if (existing && existing.agentId !== agentId) throw Errors.forbidden('会话与目标 agent 不匹配')
+        const found = await agents.get({ username, agentId, version: existing?.agentVersion })
+        if (!found?.content || found.head.archived) throw Errors.notFound('agent 不存在或不可用')
+        embeddedContext = { existing, agent: found.content }
+      }
 
       /**
        * GenUI 提交/取消（G3）：`genuiAnswer: {interactionId, values}` 或
@@ -1490,6 +1507,7 @@ export function createServer({
           projectId: String(body.projectId || ''),
           // 同上：已有会话的 agent 以存储为准
           agentId: String(body.agentId || ''),
+          embeddedContext,
           source: body.source || 'web',
           /**
            * `final` / `error` 是**最后一帧**，收到就把流收掉，不等 execute 返回。

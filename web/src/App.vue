@@ -75,6 +75,7 @@ const booting = computed(() => authUnknown())
  * 理由见 hasStoredIdentity。
  */
 const visitor = route.name === 'share' || (route.name === 'market' && !hasStoredIdentity())
+const embed = state.embed
 
 onMounted(() => {
   if (!visitor && !connectorPreview) boot()
@@ -147,8 +148,8 @@ onBeforeUnmount(() => {
     <AppDialog />
   </div>
 
-  <div v-else class="layout" :class="{ 'sidebar-collapsed': state.sidebarCollapsed }">
-    <AppSidebar :inert="connectorPreview" />
+  <div v-else class="layout" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, embed }">
+    <AppSidebar v-if="!embed" :inert="connectorPreview" />
     <!--
       作品库**替换**主区域而不是盖在上面：它是与对话并列的一个去处，
       不是对话的一个弹层。会话列表留着，方便从库里跳回某条对话。
@@ -162,10 +163,10 @@ onBeforeUnmount(() => {
     <AgentsPage v-else-if="state.view === 'agents'" />
     <ChatPage v-else />
 
-    <ProjectPanel v-if="state.panel === 'project'" />
-    <AccountPanel v-else-if="state.panel === 'account'" />
-    <ArtifactPanel v-else-if="state.panel === 'artifact'" />
-    <DebugPanel v-else-if="state.panel === 'debug'" />
+    <ProjectPanel v-if="!embed && state.panel === 'project'" />
+    <AccountPanel v-else-if="!embed && state.panel === 'account'" />
+    <ArtifactPanel v-else-if="!embed && state.panel === 'artifact'" />
+    <DebugPanel v-else-if="!embed && state.panel === 'debug'" />
 
     <ImageLightbox v-if="state.lightbox" :src="state.lightbox" @close="state.lightbox = ''" />
     <!-- 全局只挂一个：同一时刻只可能有一个问题在问 -->

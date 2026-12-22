@@ -1,0 +1,109 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+const cells = new Map()
+globalThis.localStorage = {
+  getItem: key => cells.get(key) ?? null,
+  setItem: (key, value) => cells.set(key, value),
+  removeItem: key => cells.delete(key),
+}
+globalThis.document = { documentElement: { dataset: {} }, createElement: () => ({ content: {} }) }
+globalThis.window = { addEventListener() {} }
+globalThis.location = new URL('http://localhost/')
+globalThis.history = { pushState() {}, replaceState() {} }
+const { initRoute, boot, state, send, authUnknown } = await import('./src/stores/app.js')
+const { setCachedAuthMode } = await import('./src/lib/api.js')
+
+async function enter(search, { denied = false, password = false, pathname = '/' } = {}) {
+  cells.clear()
+  setCachedAuthMode('password')
+  Object.assign(location, { search, pathname })
+  Object.assign(state, { booted: false, authReady: false, needLogin: false, loadingSession: false, sessions: [], agents: [], turns: [], draft: '' })
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    const path = url.split('?')[0]
+    requests.push({ path, ...options })
+    if (path === '/healthz') return Response.json({ authMode: password ? 'password' : 'none', features: { agents: true } })
+    if (path === '/v1/models') return Response.json({ models: [{ id: 'test-model' }], faux: false, fauxModelId: null, user: { username: 'tester' } })
+    if (path === '/v1/auth/me') return denied ? Response.json({}, { status: 401 }) : Response.json({ username: 'tester' })
+    if (path === '/v1/agents') return Response.json({ agents: [{ id: 'chosen' }, { id: 'old' }, { id: 'gone', archived: true }] })
+    if (path === '/v1/sessions') return Response.json({ sessions: [{ sessionKey: 'prior', agentId: 'old' }] })
+    if (path === '/v1/sessions/prior') return Response.json({ agentId: 'old', messages: [] })
+    if (path === '/v1/chat/stream') return new Response('event: final\ndata: {"text":"ok"}\n\n')
+    return Response.json({})
+  }
+  initRoute()
+  if (state.embed) {
+    assert.equal(state.needLogin, false)
+    assert.equal(authUnknown(), true)
+  }
+  await boot()
+  return requests
+}
+
+async function post(requests) {
+  state.draft = 'hello'
+  await send()
+  return requests.filter(r => r.path === '/v1/chat/stream').map(r => JSON.parse(r.body))
+}
+
+test('普通模式恢复原会话，不加 embed；password 无本地身份直接登录', async () => {
+  const calls = await enter('')
+  const [body] = await post(calls)
+  assert.equal(body.sessionKey, 'prior')
+  assert.equal(body.agentId, 'old')
+  assert.ok(!('embed' in body))
+  assert.equal((await enter('', { password: true })).length, 1)
+  assert.equal(state.needLogin, true)
+})
+
+test('history=0 跳过历史；agentId 单独指定不被最近会话覆盖', async () => {
+  const calls = await enter('?history=0', { pathname: '/c/prior' })
+  assert.notEqual(state.activeKey, 'prior')
+  assert.ok(!calls.some(r => r.path.startsWith('/v1/sessions')))
+  const [body] = await post(await enter('?agentId=chosen'))
+  assert.equal(body.agentId, 'chosen')
+  assert.notEqual(body.sessionKey, 'prior')
+  assert.ok(!('embed' in body))
+})
+
+test('网关身份成功，内嵌同页两轮同键，再进换键', async () => {
+  const query = '?embed=1&history=0&agentId=chosen&token=ignored'
+  const calls = await enter(query, { password: true, pathname: '/c/prior' })
+  assert.equal(calls[1].path, '/v1/auth/me')
+  assert.equal(calls[1].credentials, 'include')
+  assert.deepEqual(calls[1].headers, {})
+  assert.equal(state.needLogin, false)
+  await post(calls)
+  const bodies = await post(calls)
+  assert.equal(bodies.length, 2)
+  const key = bodies[0].sessionKey
+  assert.match(key, /^s_/)
+  for (const body of bodies) {
+    assert.equal(body.embed, 1)
+    assert.equal(body.agentId, 'chosen')
+    assert.equal(body.sessionKey, key)
+  }
+  assert.ok(!calls.some(r => r.path.startsWith('/v1/sessions')))
+  await enter(query)
+  assert.notEqual(state.activeKey, key)
+})
+
+test('网关 401 不继续加载或发送', async () => {
+  const calls = await enter('?embed=1&agentId=chosen', { denied: true, password: true })
+  assert.equal(state.needLogin, true)
+  assert.deepEqual(await post(calls), [])
+  assert.deepEqual(calls.map(r => r.path), ['/healthz', '/v1/auth/me'])
+})
+
+test('内嵌缺失、空、不可见、归档目标均不发送，不改投其他角色', async () => {
+  for (const suffix of ['', '&agentId=', '&agentId=missing', '&agentId=gone']) {
+    const calls = await enter('?embed=1' + suffix)
+    assert.deepEqual(await post(calls), [])
+    assert.equal(state.draft, 'hello')
+  }
+  const calls = await enter('?embed=1&agentId=chosen', { pathname: '/c/prior' })
+  const [body] = await post(calls)
+  assert.notEqual(body.sessionKey, 'prior')
+  assert.equal(body.agentId, 'chosen')
+})

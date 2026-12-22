@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import McpBindings from '@/components/McpBindings.vue'
 import { askConfirm } from '@/lib/dialog.js'
+import { copyToClipboard } from '@/lib/debug-bundle.js'
 import {
   deleteAgent, loadAgent, saveAgent, state,
 } from '@/stores/app.js'
@@ -20,6 +21,7 @@ const viewVersion = ref(0)
 const saving = ref(false)
 const note = ref('')
 const noteWarn = ref(false)
+const copiedEmbedUrl = ref(false)
 
 const form = ref(null)
 const lists = [
@@ -165,6 +167,16 @@ async function onDelete() {
   if (!ok) return
   if (await deleteAgent(head.id)) emit('done')
 }
+
+async function copyEmbedUrl() {
+  if (!agentId.value) return
+  const url = new URL(location.origin)
+  url.searchParams.set('embed', '1')
+  url.searchParams.set('history', '1')
+  url.searchParams.set('agentId', agentId.value)
+  copiedEmbedUrl.value = await copyToClipboard(url.toString())
+  if (copiedEmbedUrl.value) setTimeout(() => { copiedEmbedUrl.value = false }, 1500)
+}
 </script>
 
 <template>
@@ -185,6 +197,9 @@ async function onDelete() {
           </select>
         </label>
         <span v-if="isHistorical" class="readonly-tag">只读预览</span>
+        <button type="button" class="ghost-btn embed-copy" :title="copiedEmbedUrl ? '已复制内嵌地址' : '复制内嵌地址'" @click="copyEmbedUrl">
+          {{ copiedEmbedUrl ? '已复制' : '复制内嵌地址' }}
+        </button>
       </div>
 
       <p v-if="note" class="panel-note" :class="{ warn: noteWarn }">{{ note }}</p>
@@ -311,6 +326,10 @@ footer { display: flex; flex-wrap: wrap; gap: 8px; }
   align-items: center;
   gap: 10px;
   margin-bottom: 4px;
+}
+.embed-copy {
+  margin-left: auto;
+  white-space: nowrap;
 }
 .version {
   display: flex;

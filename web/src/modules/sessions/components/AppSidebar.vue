@@ -119,7 +119,7 @@ function onDevUsernameChange(event) {
         </button>
       </div>
 
-      <div class="search-box">
+      <div v-if="state.history" class="search-box">
         <AppIcon name="search" :size="14" class="search-icon" />
         <input
           v-model="state.search"
@@ -134,7 +134,7 @@ function onDevUsernameChange(event) {
       </div>
     </div>
 
-    <nav class="session-list">
+    <nav v-if="state.history" class="session-list">
       <!-- 搜索态下列表整个换成命中结果：那是后端算的（含正文），不是本地过滤能拼出来的 -->
       <template v-if="state.searchHits">
         <div v-if="!state.searchHits.length" class="list-empty">没有匹配的会话</div>

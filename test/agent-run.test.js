@@ -20,6 +20,9 @@ import path from 'node:path'
 import { getCurrentSystemPrompt, registerFauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/compat'
 
 import { createRunService } from '../src/agent/run-service.js'
+import { createServer } from '../src/http/server.js'
+import { createIdentityResolver } from '../src/identity/index.js'
+import { signToken } from '../src/identity/password-auth.js'
 import { createAgentStore } from '../src/agents/store.js'
 import { TITLE_PROMPT } from '../src/sessions/title.js'
 import { createMemorySessionStore } from './helpers/memory-session-store.js'
@@ -209,6 +212,55 @@ describe('agent profile 接进这一轮', () => {
     await run()
     assert.deepEqual(catalogReads, [])
     assert.equal((await sessions.load({ username, sessionKey: 'main' })).agentVersion, 1)
+  })
+
+  test('内嵌直达、登录、agent 隔离和同页续聊', async (t) => {
+    const username = 'zhangsan'
+    const agent = await agents.create({ username, name: '内嵌', systemPrompt: '内嵌专属说明' })
+    const other = await agents.create({ username, name: '另一角色' })
+    const config = {
+      webUi: true, webDir: root, limits: { bodyLimitBytes: 4096 },
+      auth: { mode: 'password', password: { sessionSecret: 'test-secret', users: '' } },
+    }
+    await writeFile(path.join(root, 'index.html'), 'chat shell')
+    const identity = createIdentityResolver({ config, logger: silent })
+    const app = createServer({ config, identity, agents, store: sessions, runService, logger: silent })
+    await app.listen(0)
+    t.after(() => app.close())
+    const base = `http://127.0.0.1:${app.server.address().port}`
+    const { token } = signToken(username, identity.passwordSecret, 600)
+    const headers = { Authorization: `Bearer ${token}` }
+    for (const entry of [`/?embed=1&history=0&agentId=${agent.id}`, `/c/s_first?embed=1&agentId=${agent.id}`]) {
+      assert.equal(await (await fetch(base + entry)).text(), 'chat shell')
+    }
+    const send = (fields = {}, auth = headers, query = '') => fetch(`${base}/v1/chat/stream${query}`, {
+      method: 'POST', headers: auth,
+      body: JSON.stringify({ embed: 1, sessionKey: 's_first', agentId: agent.id, prompt: '你好', ...fields }),
+    })
+    assert.equal((await send({}, {})).status, 401)
+    assert.equal((await send({}, {}, `?token=${token}&Authorization=Bearer%20${token}&Bearer=${token}#token=${token}`)).status, 401)
+    const peer = signToken('lisi', identity.passwordSecret, 600)
+    assert.equal((await send({ username }, { Authorization: `Bearer ${peer.token}` })).status, 404)
+    for (const agentId of [undefined, '', '../bad', [agent.id]]) assert.equal((await send({ agentId })).status, 400)
+    assert.equal((await send({ sessionKey: '' })).status, 400)
+    assert.equal((await send({ agentId: 'missing' })).status, 404)
+    const captured = captureSystemPrompt()
+    for (const fields of [{}, {}, { sessionKey: 's_next' }, { sessionKey: 's_first' }]) {
+      assert.match(await (await send(fields)).text(), /event: final/)
+      assert.match(captured.systemPrompt, /内嵌专属说明/)
+    }
+    const first = await sessions.load({ username, sessionKey: 's_first' })
+    const next = await sessions.load({ username, sessionKey: 's_next' })
+    assert.equal(first.agentId, agent.id)
+    assert.notEqual(first.sessionId, next.sessionId)
+    assert.ok(first.entryCount > next.entryCount)
+    assert.equal((await send({ agentId: other.id })).status, 403)
+    assert.match(await (await send({ embed: undefined, agentId: 'missing' })).text(), /event: final/)
+    assert.equal((await sessions.load({ username, sessionKey: 's_first' })).agentId, agent.id)
+    assert.match(await (await send({ embed: 0, sessionKey: 'general', agentId: 'missing' })).text(), /event: final/)
+    assert.equal((await send({ sessionKey: 'general' })).status, 403)
+    await agents.remove({ username, agentId: agent.id })
+    assert.equal((await send()).status, 404)
   })
 
   test('角色说明进系统提示，技能只带白名单里的', async () => {

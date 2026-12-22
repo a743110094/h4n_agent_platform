@@ -81,7 +81,7 @@ const slashItems = computed(() => {
   // 只在输入框**以 / 开头**时弹：正文中间的斜杠（路径、日期）不该触发
   if (!value.startsWith('/') || value.includes('\n')) return []
   const filter = value.trim()
-  return SLASH_COMMANDS.filter((command) => command.key.includes(filter))
+  return SLASH_COMMANDS.filter((command) => (!state.embed || !command.panel) && command.key.includes(filter))
 })
 const slashOpen = ref(true)
 
