@@ -1,3 +1,4 @@
+/* global URL, Response, location, sessionStorage */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -71,6 +72,30 @@ test('startup consumes OIDC callbacks before protected requests', async t => {
   await boot()
   assert.equal(state.needLogin, false)
   assert.equal(storage.get('ap.devUsername'), 'dev')
+})
+
+test('direct /login shows manual methods without auto OIDC or session check', async t => {
+  await installBrowser()
+  const { boot, state } = await import('../src/stores/app.js')
+  const { clearOidcAttempt } = await import('../src/lib/api.js')
+  clearOidcAttempt()
+  state.loginError = ''
+  state.needLogin = false
+  location.href = 'https://example.test/login?next=1'
+  location.replace = path => { throw new Error(`unexpected replace: ${path}`) }
+  location.assign = path => { throw new Error(`unexpected assign: ${path}`) }
+  let meCalls = 0
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/healthz') return Response.json({ authMode: 'password', features: { passwordLogin: true, oidcLogin: true } })
+    if (path === '/v1/auth/me') meCalls++
+    return Response.json({}, { status: 401 })
+  })
+  await boot()
+  assert.equal(state.needLogin, true)
+  assert.equal(state.loginError, '')
+  assert.equal(location.pathname + location.search, '/login?next=1')
+  assert.equal(meCalls, 0)
+  state.needLogin = false
 })
 
 test('only current 401 redirects once and preserves a safe deep link', async t => {
