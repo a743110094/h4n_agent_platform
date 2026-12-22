@@ -110,6 +110,6 @@ export function pathFor(state) {
     const id = state.artifactDetail?.meta?.id
     return id ? `/artifacts/${encodeURIComponent(id)}` : '/artifacts'
   }
-  if (state.pendingNew || !state.activeKey) return '/'
+  if (state.history === false || state.pendingNew || !state.activeKey) return '/'
   return `/c/${encodeURIComponent(state.activeKey)}`
 }

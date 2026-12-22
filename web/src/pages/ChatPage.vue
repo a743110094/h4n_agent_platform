@@ -13,6 +13,7 @@ import {
   clearActiveSession, compactCurrentSession, currentAgent, currentSession, hideBanner, loadAgent, saveDraft, setModel, state, threadTitle, togglePanel,
 } from '@/stores/app.js'
 import { askConfirm } from '@/lib/dialog.js'
+import { targetUnavailable } from '@/stores/chat.js'
 import { formatTokens } from '@/lib/format.js'
 
 const scroller = ref(null)
@@ -136,7 +137,7 @@ function usePrompt(prompt) {
 
 <template>
   <main class="thread">
-    <header class="thread-head">
+    <header v-if="!state.embed" class="thread-head">
       <button
         v-if="state.sidebarCollapsed"
         type="button"
@@ -276,7 +277,10 @@ function usePrompt(prompt) {
       </div>
     </div>
 
-    <ChatComposer @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+    <div v-if="targetUnavailable()" class="banner" role="alert">
+      {{ state.loadingSession ? '正在加载智能体…' : '指定的智能体不存在或不可用，请检查链接或访问权限。' }}
+    </div>
+    <ChatComposer v-else @preview="state.lightbox = $event" @open-file="previewFile = $event" />
 
     <FilePreview v-if="previewFile" :file="previewFile" @close="previewFile = null" />
   </main>

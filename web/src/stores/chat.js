@@ -75,7 +75,13 @@ function pushBlock(live, block) {
 /** 同一时刻只允许一个进行中的发送；取消/迟到的旧动作不能清掉新动作的锁 */
 let activeSend = null
 
+export function targetUnavailable() {
+  const id = state.targetAgentId
+  return id !== null && (!id || state.agentId !== id || !state.agents.some(agent => agent.id === id && !agent.archived))
+}
+
 export async function send() {
+  if (targetUnavailable() || ((state.targetAgentId !== null || !state.history) && state.loadingSession)) return
   const draft = state.draft
   const typed = draft.trim()
   const attachments = state.attachments.slice()
@@ -133,6 +139,7 @@ export async function send() {
           projectId: owner.projectId,
           // 同上：已有会话的 agent 在服务端钉死了（见会话表的 agent_id / agent_version）
           agentId: owner.agentId,
+          embed: state.embed,
           attachments: attachments.map(toWire),
           signal,
         },

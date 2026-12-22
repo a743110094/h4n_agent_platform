@@ -170,7 +170,7 @@ export function createRunService({
    * 整段都包在 try 里：记忆读不出来不该让对话跑不起来。降级的表现是"这轮它不记得
    * 我是谁"，比"发不出消息"轻得多。
    */
-  async function buildContext({ username, sessionKey, requestedProjectId, requestedAgentId = '', policy }) {
+  async function buildContext({ username, sessionKey, requestedProjectId, requestedAgentId = '', policy, embeddedContext }) {
     const prompts = []
     let projectId = ''
     // 起标题只在会话的第一轮做一次。判据就在这儿：这次跑之前存储里还没有它。
@@ -178,11 +178,13 @@ export function createRunService({
     let isNew = false
     /** 会话绑定的 agent 快照。空 = 通用 agent，本轮行为与没有这个功能时一致 */
     // A failed session lookup is not evidence of a new/unbound session.
-    const existing = await store.load({ username, sessionKey })
+    const existing = embeddedContext ? embeddedContext.existing : await store.load({ username, sessionKey })
     isNew = !existing
     projectId = existing ? String(existing.projectId || '') : String(requestedProjectId || '')
     const pinnedVersion = existing?.agentVersion || 0
-    const agent = await resolveSessionAgent(username, existing, requestedAgentId, policy)
+    const agent = embeddedContext
+      ? embeddedContext.agent
+      : await resolveSessionAgent(username, existing, requestedAgentId, policy)
 
     try {
       let project = null
@@ -487,7 +489,7 @@ export function createRunService({
     async execute({
       subject, sessionKey = 'main', prompt, attachments = [], modelId, projectId = '', agentId = '', artifactCancelled = false,
       genuiSource,
-      source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {},
+      source = 'api', traceId = newId('trace'), requestId = '', onFrame = () => {}, embeddedContext,
       /**
        * 「这一轮是**哪条任务**触发的」—— 只有定时任务那类调用方会传。
        * 审计页的任务运行视图靠它把一次 run 归到某条任务上（见 src/audit/task-runs.js）。
@@ -555,7 +557,7 @@ export function createRunService({
       const invalidate = interactionId => genuiStore.consume({ username, sessionKey, interactionId, action: 'submit', invalidReason: 'history_not_saved' })
       const startedAt = Date.now()
       try {
-        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy })
+        const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy, embeddedContext })
         const marketRun = context.agent?.id.startsWith('market_')
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
@@ -813,10 +815,10 @@ export function createRunService({
          * 晚一步的话侧栏上会先闪一下截断标题，过一会儿才变 —— 而这一下闪动
          * 看起来就像"标题被改错了又改回来"。
          */
-        if (marketRun && context.isNew) {
+        if ((marketRun || embeddedContext) && context.isNew) {
           // Do not acknowledge a successful first turn until the binding is durable.
           const bound = await store.patch({ username, sessionKey, agentId: context.agent.id, agentVersion: context.agent.version })
-          if (!bound) throw Errors.internal('市场智能体会话绑定失败')
+          if (!bound) throw Errors.internal(marketRun ? '市场智能体会话绑定失败' : '会话绑定 agent 失败')
         }
 
         let title = ''
@@ -908,7 +910,7 @@ export function createRunService({
          * 老会话的行为与没有这个功能时一致。写入的是**本轮的版本号**而不是
          * currentVersion —— 会话要钉在路上跑的那一版上（见 schema.sql 的注释）。
          */
-        if (!marketRun && context.agent && store.patch) {
+        if (!marketRun && !embeddedContext && context.agent && store.patch) {
           await store.patch({
             username,
             sessionKey,

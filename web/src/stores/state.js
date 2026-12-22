@@ -135,6 +135,9 @@ export const state = reactive({
   agentId: '',
   presetUsageCount: null,
   usageHistoryPartial: false,
+  embed: false,
+  history: true,
+  targetAgentId: null,
 
   // ── 记忆 ──
   /** 记忆管理页当前标签：personal | project | session */

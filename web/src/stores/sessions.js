@@ -175,6 +175,7 @@ export function threadTitle() {
 }
 
 export async function refreshSessions() {
+  if (!state.history) return
   try {
     const page = await api.listSessions({
       // 有项目时只看该项目；没选项目时**看全部**（而不是只看未分组）——
@@ -240,6 +241,7 @@ export async function loadMoreSessions() {
  *   "管理台 → 聊天页闪一下 → 又回管理台" —— 也就是这套路由最初被吐槽的样子。
  */
 export async function openSession(key, { keepView = false, gap = null } = {}) {
+  if (!state.history && key !== state.activeKey) return false
   if (state.live) return // 正在跑的时候切会话会把流式结果丢在半路
   // 在作品库里点会话列表 = "我要去看那条对话"，得先回到对话视图
   if (!keepView) state.view = 'chat'
@@ -273,6 +275,11 @@ export async function openSession(key, { keepView = false, gap = null } = {}) {
     const { detail, run } = await loadSessionRun(api, key, state.features.runResume, current, gap)
     if (!current() || state.live) return true
     if (detail) {
+      if (state.targetAgentId !== null && detail.agentId !== state.targetAgentId) {
+        startNewSession()
+        state.loadingSession = false
+        return false
+      }
       syncAgentSelection(detail.agentId)
       state.turns = toTurns(detail.messages || [])
     }

@@ -30,8 +30,6 @@ export {
 } from './agents.js'
 import { refreshAgents } from './agents.js'
 
-
-
 // 横幅与加载失败的处理搬到了 ./ui.js —— 几乎每个领域模块都要用它，
 // 留在这儿会让它们全都反过来依赖 app.js（见那个文件的开头）
 export { showBanner, hideBanner } from './ui.js'
@@ -734,11 +732,18 @@ async function applyRoute(route) {
  */
 export function initRoute() {
   const route = parsePath()
+  const params = new URLSearchParams(location.search)
+  state.embed = params.get('embed') === '1'
+  state.history = params.get('history') !== '0'
+  state.targetAgentId = params.has('agentId') || state.embed ? params.get('agentId') ?? '' : null
 
   // 分享页和访客市场页由 App.vue 直接按地址接管，不经过这份状态
   if (route.name === 'share') return
 
-  if (route.name === 'admin') {
+  if (state.embed) {
+    state.view = 'chat'
+    state.loadingSession = true
+  } else if (route.name === 'admin') {
     state.view = 'admin'
     state.adminTab = ADMIN_TABS.includes(route.tab) ? route.tab : ADMIN_TABS[0]
   } else if (route.name === 'artifacts') {
@@ -763,14 +768,14 @@ export function initRoute() {
      * 真的没有会话可开时由 bootAfterLogin 关掉它。
      */
     state.loadingSession = true
-    if (route.sessionKey) {
+    if (state.history && route.sessionKey) {
       state.activeKey = route.sessionKey
       // 地址里点名了某条会话，就不是"还没发出第一条消息的新对话"
       state.pendingNew = false
     }
   }
 
-  if (getCachedAuthMode() === 'password' && !getAuthToken()) {
+  if (!state.embed && getCachedAuthMode() === 'password' && !getAuthToken()) {
     state.needLogin = true
   }
 }
@@ -782,7 +787,7 @@ export function initRoute() {
  * 只有**第一次访问**会落进这里，之后 getCachedAuthMode 就有答案了。
  */
 export function authUnknown() {
-  return !state.authReady && !hasStoredIdentity() && !getCachedAuthMode()
+  return !state.authReady && !hasStoredIdentity() && (state.embed || !getCachedAuthMode())
 }
 
 /** 浏览器的前进/后退。地址已经变好了，这里只负责把状态搬过去 */
@@ -804,10 +809,13 @@ async function onPopState() {
  * `route` 是这次要落到哪一页。默认读地址栏 —— 冷启动读的是用户粘进来的那条链接，
  * 登录之后读的是他被拦下来之前想去的那条（登录框不改地址，所以它还在）。
  */
-async function bootAfterLogin(route = parsePath()) {
+async function bootAfterLogin(identity) {
+  const route = parsePath()
+  if (identity) state.account = identity.account || null
   state.features = state.health?.features || {}
   state.projectId = localStorage.getItem(PROJECT_KEY) || ''
-  state.agentId = localStorage.getItem(AGENT_KEY) || ''
+  state.agentId = state.targetAgentId === null ? localStorage.getItem(AGENT_KEY) || '' : ''
+  if (state.targetAgentId !== null) state.agents = []
 
   await refreshProjects()
   await Promise.all([
@@ -819,7 +827,7 @@ async function bootAfterLogin(route = parsePath()) {
     refreshSessions(),
     // 拿自己的角色。管理员入口画不画靠它 —— 而**判定在服务端**，
     // 这里少判一次只是界面难看，服务端少判一次是越权
-    state.features.accounts ? loadAccount() : null,
+    state.features.accounts && !identity ? loadAccount() : null,
     state.features.memory ? loadMemory() : null,
     state.features.cron ? refreshCrons() : null,
     // 不拉的话，侧栏「作品」后面那个数字要等用户点进作品库才变准
@@ -828,6 +836,7 @@ async function bootAfterLogin(route = parsePath()) {
 
   // 模型清单会初始化当前身份，之后再取该账号的市场徽标与私有应用。
   await refreshAgents()
+  if (state.targetAgentId !== null) state.agentId = state.targetAgentId
   if (!isRedirectingToLogin()) clearSsoRetryMarker()
 
   /**
@@ -841,8 +850,11 @@ async function bootAfterLogin(route = parsePath()) {
    * `keepView` 是这个顺序能成立的前提：目标不是对话时，这一步只是**在背后备一份**，
    * 不许把 initRoute 已经立好的那一页掰回聊天页 —— 那正是"每次都先闪一下对话"的由来。
    */
-  const background = route.name !== 'chat'
-  if (route.name === 'chat' && route.sessionKey) {
+  const background = !state.embed && route.name !== 'chat'
+  if (!state.history || (state.targetAgentId !== null && !route.sessionKey)) {
+    startNewSession()
+    state.loadingSession = false
+  } else if (route.name === 'chat' && route.sessionKey) {
     if (!await openSession(route.sessionKey)) {
       showBanner('这条对话打不开了 —— 可能已被删除，或者服务重启后它没有留存')
     }
@@ -896,6 +908,22 @@ export async function boot() {
    */
   if (state.health?.authMode) {
     setCachedAuthMode(state.health.authMode)
+  }
+  // 内嵌页的登录态可能只在网关；先让它验证，不从 URL 或 Cookie 提取凭据。
+  if (state.embed && !hasStoredIdentity()) {
+    let identity
+    try {
+      identity = await api.me()
+      if (!identity?.username) throw new Error('身份接口未返回用户名')
+    } catch (error) {
+      if (error.status === 401 && !isRedirectingToLogin()) state.needLogin = true
+      else showBanner(`身份验证失败：${error.message}`)
+      state.authReady = true
+      state.loadingSession = false
+      return
+    }
+    state.authReady = true
+    return bootAfterLogin(identity)
   }
   state.authReady = true
 

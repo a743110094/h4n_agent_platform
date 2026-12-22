@@ -561,7 +561,7 @@ export const publicApi = {
  *
  * @returns {Promise<void>} 流结束时 resolve。中止请调用方持有 AbortController。
  */
-export async function streamChat({ prompt, sessionKey, model, projectId, agentId, attachments = [], genuiAnswer = null, signal, identity = captureIdentity() }, onFrame) {
+export async function streamChat({ prompt, sessionKey, model, projectId, agentId, embed, attachments = [], genuiAnswer = null, signal, identity = captureIdentity() }, onFrame) {
   const trace = startTrace()
   const credentials = identities.get(identity)
   const sentToken = credentials.token
@@ -576,6 +576,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
       model,
       projectId: projectId || '',
       agentId: agentId || '',
+      ...(embed ? { embed: 1 } : {}),
       source: 'web',
       ...(attachments.length ? { attachments } : {}),
       // GenUI 提交/取消：{ interactionId, values } 或 { interactionId, cancelled: true }
