@@ -131,7 +131,7 @@ onBeforeUnmount(() => {
   <!-- 还不知道该画应用还是画登录框。空一帧，别猜（见上面的 booting） -->
   <div v-else-if="!connectorPreview && booting" class="booting" />
 
-  <LoginOverlay v-else-if="state.needLogin" />
+  <LoginOverlay v-else-if="state.needLogin && !embed" />
 
   <!--
     ── 管理台是整个窗口，不是正文区里的一块 ──────────────────────────────

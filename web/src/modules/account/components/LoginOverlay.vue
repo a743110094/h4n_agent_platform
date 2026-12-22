@@ -24,7 +24,7 @@ import { computed, onUnmounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import { activateAccount, login, register, resendActivationCode, state } from '@/stores/app.js'
-import { loginMethods } from '@/lib/api.js'
+import { loginMethods, startOidcLogin } from '@/lib/api.js'
 
 const features = computed(() => state.health?.features || {})
 const canRegister = computed(() => Boolean(features.value.register))
@@ -114,7 +114,7 @@ async function onSubmit() {
 
 function onOidcLogin() {
   loading.value = true
-  location.assign('/v1/auth/oidc/login')
+  startOidcLogin()
 }
 
 async function onResend() {

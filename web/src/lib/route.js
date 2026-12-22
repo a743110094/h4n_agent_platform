@@ -71,6 +71,7 @@ function decode(value) {
 export function parsePath(pathname = location.pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
 
+  if (path === '/login') return { name: 'login' }
   if (path === '/agents') return { name: 'agents' }
   if (path === '/connectors') return { name: 'connectors' }
   if (path === '/memory') return { name: 'memory' }

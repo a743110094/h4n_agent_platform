@@ -34,15 +34,9 @@ export const state = reactive({
   /** 服务端开了哪些能力。关掉的那些整块不显示，而不是点了没反应 */
   features: {},
   booted: false,
-  /**
-   * 服务端已经就"要不要登录"表过态了（/healthz 回来了，或者它压根连不上）。
-   *
-   * 在这之前 `needLogin` 只是一个**猜测**（见 lib/api.js:getCachedAuthMode）。
-   * 界面靠这个标志区分"还不知道"和"知道了，不用登录"——
-   * 两者都是 `needLogin === false`，但前者不该拿它当真去画应用外壳。
-   */
+  /** 首次鉴权分流是否结束。 */
   authReady: false,
-  /** password 模式下为 true 时显示登录框 */
+  /** 当前显示独立登录页。 */
   needLogin: false,
   loginError: '',
   banner: '',
