@@ -775,7 +775,7 @@ export function initRoute() {
 }
 
 export function authUnknown() {
-  return (!state.authReady && !state.needLogin) || isRedirectingToLogin()
+  return (!state.authReady && !state.needLogin && !hasStoredIdentity()) || isRedirectingToLogin()
 }
 
 /** 浏览器的前进/后退。地址已经变好了，这里只负责把状态搬过去 */

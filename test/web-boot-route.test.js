@@ -190,10 +190,11 @@ describe('冷启动落在地址说的那一页', { skip: store ? false : '没装
   })
 
   describe('要不要先画登录框', () => {
-    test('记着是 password 且手里没令牌 → 直接画，不先闪一下应用', () => {
+    test('缓存不再直接弹登录框：受保护页等 healthz 后再分流', () => {
       cells.set('ap.authMode', 'password')
       initRoute()
-      assert.equal(state.needLogin, true)
+      assert.equal(state.needLogin, false)
+      assert.equal(authUnknown(), true)
     })
 
     test('有令牌就当已登录 —— 真过期了由 401 把登录框叫出来', () => {
@@ -220,8 +221,9 @@ describe('冷启动落在地址说的那一页', { skip: store ? false : '没装
       assert.equal(authUnknown(), false, 'healthz 说了就以它为准')
 
       state.authReady = false
-      cells.set('ap.authMode', 'password')
-      assert.equal(authUnknown(), false, '上次记下的登录方式就够了')
+      state.needLogin = true
+      assert.equal(authUnknown(), false, '已经确定要去登录页时不用等 healthz')
+      state.needLogin = false
     })
 
     test('本地有身份痕迹时不必等 —— 直接画应用', () => {
