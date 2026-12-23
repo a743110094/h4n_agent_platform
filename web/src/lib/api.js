@@ -296,6 +296,9 @@ const q = (params) => {
 }
 
 export const api = {
+  exportResources: (roots) => request('/v1/migrations/export', { method: 'POST', body: { roots } }),
+  previewMigration: (bundle, mappings) => request('/v1/migrations/preview', { method: 'POST', body: { bundle, mappings } }),
+  importResources: (bundle, mappings, token) => request('/v1/migrations/import', { method: 'POST', body: { bundle, mappings, token } }),
   sessionObservability: (sessionKey, cursor) => request(`/v1/session-observability${q({ sessionKey, cursor: cursor ?? undefined })}`),
   runDiagnostics: (runId, admin, afterSeq) => request(`/v1/${admin ? 'admin/' : ''}runs/${encodeURIComponent(runId)}/diagnostics${q({ afterSeq: afterSeq ?? undefined, limit: 50 })}`),
   getConnectorGrants: () => request('/v1/admin/connector-allowed-urls'),

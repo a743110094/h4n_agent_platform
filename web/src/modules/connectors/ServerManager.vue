@@ -3,6 +3,7 @@ import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { state } from '@/stores/app.js'
+import ResourceMigration from '@/components/ResourceMigration.vue'
 let active = true
 onBeforeUnmount(() => { active = false })
 const headerNames = ['Authorization', 'X-API-Key']
@@ -70,7 +71,14 @@ async function removeMcp(name) {
 </script>
 <template>
   <section class="management">
-    <header><h2>MCP 服务器</h2><button class="ghost-btn" :disabled="mcpBusy || !!mcpDraft" @click="loadMcp">刷新</button><button class="primary-btn" :disabled="!mcpDoc || mcpBusy || !!mcpDraft" @click="editMcp()">添加服务器</button></header>
+    <header>
+      <h2>MCP 服务器</h2>
+      <ResourceMigration kind="connector" :disabled="mcpBusy || !!mcpDraft"
+        :resources="Object.entries(mcpDoc?.mcpServers || {}).map(([id, server]) => ({ id, name: server.name || id }))"
+        @imported="loadMcp" />
+      <button class="ghost-btn" :disabled="mcpBusy || !!mcpDraft" @click="loadMcp">刷新</button>
+      <button class="primary-btn" :disabled="!mcpDoc || mcpBusy || !!mcpDraft" @click="editMcp()">添加服务器</button>
+    </header>
         <p v-if="mcpMessage" class="note" :class="{warn: mcpError}" role="status">{{ mcpMessage }}</p>
         <form v-if="mcpDraft" class="create" @submit.prevent="saveMcp">
           <div class="create-row"><label>代码<input v-model.trim="mcpDraft.code" required pattern="(?!__proto__$|constructor$|prototype$)[a-z0-9_]{1,40}" title="1–40 个小写字母、数字或下划线，不可使用保留字" spellcheck="false" /></label><label class="wide">显示名称<input v-model.trim="mcpDraft.name" required /></label></div>

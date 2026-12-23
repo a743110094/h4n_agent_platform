@@ -27,6 +27,7 @@
 import { computed, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import ResourceMigration from '@/components/ResourceMigration.vue'
 import { loadSkills, state } from '@/stores/app.js'
 
 /** 来源注册表。id 同时也是未来 `/v1/skills/sources/<id>` 的路径段 */
@@ -125,6 +126,7 @@ function useSkill(skill) {
               <button type="button" class="icon-btn refresh" title="重新加载" @click="loadSkills()">
                 <AppIcon name="refresh" :size="16" />
               </button>
+              <ResourceMigration kind="skill" :resources="state.skills.map(skill => ({ id: skill.name, name: label(skill), external: skill.scope !== 'personal' }))" />
             </div>
 
             <div v-if="skills.length" class="card-grid">

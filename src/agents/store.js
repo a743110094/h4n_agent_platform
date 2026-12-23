@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Errors } from '../errors.js'
 import { assertSegment } from '../persistence/paths.js'
-import { requireStorage } from '../persistence/storage.js'
+import { createStorage, requireStorage } from '../persistence/storage.js'
 
 const NAME_MAX = 60
 const DESCRIPTION_MAX = 500
@@ -255,6 +255,19 @@ export function createAgentStore({ config, storage, logger = console }) {
       return await storage.hasAgentHead(agentId) ? 'private' : 'missing'
     },
 
+    async withMigration({ username, expectedRevision }, write) {
+      if (!storage.client) return write(this, false)
+      return storage.client.$transaction(async tx => {
+        if (expectedRevision !== undefined) {
+          const [row] = await tx.$queryRaw`SELECT version FROM mcp_catalog_revision WHERE id = 1 FOR SHARE`
+          if (row?.version !== expectedRevision) throw Errors.conflict('连接器版本已变化')
+        }
+        await tx.$queryRaw`SELECT id FROM ap_kv WHERE collection = ${HEADS} AND owner = ${username} ORDER BY id FOR SHARE`
+        const scoped = await createStorage({ config, logger, client: tx })
+        return write(createAgentStore({ config, logger, storage: scoped }), true)
+      })
+    },
+
     async publish({ username, agentId, version }) {
       const id = sourceId(agentId)
       if (!Number.isSafeInteger(version) || version < 1) throw Errors.badRequest('发布必须指定有效版本号')
@@ -346,6 +359,7 @@ export function createAgentStore({ config, storage, logger = console }) {
 
     /** 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null */
     get: getAgent,
+    validateContent: cleanContent,
 
     /**
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
