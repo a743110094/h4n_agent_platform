@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { createServer } from '../src/http/server.js'
+import { migrate } from '../src/http/routes/migrations.js'
 import { createAgentStore } from '../src/agents/store.js'
 import { createMemorySessionStore } from './helpers/memory-session-store.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
@@ -92,6 +93,65 @@ beforeEach(async () => {
 after(async () => {
   if (server) await server.app.close({ timeoutMs: 500 })
   if (dataDir) await rm(dataDir, { recursive: true, force: true })
+})
+
+test('迁移历史快照：隔离用户、校验包、复用和并发复核', async () => {
+  const source = await server.agents.create({ username: 'u1', name: '旧版', systemPrompt: '原始提示词', welcomeWords: '你好' })
+  await server.agents.update({ username: 'u1', agentId: source.id, name: '新版', expectedVersion: 1 })
+  const roots = [{ kind: 'agent', id: source.id, version: 1 }]
+  const post = (op, body) => api.post(`/v1/migrations/${op}`, body, 'u2')
+  assert.equal((await post('export', { roots })).status, 400)
+  assert.equal((await post('export', { roots: [{ kind: 'connector', id: 'docs' }] })).status, 403)
+  const { body: bundle } = await api.post('/v1/migrations/export', { roots })
+  assert.equal(bundle.resources[0].data.name, '旧版')
+  for (const change of [b => { b.formatVersion++ }, b => { b.resources[0].data.name = '坏包' },
+    b => { b.resources.push(b.resources[0]) }, b => { b.resources[0].data.owner = 'u1' }, b => { b.resources[0].dependencies.push('r3') }]) {
+    const bad = structuredClone(bundle)
+    change(bad)
+    assert.equal((await post('preview', { bundle: bad })).status, 400)
+  }
+  const preview = await post('preview', { bundle })
+  assert.equal(preview.body.ready, true)
+  assert.deepEqual(await server.agents.list({ username: 'u2' }), [])
+  const { body: { results } } = await post('import', { bundle, token: preview.body.token })
+  const owner = { username: 'u2', agentId: results[0].target }
+  const { content } = await server.agents.get(owner)
+  assert.equal(content.version, 1)
+  assert.equal(content.welcomeWords, '你好')
+  assert.equal(content.systemPrompt, '原始提示词')
+  const repeat = await post('preview', { bundle })
+  assert.equal(repeat.body.items[0].action, 'reuse')
+  assert.equal((await post('import', { bundle, token: repeat.body.token })).status, 200)
+  assert.equal((await server.agents.list(owner)).length, 1)
+  await server.agents.update({ ...owner, expectedVersion: 1, systemPrompt: '新提示词' })
+  assert.equal((await post('import', { bundle, token: repeat.body.token })).status, 409)
+  const conflict = await post('preview', { bundle })
+  assert.equal(conflict.body.ready, false)
+  assert.deepEqual(conflict.body.items[0].differences, ['systemPrompt'])
+})
+test('共享依赖只迁移一次；第二项失败时撤销第一项，重试绑定目标资源', async () => {
+  const { agents } = server
+  const source = { agents, username: 'u1', runService: { listSkills: () => [{ name: 'builtin', scope: 'platform' }] } }
+  const roots = []
+  for (const name of ['甲', '乙']) {
+    const { id } = await agents.create({ username: 'u1', name, skills: ['builtin'], knowledgeBaseIds: ['old'] })
+    roots.push({ kind: 'agent', id })
+  }
+  const bundle = await migrate('export', { roots }, source)
+  assert.deepEqual(bundle.resources.map(r => r.kind), ['skill', 'knowledge', 'agent', 'agent'])
+  const ctx = { ...source, username: 'u2' }
+  assert.equal((await migrate('preview', { bundle }, ctx)).ready, false)
+  const body = { bundle, mappings: { r2: { action: 'reuse', target: 'new' } } }
+  body.token = (await migrate('preview', body, ctx)).token
+  const failure = { ...agents, create(input) { if (input.name === '乙') throw Error(); return agents.create(input) } }
+  await assert.rejects(migrate('import', body, { ...ctx, agents: failure }), /已撤销/)
+  assert.deepEqual(await agents.list(ctx), [])
+  const { results } = await migrate('import', body, ctx)
+  for (const { target } of results.slice(2)) {
+    const { content } = await agents.get({ username: 'u2', agentId: target })
+    assert.deepEqual(content.skills, ['builtin'])
+    assert.deepEqual(content.knowledgeBaseIds, ['new'])
+  }
 })
 
 describe('增删改查', () => {

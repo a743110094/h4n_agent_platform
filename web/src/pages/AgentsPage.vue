@@ -4,6 +4,7 @@ import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
+import ResourceMigration from '@/components/ResourceMigration.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import { refreshAgents, state, switchAgent } from '@/stores/app.js'
 
@@ -68,7 +69,10 @@ async function changePublication(agent, remove = false) {
             <button :aria-pressed="!mine" @click="mine = false"><AppIcon name="store" :size="16" />智能体市场</button>
             <button :aria-pressed="mine" @click="mine = true"><AppIcon name="sparkle" :size="16" />我的智能体</button>
           </div>
-          <button v-if="mine" class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
+          <div v-if="mine" class="actions">
+            <ResourceMigration kind="agent" :resources="state.agents" />
+            <button class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
+          </div>
         </div>
         <p v-if="state.agentMarketStatus === 'unavailable'" role="status">智能体市场暂不可用。 <button @click="refreshAgents">重试</button></p>
         <p v-if="note" role="alert">{{ note }}</p>
@@ -124,6 +128,7 @@ async function changePublication(agent, remove = false) {
 <style scoped>
 .agents-page { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--background); }
 header, .toolbar, .switch, .switch button { display: flex; align-items: center; gap: 8px; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 header { flex: 0 0 var(--head-h); padding: 0 18px; border-bottom: 1px solid var(--border); font-weight: 650; }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; }
 .content { max-width: 1240px; margin: auto; padding: 30px clamp(16px, 4vw, 48px); }

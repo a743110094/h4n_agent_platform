@@ -334,6 +334,7 @@ export function createAgentStore({ config, storage, logger = console }) {
 
     /** 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null */
     get: getAgent,
+    validateContent: cleanContent,
 
     /**
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
