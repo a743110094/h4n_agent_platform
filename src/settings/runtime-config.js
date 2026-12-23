@@ -51,6 +51,8 @@ export function createRuntimeConfig({ client, defaults, configSecret = defaults.
   const baseline = structuredClone(defaults)
   const env = defaults.runtimeEnvKeys ?? new Set()
   const fallback = new Map(definitions.map(({ code, path }) => [code, readPath(baseline, path)]))
+  // 保留空值表示跟随平台名，避免重置发件人时固化启动时的名称。
+  if (!env.has('MAIL_FROM_NAME')) fallback.set('mail.from_name', '')
   const listeners = new Set()
   let current, inFlight, pollTimer, ttlTimer, polling, failure, api
 
@@ -74,6 +76,7 @@ export function createRuntimeConfig({ client, defaults, configSecret = defaults.
     // derivation to database changes as well when the administrator left those fields unset.
     if (!byCode.has('mail.secure') && !env.has('MAIL_SMTP_SECURE')) config.mail.secure = values['mail.secure'] = config.mail.port === 465
     if (!byCode.has('mail.from') && !env.has('MAIL_FROM')) config.mail.from = values['mail.from'] = config.mail.user
+    config.mail.fromName ||= config.platform.name
     validateSnapshot(config)
     return freeze({ revision: String(version), loadedAt: now(), values, metadata, config })
   }

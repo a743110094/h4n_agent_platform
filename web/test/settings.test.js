@@ -3,6 +3,16 @@ import assert from 'node:assert/strict'
 import { api } from '../src/lib/api.js'
 import { parsePath, pathFor } from '../src/lib/route.js'
 
+test('平台名缺失、空白或未注入时，开发页标题与界面统一回落', async t => {
+  t.after(() => { delete globalThis.document })
+  for (const content of [null, '  ', '__PLATFORM_NAME__', '自定义平台']) {
+    globalThis.document = { title: '__PLATFORM_NAME__', querySelector: () => content === null ? null : { content } }
+    const { platformName } = await import(`../src/lib/platform.js?case=${encodeURIComponent(content)}`)
+    assert.equal(platformName, content === '自定义平台' ? content : 'AgentPod')
+    assert.equal(globalThis.document.title, platformName)
+  }
+})
+
 test('settings route, failed save, and retry preserve the authoritative list', async t => {
   globalThis.document = { documentElement: { dataset: {} }, createElement: () => ({}) }
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } })

@@ -185,7 +185,8 @@ export function createAccountRoutes({
       let to
       try { to = assertEmail(body?.to) } catch (error) { throw Errors.badRequest(error.message) }
       try {
-        const sent = await mailer.send({ to, subject: 'AgentPod 测试邮件', text: '如果你收到了这封邮件，AgentPod 的 SMTP 配置可用。' })
+        const brand = config.platform.name
+        const sent = await mailer.send({ to, subject: `${brand} 测试邮件`, text: `如果你收到了这封邮件，${brand} 的 SMTP 配置可用。` })
         if (sent?.logged) throw Errors.badRequest('当前为日志传输，未实际发送邮件')
       } catch (error) {
         await record({ action: 'admin.settings.test_email', result: 'error' })

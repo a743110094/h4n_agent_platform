@@ -401,6 +401,11 @@ describe('邮件报文', () => {
     assert.equal(Buffer.from(encoded.slice(10, -2), 'base64').toString('utf8'), '注册验证码')
   })
 
+  test('含特殊字符的 ASCII 发件人名称是单个带引号的显示名', () => {
+    const message = buildMessage({ from: 'a@example.com', fromName: 'A, "B" <C>', to: 'b@example.com', subject: 'test', text: 'test' })
+    assert.ok(message.includes('From: "A, \\"B\\" <C>" <a@example.com>\r\n'))
+  })
+
   test('同时给纯文本和 HTML 两份，正文 base64 编码', () => {
     const message = buildMessage({
       from: 'noreply@example.com',

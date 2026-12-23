@@ -10,6 +10,7 @@
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { formatDateTime } from '@/lib/format.js'
 import {
@@ -17,6 +18,7 @@ import {
 } from '@/stores/app.js'
 
 const MODULE_META = {
+  platform: { label: '平台设置', description: '平台名称与页面展示', icon: 'settings' },
   auth: { label: '身份认证', description: '登录方式、OIDC 单点登录、注册验证与登录限流', icon: 'shield' },
   llm: { label: '模型调用', description: '开发联调用的假模型、失败重试与上游兼容选项', icon: 'sparkle' },
   mail: { label: '邮件服务', description: 'SMTP 发信配置、发件人身份与投递测试', icon: 'mail' },
@@ -28,6 +30,7 @@ const MODULE_META = {
 
 /** 展示用名称。新配置项没收录时回落到描述或原始 code，不会变成空白。 */
 const SETTING_LABELS = {
+  'platform.name': '平台名称',
   'auth.password.enabled': '账号密码登录',
   'auth.oidc.enabled': 'OIDC 单点登录',
   'auth.oidc.issuer': 'Issuer 地址',
@@ -402,7 +405,7 @@ function placeholderFor(item) {
   if (/issuer|uri|url|origins/.test(item.code)) return 'https://…'
   if (item.code === 'mail.host') return 'smtp.example.com'
   if (item.code === 'mail.from') return 'noreply@example.com'
-  if (item.code === 'mail.from_name') return 'AgentPod'
+  if (item.code === 'mail.from_name') return state.adminSettings.find(entry => entry.code === 'platform.name')?.value || platformName
   if (item.code === 'limits.quota_timezone') return 'Asia/Shanghai'
   if (item.code === 'limits.usage_currency') return 'USD'
   return '输入配置值'

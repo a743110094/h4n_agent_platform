@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { loadConfig, validate } from '../src/config.js'
 import { createRuntimeConfig } from '../src/settings/runtime-config.js'
 import { createAccountRoutes } from '../src/http/routes/accounts.js'
+import { createMailer } from '../src/mail/mailer.js'
 
 const password = 'auth.password.enabled'
 const oidc = 'auth.oidc.enabled'
@@ -112,6 +113,36 @@ test('failed startup, precedence, typed reads and cross-field rejection', async 
   assert.equal(config.bind().mcp.startupWaitMs, 0)
 })
 
+test('平台改名：数据库优先，刷新同步，验证码与默认发件人使用当前名称', async () => {
+  const db = database(), writer = runtime(db, { PLATFORM_NAME: '初始名称' }), reader = runtime(db)
+  await Promise.all([writer.loadInitial(), reader.loadInitial()])
+  const live = writer.bind()
+  assert.equal(reader.bind().platform.name, 'AgentPod')
+  assert.equal(live.platform.name, '初始名称')
+  const mailer = createMailer({ config: live, transport: mail => mail })
+  const send = () => mailer.sendActivationCode({ to: 'u@example.com', username: 'u', code: '123456', ttlMinutes: 5 })
+  const name = '新平台 <A> & "B"'
+  await writer.set('platform.name', name)
+  assert.equal(live.mail.fromName, name)
+  const mail = await send()
+  assert.equal(mail.subject, `${name} 注册验证码：123456`)
+  assert.ok(mail.text.includes(name))
+  assert.ok(mail.html.includes('新平台 &lt;A&gt; &amp; &quot;B&quot;'))
+  await reader.refresh()
+  assert.equal(reader.bind().platform.name, name)
+  for (const value of ['', '   ', 'A\r\nB', '长'.repeat(65)]) await assert.rejects(writer.set('platform.name', value), /platform.name/)
+  await assert.rejects(writer.set('mail.from_name', 'A\nB'), /mail.from_name/)
+  assert.equal(live.platform.name, name)
+  await writer.set('mail.from_name', '独立发件人')
+  await writer.set('platform.name', '第二次改名')
+  assert.equal(live.mail.fromName, '独立发件人')
+  assert.match((await send()).subject, /^第二次改名 /)
+  await writer.resetToDefault('mail.from_name')
+  assert.equal(live.mail.fromName, '第二次改名')
+  await writer.resetToDefault('platform.name')
+  assert.equal(live.mail.fromName, '初始名称')
+})
+
 test('SMTP secrets are masked, encrypted, unchanged by empty save and cleared without falling back', async () => {
   const db = database()
   const config = runtime(db, { MAIL_SMTP_PASS: 'environment-password' })
@@ -189,20 +220,23 @@ test('settings API authorizes, masks, refreshes and audits without including inp
   await config.loadInitial()
   const events = [], sent = []
   const handle = createAccountRoutes({ config: config.bind(), settings: config, users: { get: async name => ({ role: name }) },
-    audit: { append: event => events.push(event) }, mailer: { enabled: true, send: async mail => sent.push(mail.to) } })
+    audit: { append: event => events.push(event) }, mailer: { enabled: true, send: async mail => sent.push(mail) } })
   const call = (path, method, body, username = 'admin') => handle({
     url: new URL(path, 'http://localhost'), req: { method }, subject: { username },
     readJsonBody: async () => body, sendJson: (_res, status, data) => ({ status, data }),
   })
   const endpoint = '/v1/admin/settings'
+  await assert.rejects(call(endpoint, 'POST', { code: 'platform.name', value: '未授权' }, 'user'), { status: 403 })
+  assert.equal(config.get('platform.name'), 'AgentPod')
   for (const [suffix, method] of [['', 'GET'], ['', 'POST'], ['/refresh', 'POST'], ['/test-email', 'POST']]) {
     await assert.rejects(call(endpoint + suffix, method, {}, 'user'), { status: 403 })
   }
   const set = await call(endpoint, 'POST', { code: 'mail.pass', value: 'new-test-password' })
   assert.match(set.data.items.find(item => item.code === 'mail.pass').value, /•/)
   assert.equal(set.data.meta.revision, '1')
+  await call(endpoint, 'POST', { code: 'platform.name', value: '中文名' })
   db.external(budget, '2')
-  assert.equal((await call(endpoint + '/refresh', 'POST')).data.meta.revision, '2')
+  assert.equal((await call(endpoint + '/refresh', 'POST')).data.meta.revision, '3')
   assert.equal(config.get(budget), 2)
   db.fail = true
   const failure = await call(endpoint + '/refresh', 'POST')
@@ -210,7 +244,7 @@ test('settings API authorizes, masks, refreshes and audits without including inp
   assert.equal(failure.data.meta.stale, true)
   assert.equal(config.get(budget), 2)
   assert.equal((await call(endpoint + '/test-email', 'POST', { to: 'test@example.com' })).status, 200)
-  assert.deepEqual(sent, ['test@example.com'])
-  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email'])
+  assert.deepEqual(sent, [{ to: 'test@example.com', subject: '中文名 测试邮件', text: '如果你收到了这封邮件，中文名 的 SMTP 配置可用。' }])
+  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email'])
   assert.doesNotMatch(JSON.stringify({ events, response: set.data }), /new-test-password/)
 })

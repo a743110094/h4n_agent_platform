@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
 import ArtifactViewer from '@/modules/artifacts/components/ArtifactViewer.vue'
 import { publicApi } from '@/lib/api.js'
 import { formatTime } from '@/lib/format.js'
@@ -74,7 +75,7 @@ onMounted(async () => {
     // 预览沙箱的 CSP 由服务端下发，公开这条路也一样要接住，
     // 否则配了 ARTIFACT_ALLOWED_ORIGINS 的部署里，分享页的预览会比作者自己看到的更严
     state.artifactPreview = data.preview || { allowedOrigins: [] }
-    document.title = `${data.meta.title} · AgentPod`
+    document.title = `${data.meta.title} · ${platformName}`
   } catch (err) {
     error.value = err.status === 404
       ? '这个分享链接不存在，或者已经被作者取消了。'
@@ -105,7 +106,7 @@ function onKeydown(event) {
     <div v-else-if="error" class="sp-center col">
       <div class="sp-logo"><AppIcon name="link-off" :size="24" /></div>
       <p class="sp-error">{{ error }}</p>
-      <a class="primary-btn" href="/">去 AgentPod 做一份自己的</a>
+      <a class="primary-btn" href="/">去 {{ platformName }} 做一份自己的</a>
     </div>
 
     <template v-else>
@@ -124,7 +125,7 @@ function onKeydown(event) {
           v-if="!open"
           type="button"
           class="sp-mark"
-          title="作品信息 · 由 AgentPod 生成"
+          :title="`作品信息 · 由 ${platformName} 生成`"
           aria-label="展开作品信息"
           @click="open = true"
         >
@@ -183,7 +184,7 @@ function onKeydown(event) {
               <AppIcon name="store" :size="12" />作品市场
             </a>
             <a class="sp-home" href="/">
-              <AppIcon name="sparkle" :size="12" filled />用 AgentPod 做一份自己的
+              <AppIcon name="sparkle" :size="12" filled />用 {{ platformName }} 做一份自己的
             </a>
           </footer>
         </section>
@@ -368,6 +369,11 @@ function onKeydown(event) {
 }
 .sp-foot a:hover {
   color: var(--foreground);
+}
+.sp-foot .sp-home,
+.sp-center .primary-btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .sp-foot .sp-home {
   margin-left: auto;
