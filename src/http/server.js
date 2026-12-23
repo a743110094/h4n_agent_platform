@@ -29,6 +29,7 @@ import { createArtifactRoutes } from './routes/artifacts.js'
 import { createProjectRoutes } from './routes/projects.js'
 import { createMcpRoutes } from './routes/mcp.js'
 import { createAgentRoutes } from './routes/agents.js'
+import { migrate } from './routes/migrations.js'
 import { createCronRoutes } from './routes/crons.js'
 import { applyGenuiStatus, collectGenuiInteractions, parseTranscript } from '../sessions/transcript.js'
 import { describeCredential } from '../tools/context.js'
@@ -115,9 +116,9 @@ const STATIC_TYPES = {
  * 响应统一带 `requestId`：用户拿一条报错来问时，凭它就能在日志里定位到那次请求。
  * 头和体各放一份 —— 头方便代理/抓包看到，体方便调用方原样记进自己的日志。
  */
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, includeRequestId = true) {
   const requestId = res.__requestId || ''
-  const body = JSON.stringify(requestId && payload && typeof payload === 'object' && !Array.isArray(payload)
+  const body = JSON.stringify(includeRequestId && requestId && payload && typeof payload === 'object' && !Array.isArray(payload)
     ? { ...payload, requestId }
     : payload)
   res.writeHead(status, {
@@ -1084,6 +1085,14 @@ export function createServer({
     if (req.method === 'GET' && url.pathname === '/v1/session-observability' && diagnostics) return sendJson(res, 200, await diagnostics.session(subject.username, url.searchParams.get('sessionKey'), url.searchParams))
     const diagnosticRun = /^\/v1\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], subject.username, url.searchParams))
+    const migration = /^\/v1\/migrations\/(export|preview|import)$/.exec(url.pathname)
+    if (req.method === 'POST' && migration) {
+      const body = await readJsonBody(req, 17 * 1024 * 1024)
+      const username = subject.username
+      const admin = (await users?.get(username))?.role === 'admin'
+      // 导出文件遵循严格 schema，跟踪 ID 只放在响应头。
+      return sendJson(res, 200, await migrate(migration[1], body, { username, admin, agents, skillManager, mcp, runService }), migration[1] !== 'export')
+    }
     // The agent router owns /v1/admin/agent-market/featured and checks the stored role.
     if (await agentRoutes({ req, res, url, subject, sendJson, readJsonBody })) return
     if (await auditRoutes({ req, res, url, subject, sendJson })) return

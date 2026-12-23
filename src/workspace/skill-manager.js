@@ -25,7 +25,9 @@
  * 接受完整路径的入口 —— 调用方只能给"技能名"，路径一律由 username + scope 拼出来。
  * 拼路径的活儿留在 store 里（它做 safeJoin），这一层只负责把名字校验干净。
  */
-import { readFile, writeFile, mkdir, stat, readdir } from 'node:fs/promises'
+import { isUtf8 } from 'node:buffer'
+import { constants } from 'node:fs'
+import { readFile, writeFile, mkdir, stat, readdir, lstat, mkdtemp, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { SKILL_SCOPES } from './store.js'
@@ -121,22 +123,84 @@ function upsertFrontmatterKey(block, key, value) {
   return `${line}\n${block}`
 }
 
-async function walkSkillDir(dir) {
+function migrationFiles(data, target) {
+  if (typeof data?.name !== 'string' || !PATH_SAFE_NAME.test(data.name) || Object.keys(data).length !== 2 ||
+      !Array.isArray(data.files) || !data.files.length || data.files.length > MAX_FILES) {
+    throw new SkillManagerError('技能 name 或 files 不合法')
+  }
+  if (typeof target !== 'string' || !PATH_SAFE_NAME.test(target)) throw new SkillManagerError('目标技能名不合法')
+  const paths = new Set()
+  let total = 0
+  let sourceTotal = 0
+  const files = data.files.map((file, index) => {
+    const rel = file?.path
+    if (typeof rel !== 'string' || assertRelPath(rel) !== rel || rel.includes('\0') || !rel.isWellFormed() ||
+        rel.split('/').some(part => Buffer.byteLength(part) > 255) ||
+        typeof file.content !== 'string' || Object.keys(file).length !== 2) {
+      throw new SkillManagerError(`技能 files[${index}] 字段或路径不合法`)
+    }
+    const key = rel.normalize().toLowerCase()
+    if (paths.has(key)) throw new SkillManagerError(`技能文件路径重复：${rel}`)
+    paths.add(key)
+    if (file.content.length > 4 * Math.ceil(MAX_FILE_BYTES / 3)) throw new SkillManagerError(`技能文件过大：${rel}`)
+    let bytes = Buffer.from(file.content, 'base64')
+    if (bytes.toString('base64') !== file.content) throw new SkillManagerError(`技能文件 Base64 不合法：${rel}`)
+    sourceTotal += bytes.length
+    if (bytes.length > MAX_FILE_BYTES || sourceTotal > MAX_TOTAL_BYTES) throw new SkillManagerError(`技能文件超限：${rel}`)
+    if (rel === 'SKILL.md') {
+      const text = bytes.toString('utf8')
+      const block = splitFrontmatter(text)?.block
+      const name = block?.match(/^name[ \t]*:[ \t]*(['"]?)([a-z0-9-]+)\1[ \t]*(?:#.*)?$/m)
+      if (!isUtf8(bytes) || bytes.includes(0) || name?.[2] !== data.name || block.match(/^name[ \t]*:/gm).length !== 1 ||
+          !/^description[ \t]*:[ \t]*[^\s#]/m.test(block)) {
+        throw new SkillManagerError('SKILL.md 必须含匹配的 name 和非空 description')
+      }
+      if (target !== data.name) bytes = Buffer.from(text.replace(/^(name[ \t]*:[ \t]*['"]?)[a-z0-9-]+/m, (_, prefix) => prefix + target))
+    }
+    total += bytes.length
+    if (bytes.length > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) throw new SkillManagerError(`技能文件超限：${rel}`)
+    return { path: rel, bytes }
+  })
+  if (!files.some(file => file.path === 'SKILL.md')) throw new SkillManagerError('技能缺少 SKILL.md')
+  for (const key of paths) {
+    for (let dir = path.posix.dirname(key); dir !== '.'; dir = path.posix.dirname(dir)) {
+      if (paths.has(dir)) throw new SkillManagerError(`技能文件与目录冲突：${dir}`)
+    }
+  }
+  return files
+}
+
+async function migrationDirectory(dir) {
+  try {
+    const info = await lstat(dir)
+    if (!info.isDirectory()) throw new SkillManagerError('技能目录不能是链接或普通文件')
+    return info
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  }
+}
+
+async function walkSkillDir(dir, strict = false) {
   const out = []
   let totalBytes = 0
   async function walk(current, prefix) {
     let entries
     try {
       entries = await readdir(current, { withFileTypes: true })
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       return
     }
     for (const entry of entries) {
-      if (entry.name === '.DS_Store' || entry.name === '__pycache__' || entry.name === '.git') continue
+      if (!strict && (entry.name === '.DS_Store' || entry.name === '__pycache__' || entry.name === '.git')) continue
       const full = path.join(current, entry.name)
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       // lstat 而不是 entry.isDirectory()：软链接可能指到用户目录外面去
-      const info = await stat(full).catch(() => null)
+      const info = strict ? await lstat(full) : await lstat(full).catch(() => null)
+      if (strict && (rel.length > 255 || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)))) {
+        throw new SkillManagerError(`技能路径过长或含链接、特殊文件：${rel}`)
+      }
       if (!info) continue
       if (info.isDirectory()) {
         await walk(full, rel)
@@ -144,6 +208,9 @@ async function walkSkillDir(dir) {
       }
       if (!info.isFile()) continue
       totalBytes += info.size
+      if (strict && (out.length >= MAX_FILES || info.size > MAX_FILE_BYTES || totalBytes > MAX_TOTAL_BYTES)) {
+        throw new SkillManagerError(`技能文件超限：${rel}`)
+      }
       out.push({ path: rel, size: info.size })
     }
   }
@@ -191,6 +258,71 @@ export function createSkillManager({ workspace, logger = console } = {}) {
 
   return {
     enabled,
+
+    migration(username) {
+      async function find(name) {
+        if (!enabled || !PATH_SAFE_NAME.test(name)) return null
+        const root = workspace.userRoot(username)
+        if (!await migrationDirectory(root) || !await migrationDirectory(path.join(root, 'skills'))) return null
+        for (const scope of SKILL_SCOPES) {
+          const base = workspace.skillScopeDir(username, scope)
+          const dir = path.join(base, name)
+          if (await migrationDirectory(base) && await migrationDirectory(dir)) return dir
+        }
+        return null
+      }
+
+      async function read(name) {
+        if (typeof name !== 'string' || assertListableName(name) !== name) throw new SkillManagerError('技能名不合法')
+        const dir = await find(name)
+        if (!dir) return null
+        const { files } = await walkSkillDir(dir, true)
+        const data = { name, files: [] }
+        for (const file of files) {
+          const bytes = await readFile(path.join(dir, file.path), { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+          data.files.push({ path: file.path, content: bytes.toString('base64') })
+        }
+        migrationFiles(data, name)
+        return data
+      }
+
+      return {
+        read,
+        validate(data, target) { migrationFiles(data, target) },
+        async create(data, target) {
+          if (!enabled) throw new SkillManagerError('未启用用户工作空间', 503)
+          const files = migrationFiles(data, target)
+          const base = workspace.skillScopeDir(username, 'created')
+          const dir = path.join(base, target)
+          const conflict = () => new SkillManagerError(`技能 ${target} 已存在或已修改`, 409)
+          if (await find(target)) throw conflict()
+          await mkdir(base, { recursive: true })
+          // 先在扫描范围外写完，不能用覆盖式的 writeSkillFiles。
+          const stage = await mkdtemp(path.join(path.dirname(base), '.migration-'))
+          try {
+            for (const file of files) {
+              const dest = path.join(stage, file.path)
+              await mkdir(path.dirname(dest), { recursive: true })
+              await writeFile(dest, file.bytes, { flag: 'wx' })
+            }
+            const original = await lstat(stage)
+            if (await find(target)) throw conflict()
+            await rename(stage, dir)
+            const expected = new Map(files.map(file => [file.path, file.bytes.toString('base64')]))
+            return async () => {
+              const current = await read(target)
+              if (current?.files.length !== expected.size || current.files.some(file => expected.get(file.path) !== file.content) ||
+                  (await lstat(dir)).ino !== original.ino) throw conflict()
+              await rm(dir, { recursive: true })
+            }
+          } catch (error) {
+            await rm(stage, { recursive: true, force: true })
+            if (['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw conflict()
+            throw error
+          }
+        },
+      }
+    },
 
     /**
      * 这个用户停用了哪些技能。
@@ -326,6 +458,7 @@ export function createDisabledSkillManager() {
   const nope = async () => { throw new SkillManagerError('未启用用户工作空间', 503) }
   return {
     enabled: false,
+    migration: createSkillManager().migration,
     async disabledNames() { return new Set() },
     setEnabled: nope,
     read: nope,
