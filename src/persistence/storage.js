@@ -76,6 +76,9 @@ export async function createStorage({ config, logger = console, client: sharedCl
 
     /** 有哪些人在这个集合下存过东西。只给定时任务的跨用户扫描用 */
     usernames: (collection) => listOwners({ client, collection }),
+    async hasAgentHead(id) {
+      return Boolean(await client.kv.findFirst({ where: { collection: 'agents', id }, select: { id: true } }))
+    },
 
     docs: {
       async read({ username, scope = '', kind = 'memory' }) {

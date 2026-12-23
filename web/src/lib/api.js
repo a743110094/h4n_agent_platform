@@ -463,6 +463,7 @@ export const api = {
   unpublishAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'DELETE' }),
   setAgentFeatured: (id, featured) => request('/v1/admin/agent-market/featured', { method: 'PATCH', body: { id, featured } }),
   listAgents: (params = {}) => request(`/v1/agents${q(params)}`),
+  agentAccess: agentId => request(`/v1/agents/access${q({ agentId })}`),
   getAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}${q({ version })}`),
   createAgent: (body) => request('/v1/agents', { method: 'POST', body }),
   updateAgent: (id, body) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body }),

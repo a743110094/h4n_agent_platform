@@ -243,6 +243,18 @@ export function createAgentStore({ config, storage, logger = console }) {
   return {
     get enabled() { return isEnabled() },
 
+    async accessStatus({ username, agentId }) {
+      if (!/^(market_)?a_[a-f0-9]{12}$/.test(agentId)) return 'invalid'
+      if (agentId.startsWith('market_')) {
+        const row = await market.get(agentId)
+        if (!row || row.removed) return 'missing'
+        return row.snapshot ? 'available' : 'offline'
+      }
+      const head = await map(username).get(agentId)
+      if (head) return head.archived ? 'archived' : 'available'
+      return await storage.hasAgentHead(agentId) ? 'private' : 'missing'
+    },
+
     async withMigration({ username, expectedRevision }, write) {
       if (!storage.client) return write(this, false)
       return storage.client.$transaction(async tx => {
