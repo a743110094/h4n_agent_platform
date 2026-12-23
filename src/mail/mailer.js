@@ -15,6 +15,8 @@
  * 不能商量的一条：验证码是一次性凭据，进了日志就等于进了日志平台、
  * 进了备份、进了所有能查日志的人的视野。
  */
+import { DEFAULT_PLATFORM_NAME } from '../../shared/platform.js'
+import { escapeHtml } from '../html.js'
 import { sendMail } from './smtp.js'
 
 /**
@@ -71,7 +73,8 @@ export function createMailer({ config, logger = console, transport = null }) {
      * 交给邮件网关的预取器 —— 不少企业邮箱会替用户点开每一个链接，那一点就
      * 把账号激活了），要么还得再回来填一次，那还不如一开始就填数字。
      */
-    async sendActivationCode({ to, username, code, ttlMinutes, brand = 'AgentPod' }) {
+    async sendActivationCode({ to, username, code, ttlMinutes }) {
+      const brand = config.platform?.name || DEFAULT_PLATFORM_NAME
       const subject = `${brand} 注册验证码：${code}`
       const text = [
         `你好 ${username}，`,
@@ -93,11 +96,4 @@ export function createMailer({ config, logger = console, transport = null }) {
       return send({ to, subject, text, html })
     },
   }
-}
-
-/** 用户名会原样进 HTML 正文。它的字符集本来就不含 `<`，但别把这条依赖留给下一个改字符集的人 */
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (ch) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
-  ))
 }

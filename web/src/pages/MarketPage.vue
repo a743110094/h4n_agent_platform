@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
 import { formatTime } from '@/lib/format.js'
 import { KIND_META, kindIcon } from '@/modules/artifacts/artifact-view.js'
 import { shareUrl } from '@/lib/route.js'
@@ -66,9 +67,9 @@ function pickAll() {
   <main class="market" :class="{ standalone: props.standalone }">
     <header class="mk-head">
       <template v-if="props.standalone">
-        <a class="mk-brand" href="/" title="AgentPod">
+        <a class="mk-brand" href="/" :title="platformName">
           <span class="brand-mark"><AppIcon name="sparkle" :size="13" filled /></span>
-          <span>AgentPod</span>
+          <span>{{ platformName }}</span>
         </a>
       </template>
       <template v-else>
@@ -214,6 +215,8 @@ function pickAll() {
   font-weight: 600;
 }
 .mk-brand {
+  min-width: 0;
+  max-width: 40%;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -223,7 +226,13 @@ function pickAll() {
   font-weight: 600;
   text-decoration: none;
 }
+.mk-brand span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .brand-mark {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -462,6 +471,21 @@ function pickAll() {
 @media (max-width: 760px) {
   .search input {
     width: 110px;
+  }
+}
+@media (max-width: 560px) {
+  .standalone .mk-head {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: 10px;
+  }
+  .standalone .head-right {
+    flex-basis: 100%;
+  }
+  .standalone .search,
+  .standalone .search input {
+    flex: 1;
+    min-width: 0;
   }
 }
 </style>

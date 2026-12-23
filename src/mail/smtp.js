@@ -139,7 +139,9 @@ export function encodeHeaderWord(value) {
 /** `名字 <a@b.c>`。名字为空就只回地址 —— 别留下一个空的尖括号前缀 */
 function formatAddress(address, name) {
   if (!name) return address
-  return `${encodeHeaderWord(name)} <${address}>`
+  const word = encodeHeaderWord(name)
+  const display = word === name && /[()<>@,;:\\".[\]]/.test(name) ? JSON.stringify(name) : word
+  return `${display} <${address}>`
 }
 
 /** base64 正文按 76 列折行（RFC 2045）。不折的话，长行会被某些中继自行截断 */

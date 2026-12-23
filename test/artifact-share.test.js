@@ -47,7 +47,9 @@ function buildConfig(dataDir, artifactOverrides = {}) {
       enabled: true, maxBytes: 256 * 1024, maxVersions: 20, allowedOrigins: [], ...artifactOverrides,
     },
     devConsole: false,
-    webUi: false,
+    webUi: true,
+    webDir: path.resolve(import.meta.dirname, '../web'),
+    platform: { name: '旧名称' },
   }
 }
 
@@ -73,7 +75,7 @@ async function startServer(dataDir, config = buildConfig(dataDir)) {
     metrics: { snapshot: () => ({}) },
   })
   await app.listen(0)
-  return { app, base: `http://127.0.0.1:${app.server.address().port}`, artifacts, shares }
+  return { app, base: `http://127.0.0.1:${app.server.address().port}`, artifacts, shares, config }
 }
 
 /**
@@ -167,6 +169,23 @@ describe('生成与撤销', () => {
     assert.equal(meta.share, null)
     const { body } = await api.get('/v1/artifacts')
     assert.equal(body.artifacts[0].share, null)
+  })
+
+  test('改名更新所有入口的标题和 meta，不改变原分享链接或内容', async () => {
+    const { token } = await shared()
+    const sharePath = `/s/${token}`
+    assert.match((await api.anon(sharePath)).text, /<title>旧名称<\/title>/)
+    server.config.platform.name = '中文 $& <a> "引号"'
+    const escaped = '中文 $&amp; &lt;a&gt; &quot;引号&quot;'
+    for (const url of ['/', '/index.html', '/admin/settings', '/market', sharePath]) {
+      const { text, headers } = await api.anon(url)
+      assert.ok(text.includes(`<title>${escaped}</title>`), url)
+      assert.ok(text.includes(`name="platform-name" content="${escaped}"`), url)
+      assert.equal(Number(headers.get('content-length')), Buffer.byteLength(text))
+    }
+    const { body } = await api.anon(`/v1/public/shares/${token}`)
+    assert.equal(body.meta.title, '季度看板')
+    assert.equal(body.files.find(file => file.path === 'index.html').content, FILES[0].content)
   })
 
   test('分享之后，不带任何身份就能读到正文', async () => {

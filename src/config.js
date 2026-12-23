@@ -7,6 +7,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { DEFAULT_PLATFORM_NAME } from '../shared/platform.js'
 
 /**
  * 从文件里补齐环境变量。
@@ -96,6 +97,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
 
   const nodeEnv = str(env.NODE_ENV, 'development')
   const isProduction = nodeEnv === 'production'
+  const platformName = str(env.PLATFORM_NAME) || DEFAULT_PLATFORM_NAME
 
   const config = {
     nodeEnv,
@@ -261,7 +263,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
       pass: str(env.MAIL_SMTP_PASS),
       /** 信封与信头上的发件人。留空就用 MAIL_SMTP_USER —— 多数服务商也只认这一个 */
       from: str(env.MAIL_FROM) || str(env.MAIL_SMTP_USER),
-      fromName: str(env.MAIL_FROM_NAME, 'AgentPod'),
+      fromName: str(env.MAIL_FROM_NAME, platformName),
       /**
        * ⚠️ 关掉证书校验 = 这条链路可以被中间人接管，而信里带着验证码。
        * 只有自建邮件服务器用自签证书时才该动它，且那时更该做的是把 CA 装进系统。
@@ -271,6 +273,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
     },
 
     platform: {
+      name: platformName,
       speedApiBase: str(env.SPEED_API_BASE).replace(/\/+$/, ''),
       referer: str(env.PLATFORM_REFERER),
       fallbackCookie: str(env.FALLBACK_COOKIE),

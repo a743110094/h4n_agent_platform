@@ -1,5 +1,11 @@
+import { DEFAULT_PLATFORM_NAME } from '../../shared/platform.js'
+
 /** 系统配置的类型、校验规则与环境变量映射。 */
 export const SCHEMA = [
+  {
+    module: 'platform', code: 'platform.name', type: 'string', env: 'PLATFORM_NAME', default: DEFAULT_PLATFORM_NAME,
+    required: true, maxLength: 64, pattern: /^[^\p{Cc}]+$/u, secret: false, description: '用于页面标题、界面和邮件，刷新页面后显示新名称',
+  },
   {
     module: 'auth', code: 'auth.password.enabled', type: 'bool', default: 'true',
     required: true, secret: false, description: '是否开启账号密码登录',
@@ -68,7 +74,7 @@ export const SCHEMA = [
     ['mail.host','mail','string','','MAIL_SMTP_HOST','SMTP 主机'],['mail.port','mail','int','465','MAIL_SMTP_PORT','SMTP 端口'],
     ['mail.secure','mail','bool','true','MAIL_SMTP_SECURE','SMTP 隐式 TLS'],['mail.user','mail','string','','MAIL_SMTP_USER','SMTP 用户名'],
     ['mail.pass','mail','string','','MAIL_SMTP_PASS','SMTP 密码'],['mail.from','mail','string','','MAIL_FROM','发件人地址'],
-    ['mail.from_name','mail','string','AgentPod','MAIL_FROM_NAME','发件人名称'],['mail.reject_unauthorized','mail','bool','true','MAIL_TLS_REJECT_UNAUTHORIZED','验证 SMTP TLS 证书'],
+    ['mail.from_name','mail','string','','MAIL_FROM_NAME','发件人名称，留空跟随平台名称'],['mail.reject_unauthorized','mail','bool','true','MAIL_TLS_REJECT_UNAUTHORIZED','验证 SMTP TLS 证书'],
     ['mail.timeout_ms','mail','int','15000','MAIL_TIMEOUT_MS','SMTP 超时毫秒'],
     ['artifacts.enabled','artifacts','bool','true','ARTIFACTS_ENABLED','作品功能开关'],['artifacts.max_bytes','artifacts','int','524288','ARTIFACT_MAX_BYTES','作品单版本字节上限'],
     ['artifacts.max_files','artifacts','int','40','ARTIFACT_MAX_FILES','作品文件数上限'],['artifacts.max_versions','artifacts','int','20','ARTIFACT_MAX_VERSIONS','作品历史版本数'],
@@ -84,6 +90,7 @@ export const SCHEMA = [
     ...(type === 'int' ? integerBounds(code) : {}),
     ...(code === 'llm.retry.extra_patterns' ? { maxItems: 20, maxLength: 64, pattern: /^[^\r\n]+$/ } : {}),
     ...(code === 'auth.register.email_domains' ? { lowerCase: true, pattern: /^[a-z0-9.-]+\.[a-z]{2,}$/ } : {}),
+    ...(code === 'mail.from_name' ? { pattern: /^[^\p{Cc}]+$/u } : {}),
     ...(code === 'limits.usage_currency' ? { required: true, maxLength: 8 } : {}),
     ...(type === 'list' && code === 'artifacts.allowed_origins' ? { maxItems: 50, maxLength: 256 } : {}),
     ...(code === 'llm.max_tokens_field' ? { values: ['', 'max_tokens', 'max_completion_tokens'] } : {}),
