@@ -12,20 +12,19 @@ globalThis.window = { addEventListener() {} }
 globalThis.location = new URL('http://localhost/')
 globalThis.history = { pushState() {}, replaceState() {} }
 const { initRoute, boot, state, send, authUnknown } = await import('./src/stores/app.js')
-const { setCachedAuthMode } = await import('./src/lib/api.js')
 
 async function enter(search, { denied = false, password = false, pathname = '/' } = {}) {
   cells.clear()
-  setCachedAuthMode('password')
   Object.assign(location, { search, pathname })
-  Object.assign(state, { booted: false, authReady: false, needLogin: false, loadingSession: false, sessions: [], agents: [], turns: [], draft: '' })
+  Object.assign(state, { booted: false, authReady: false, needLogin: false, banner: '', loadingSession: false, sessions: [], agents: [], turns: [], draft: '' })
   const requests = []
   globalThis.fetch = async (url, options) => {
     const path = url.split('?')[0]
     requests.push({ path, ...options })
     if (path === '/healthz') return Response.json({ authMode: password ? 'password' : 'none', features: { agents: true } })
     if (path === '/v1/models') return Response.json({ models: [{ id: 'test-model' }], faux: false, fauxModelId: null, user: { username: 'tester' } })
-    if (path === '/v1/auth/me') return denied ? Response.json({}, { status: 401 }) : Response.json({ username: 'tester' })
+    if (path === '/v1/auth/me') return denied || (password && !new URLSearchParams(location.search).has('embed'))
+      ? Response.json({}, { status: 401 }) : Response.json({ username: 'tester' })
     if (path === '/v1/agents') return Response.json({ agents: [{ id: 'chosen' }, { id: 'old' }, { id: 'gone', archived: true }] })
     if (path === '/v1/sessions') return Response.json({ sessions: [{ sessionKey: 'prior', agentId: 'old' }] })
     if (path === '/v1/sessions/prior') return Response.json({ agentId: 'old', messages: [] })
@@ -53,7 +52,8 @@ test('普通模式恢复原会话，不加 embed；password 无本地身份直�
   assert.equal(body.sessionKey, 'prior')
   assert.equal(body.agentId, 'old')
   assert.ok(!('embed' in body))
-  assert.equal((await enter('', { password: true })).length, 1)
+  const deniedCalls = await enter('', { password: true })
+  assert.deepEqual(deniedCalls.map(r => r.path), ['/healthz', '/v1/auth/me'])
   assert.equal(state.needLogin, true)
 })
 
@@ -89,9 +89,11 @@ test('网关身份成功，内嵌同页两轮同键，再进换键', async () =>
   assert.notEqual(state.activeKey, key)
 })
 
-test('网关 401 不继续加载或发送', async () => {
+test('网关 401 只提示登录失效，不弹密码框、不跳转、不继续加载或发送', async () => {
   const calls = await enter('?embed=1&agentId=chosen', { denied: true, password: true })
-  assert.equal(state.needLogin, true)
+  assert.equal(state.needLogin, false)
+  assert.equal(state.loginError, '')
+  assert.equal(state.banner, '登录已失效，请在宿主应用中重新登录')
   assert.deepEqual(await post(calls), [])
   assert.deepEqual(calls.map(r => r.path), ['/healthz', '/v1/auth/me'])
 })

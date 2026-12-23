@@ -13,8 +13,8 @@ import { reactive, watch } from 'vue'
 
 import {
   api, getDevUsername, setDevUsername, getAuthToken, setAuthToken,
-  getCachedAuthMode, setCachedAuthMode, loginMethods, takeOidcCallback,
-  isRedirectingToLogin, clearSsoRetryMarker, onNeedLogin,
+  loginMethods, takeOidcCallback, startOidcLogin, markOidcAttempt, clearOidcAttempt,
+  saveLoginTarget, takeLoginTarget, onNeedLogin, isRedirectingToLogin,
 } from '../lib/api.js'
 import { ADMIN_TABS, parsePath, pathFor } from '../lib/route.js'
 
@@ -408,9 +408,8 @@ export async function login(username, password) {
   try {
     const data = await api.login(username, password)
     setAuthToken(data.token)
-    state.needLogin = false
     state.loginError = ''
-    await bootAfterLogin()
+    await finishLogin()
   } catch (error) {
     /**
      * 密码是对的，只是账号还没激活（服务端回 403 + details.activationRequired）。
@@ -441,8 +440,7 @@ export async function register(username, password, email = '') {
       return { pendingActivation: true, username, email: data.email || '', expiresAt: data.expiresAt || 0 }
     }
     setAuthToken(data.token)
-    state.needLogin = false
-    await bootAfterLogin()
+    await finishLogin()
     return { ok: true }
   } catch (error) {
     state.loginError = error.message || '注册失败'
@@ -456,8 +454,7 @@ export async function activateAccount(username, code) {
   try {
     const data = await api.activateAccount(username, code)
     setAuthToken(data.token)
-    state.needLogin = false
-    await bootAfterLogin()
+    await finishLogin()
     return { ok: true }
   } catch (error) {
     state.loginError = error.message || '激活失败'
@@ -480,7 +477,6 @@ export async function resendActivationCode(username) {
 export function logout() {
   resetModelIdentity()
   setAuthToken('')
-  state.needLogin = true
   state.user = null
   // 角色跟着清：不清的话，换个人登录进来会先看到上一个人的管理员入口
   state.account = null
@@ -529,6 +525,7 @@ export function logout() {
   state.composerContext = null
   state.composerError = ''
   state.compacting = false
+  showLogin()
 }
 
 export { getDevUsername, setDevUsername }
@@ -564,10 +561,10 @@ let applyingUrl = false
 /**
  * 状态 → 地址。
  *
- * `search` 和 `hash` 原样留着：里面可能有别处在管的标记（sso_retry 见 lib/api.js），
- * 这里只负责 pathname 那一段。
+ * 这里只同步 pathname，保留查询和片段。
  */
 function syncUrl({ replace = false } = {}) {
+  if (state.needLogin || isRedirectingToLogin()) return
   const path = pathFor(state)
   if (path === location.pathname) return
   history[replace ? 'replaceState' : 'pushState'](null, '', `${path}${location.search}${location.hash}`)
@@ -727,8 +724,6 @@ async function applyRoute(route) {
  * 判定要等 healthz 和 /me，而那是 applyRoute 的活。乐观地先画上，boot 之后
  * 发现去不了再落回对话 —— 反过来（先画对话，确认能去再切）就是现在这个 bug。
  *
- * needLogin 同理：本地记着上次的登录方式且手里没令牌，就先把登录框摆上，
- * 不再让人先看半屏聊天界面（见 lib/api.js:getCachedAuthMode）。
  */
 export function initRoute() {
   const route = parsePath()
@@ -740,7 +735,9 @@ export function initRoute() {
   // 分享页和访客市场页由 App.vue 直接按地址接管，不经过这份状态
   if (route.name === 'share') return
 
-  if (state.embed) {
+  if (route.name === 'login' && !state.embed) {
+    state.needLogin = true
+  } else if (state.embed) {
     state.view = 'chat'
     state.loadingSession = true
   } else if (route.name === 'admin') {
@@ -775,23 +772,18 @@ export function initRoute() {
     }
   }
 
-  if (!state.embed && getCachedAuthMode() === 'password' && !getAuthToken()) {
-    state.needLogin = true
-  }
 }
 
-/**
- * 首屏还答不上"要不要先登录"：既没有本地身份，也没记着这个部署的登录方式，
- * 而 healthz 还没回来。这时候画应用外壳等于赌它不用登录，赌输了就是那一闪。
- *
- * 只有**第一次访问**会落进这里，之后 getCachedAuthMode 就有答案了。
- */
 export function authUnknown() {
-  return !state.authReady && !hasStoredIdentity() && (state.embed || !getCachedAuthMode())
+  return (!state.authReady && !state.needLogin && !hasStoredIdentity()) || isRedirectingToLogin()
 }
 
 /** 浏览器的前进/后退。地址已经变好了，这里只负责把状态搬过去 */
 async function onPopState() {
+  if (state.needLogin || parsePath().name === 'login') {
+    location.reload()
+    return
+  }
   await applyRoute(parsePath())
   /**
    * 状态没跟上时把地址改回来（这一轮还在跑时 openSession 会拒绝切换）。
@@ -802,22 +794,67 @@ async function onPopState() {
 
 /* ═══════════════ 启动 ═══════════════ */
 
+function showLogin(error = '') {
+  history.replaceState(null, '', '/login')
+  state.loginError = error
+  state.needLogin = true
+  state.loadingSession = false
+  hideBanner()
+}
+
+function requireLogin() {
+  if (state.embed) {
+    const message = '登录已失效，请在宿主应用中重新登录'
+    showBanner(message)
+    return message
+  }
+  if (location.pathname === '/login') {
+    setAuthToken('')
+    state.account = null
+    return ''
+  }
+  if (state.needLogin) return ''
+  const methods = loginMethods(state.health)
+  if (!methods.password && !methods.oidc) return ''
+  setAuthToken('')
+  state.account = null
+  saveLoginTarget()
+  if (methods.oidc && startOidcLogin({ automatic: true })) return '正在跳转到 SSO 登录…'
+  showLogin()
+  return '需要登录'
+}
+
+async function finishLogin(identity) {
+  identity ??= await api.me({ handleLogin: false })
+  clearOidcAttempt()
+  if (location.pathname === '/login') {
+    history.replaceState(null, '', takeLoginTarget())
+    initRoute()
+  }
+  state.needLogin = false
+  await bootAfterLogin(identity)
+}
+
 /**
  * healthz 之后拉取全部数据的公共逻辑。
  * 登录成功后和首次 boot 都走这里。
  *
  * `route` 是这次要落到哪一页。默认读地址栏 —— 冷启动读的是用户粘进来的那条链接，
- * 登录之后读的是他被拦下来之前想去的那条（登录框不改地址，所以它还在）。
+ * 登录后由 finishLogin 先恢复被拦下的目标地址。
  */
 async function bootAfterLogin(identity) {
   const route = parsePath()
-  if (identity) state.account = identity.account || null
+  if (identity) {
+    state.account = identity.account || null
+    state.user = identity.user || null
+  }
   state.features = state.health?.features || {}
   state.projectId = localStorage.getItem(PROJECT_KEY) || ''
   state.agentId = state.targetAgentId === null ? localStorage.getItem(AGENT_KEY) || '' : ''
   if (state.targetAgentId !== null) state.agents = []
 
   await refreshProjects()
+  if (state.needLogin || isRedirectingToLogin()) return
   await Promise.all([
     loadModels(),
     loadSkills(),
@@ -834,10 +871,12 @@ async function bootAfterLogin(identity) {
     state.features.artifacts ? refreshArtifacts() : null,
   ])
 
+  if (state.needLogin || isRedirectingToLogin()) return
+
   // 模型清单会初始化当前身份，之后再取该账号的市场徽标与私有应用。
   await refreshAgents()
+  if (state.needLogin || isRedirectingToLogin()) return
   if (state.targetAgentId !== null) state.agentId = state.targetAgentId
-  if (!isRedirectingToLogin()) clearSsoRetryMarker()
 
   /**
    * 先把对话摆好，再盖上要去的那一页。
@@ -881,76 +920,66 @@ export async function boot() {
   // 前进/后退。只在应用外壳里挂 —— 分享页没有第二个去处可去
   window.addEventListener('popstate', onPopState)
 
-  // password 模式下，401 时不跳 SSO 而是弹登录框
-  const callback = takeOidcCallback()
-  const requiresLogin = () => {
-    const methods = loginMethods(state.health)
-    return methods.password || methods.oidc
-  }
-  onNeedLogin(() => {
-    state.needLogin = true
-    // 登录框一出来就把横幅清掉：这时候屏幕上挂着的多半是"因为没登录"才失败的那几条，
-    // 它们全都会在登录之后自动好，留着只会让人以为登录之后还有别的问题
-    hideBanner()
-  }, requiresLogin)
+  const callback = state.embed ? null : takeOidcCallback()
+  onNeedLogin(requireLogin)
 
   try {
     state.health = await api.health()
   } catch {
-    showBanner('服务端连不上，检查 agent 是否在跑')
+    state.loginError = '服务端连不上，检查 agent 是否在跑'
+    showBanner(state.loginError)
   }
 
-  /**
-   * 到这里"要不要登录"才算有了答案，`initRoute` 之前那个猜测该以它为准。
-   *
-   * 连不上服务端时**不动缓存也不清 needLogin**：那次猜测仍然是现有的最好答案，
-   * 而把登录框收掉只会换来一屏什么都加载不出来的空应用。
-   */
-  if (state.health?.authMode) {
-    setCachedAuthMode(state.health.authMode)
-  }
-  // 内嵌页的登录态可能只在网关；先让它验证，不从 URL 或 Cookie 提取凭据。
-  if (state.embed && !hasStoredIdentity()) {
-    let identity
-    try {
-      identity = await api.me()
-      if (!identity?.username) throw new Error('身份接口未返回用户名')
-    } catch (error) {
-      if (error.status === 401 && !isRedirectingToLogin()) state.needLogin = true
-      else showBanner(`身份验证失败：${error.message}`)
-      state.authReady = true
-      state.loadingSession = false
-      return
-    }
-    state.authReady = true
-    return bootAfterLogin(identity)
-  }
-  state.authReady = true
-
-  // dev 模式下先给个默认身份，否则首屏所有接口都会 401，而改身份的输入框就在下面
   if (state.health?.authMode === 'dev' && !getDevUsername()) setDevUsername('dev')
-
-  if (callback && state.health?.authMode !== 'dev') {
+  const methods = loginMethods(state.health)
+  if (callback) {
+    markOidcAttempt()
     try {
-      if (callback.error !== null || !callback.code) throw new Error(callback.error || 'SSO 登录失败，请重试')
+      if (!methods.oidc || callback.error !== null || !callback.code) throw new Error(callback.error || 'SSO 登录失败，请重试')
       const data = await api.oidcExchange(callback.code)
       if (!data?.token) throw new Error('SSO 登录未返回令牌，请重试')
       setAuthToken(data.token)
-      state.loginError = ''
+      history.replaceState(null, '', '/login')
+      await finishLogin()
     } catch (error) {
       setAuthToken('')
-      state.loginError = error.message || 'SSO 登录失败，请重试'
-      state.needLogin = true
-      state.booted = true
-      return
+      showLogin(error.message || 'SSO 登录失败，请重试')
+    } finally {
+      state.authReady = true
     }
-  }
-
-  state.needLogin = requiresLogin() && !getAuthToken()
-  if (state.needLogin) {
-    state.booted = true
     return
   }
 
-  await bootAfterLogin()
+  try {
+    if (!state.embed && location.pathname === '/login' && !getAuthToken() && (methods.password || methods.oidc)) {
+      state.needLogin = true
+      return
+    }
+    if (state.embed || methods.password || methods.oidc) {
+      const identity = await api.me({ handleLogin: false })
+      if (location.pathname === '/login' && !state.embed) {
+        takeLoginTarget()
+        history.replaceState(null, '', '/')
+        initRoute()
+      }
+      await finishLogin(identity)
+    } else if (location.pathname === '/login' && !state.embed) {
+      if (state.health?.authMode === 'dev' || state.health?.authMode === 'none') {
+        history.replaceState(null, '', '/')
+        state.needLogin = false
+        await bootAfterLogin()
+      } else if (state.health) {
+        state.loginError = '本部署未启用登录方式'
+      }
+    } else {
+      await bootAfterLogin()
+    }
+  } catch (error) {
+    if (error.status === 401) requireLogin()
+    else if (state.needLogin) state.loginError = `身份验证失败：${error.message}`
+    else showBanner(`身份验证失败：${error.message}`)
+  } finally {
+    state.authReady = true
+    state.loadingSession = false
+  }
 }

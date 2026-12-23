@@ -60,7 +60,7 @@ const DEFAULT_WEB_DIR = path.resolve(__dirname, '../../web/dist')
  * 白名单是多一行维护换一次说得清的失败 —— 前端加一条新地址时这里要跟着加，
  * 忘了的话表现很明确：应用里点得进去，刷新就 404。
  */
-const APP_PATHS = [/^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
+const APP_PATHS = [/^\/login$/, /^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
 
 function isAppPath(pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
