@@ -74,10 +74,10 @@ test('startup consumes OIDC callbacks before protected requests', async t => {
   assert.equal(storage.get('ap.devUsername'), 'dev')
 })
 
-test('direct /login shows manual methods without auto OIDC or session check', async t => {
-  await installBrowser()
-  const { boot, state } = await import('../src/stores/app.js')
-  const { clearOidcAttempt } = await import('../src/lib/api.js')
+test('direct /login checks a stored token once and clears it on 401', async t => {
+  const storage = await installBrowser()
+  const { boot, initRoute, state } = await import('../src/stores/app.js')
+  const { clearOidcAttempt, setAuthToken } = await import('../src/lib/api.js')
   clearOidcAttempt()
   state.loginError = ''
   state.needLogin = false
@@ -95,6 +95,16 @@ test('direct /login shows manual methods without auto OIDC or session check', as
   assert.equal(state.loginError, '')
   assert.equal(location.pathname + location.search, '/login?next=1')
   assert.equal(meCalls, 0)
+
+  setAuthToken('expired')
+  initRoute()
+  await boot()
+  assert.equal(meCalls, 1)
+  assert.equal(storage.has('ap.authToken'), false)
+  assert.equal(state.needLogin, true)
+  assert.equal(location.pathname + location.search, '/login?next=1')
+  await boot()
+  assert.equal(meCalls, 1)
   state.needLogin = false
 })
 
