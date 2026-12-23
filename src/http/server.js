@@ -21,6 +21,8 @@ import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
 import { createAuditRoutes } from './routes/audit.js'
 import { llmEffectiveMode } from '../config.js'
+import { escapeHtml } from '../html.js'
+import { DEFAULT_PLATFORM_NAME } from '../../shared/platform.js'
 import { FAUX_API } from '../credentials/broker.js'
 import { sendArtifactFile } from './routes/artifact-io.js'
 import { createArtifactRoutes } from './routes/artifacts.js'
@@ -60,7 +62,7 @@ const DEFAULT_WEB_DIR = path.resolve(__dirname, '../../web/dist')
  * 白名单是多一行维护换一次说得清的失败 —— 前端加一条新地址时这里要跟着加，
  * 忘了的话表现很明确：应用里点得进去，刷新就 404。
  */
-const APP_PATHS = [/^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
+const APP_PATHS = [/^\/login$/, /^\/agents\/?$/, /^\/connectors$/, /^\/memory$/, /^\/cron$/, /^\/skills$/, /^\/c\/[^/]+$/, /^\/artifacts(\/[^/]+)?$/, /^\/admin(\/[^/]+)?$/]
 
 function isAppPath(pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
@@ -192,7 +194,7 @@ function openSse(res) {
  *
  * @returns {Promise<boolean>} 是否已经把响应写完
  */
-async function serveStatic(res, pathname, { webDir, confineTo = webDir } = {}) {
+async function serveStatic(res, pathname, { webDir, confineTo = webDir, platformName } = {}) {
   let decoded
   try {
     decoded = decodeURIComponent(pathname)
@@ -211,9 +213,13 @@ async function serveStatic(res, pathname, { webDir, confineTo = webDir } = {}) {
   } catch {
     return false
   }
+  if (pathname === '/index.html') {
+    const name = escapeHtml(platformName || DEFAULT_PLATFORM_NAME)
+    body = body.toString('utf8').replaceAll('__PLATFORM_NAME__', () => name)
+  }
   res.writeHead(200, {
     'Content-Type': type,
-    'Content-Length': body.length,
+    'Content-Length': Buffer.byteLength(body),
     // 开发期改完刷新就要看到新的；这点体积不值得为它调缓存
     'Cache-Control': 'no-cache',
   })
@@ -922,7 +928,7 @@ export function createServer({
             res.writeHead(302, { Location: redirect, 'Cache-Control': 'no-store' })
             return res.end()
           }
-          if (await serveStatic(res, '/index.html', { webDir })) return
+          if (await serveStatic(res, '/index.html', { webDir, platformName: config.platform?.name })) return
         }
         // Vite 把带哈希的 JS/CSS 都放在 assets/ 下，也就是首屏必需的那几个文件
         const assetsDir = path.join(webDir, 'assets')
@@ -943,7 +949,7 @@ export function createServer({
          * 而不是浏览器默认的空白 404）。
          */
         if (shares?.enabled && (url.pathname.startsWith('/s/') || url.pathname === '/market')) {
-          if (await serveStatic(res, '/index.html', { webDir })) return
+          if (await serveStatic(res, '/index.html', { webDir, platformName: config.platform?.name })) return
         }
       }
     }

@@ -23,8 +23,9 @@
 import { computed, onUnmounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
 import { activateAccount, login, register, resendActivationCode, state } from '@/stores/app.js'
-import { loginMethods } from '@/lib/api.js'
+import { loginMethods, startOidcLogin } from '@/lib/api.js'
 
 const features = computed(() => state.health?.features || {})
 const canRegister = computed(() => Boolean(features.value.register))
@@ -114,7 +115,7 @@ async function onSubmit() {
 
 function onOidcLogin() {
   loading.value = true
-  location.assign('/v1/auth/oidc/login')
+  startOidcLogin()
 }
 
 async function onResend() {
@@ -137,7 +138,7 @@ async function onResend() {
     <form class="login-card" @submit.prevent="onSubmit">
       <div class="login-brand">
         <span class="brand-mark"><AppIcon name="sparkle" :size="18" filled /></span>
-        <span class="brand-name">AgentPod</span>
+        <span class="brand-name">{{ platformName }}</span>
       </div>
 
       <template v-if="methods.password">
@@ -208,6 +209,7 @@ async function onResend() {
 }
 
 .login-brand {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -218,6 +220,7 @@ async function onResend() {
   color: var(--foreground);
 }
 .login-brand .brand-mark {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;

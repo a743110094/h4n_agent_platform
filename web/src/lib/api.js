@@ -6,41 +6,67 @@
  *   - AUTH_MODE=dev 时后端信任 `X-Username` 头，界面上那个输入框就是喂它的。
  * 两种模式下都不会有凭据落到前端。
  *
- * 未登录时后端回 401，password 模式弹登录框，见下面 handleUnauthorized()。
+ * 当前身份失效时由应用按登录开关分流。
  */
 
 const DEV_USERNAME_KEY = 'ap.devUsername'
 const AUTH_TOKEN_KEY = 'ap.authToken'
-const AUTH_MODE_KEY = 'ap.authMode'
-
-const SSO_RETRY_PARAM = 'sso_retry'
+const OIDC_ATTEMPT_KEY = 'ap.oidcAttempted'
+const OIDC_TARGET_KEY = 'ap.oidcReturnTo'
 
 let redirecting = false
+let oidcAttempted = false
+
+export function saveLoginTarget() {
+  try { sessionStorage.setItem(OIDC_TARGET_KEY, `${location.pathname}${location.search}${location.hash}`) } catch { /* storage may be disabled */ }
+}
+
+export function takeLoginTarget() {
+  let target = ''
+  try { target = sessionStorage.getItem(OIDC_TARGET_KEY) || ''; sessionStorage.removeItem(OIDC_TARGET_KEY) } catch { /* storage may be disabled */ }
+  if (!/^\/(?![/\\])/.test(target) || /[\u0000-\u001f\u007f]/.test(target)) return '/'
+  const url = new URL(target, location.origin)
+  if (url.origin !== location.origin || url.pathname.startsWith('//') || /^\/login\/*$/.test(url.pathname) || url.searchParams.has('oidc_code') || url.searchParams.has('oidc_error')) return '/'
+  return `${url.pathname}${url.search}${url.hash}`
+}
+
+export function markOidcAttempt() {
+  oidcAttempted = true
+  try { sessionStorage.setItem(OIDC_ATTEMPT_KEY, '1') } catch { /* storage may be disabled */ }
+}
+
+export function startOidcLogin({ automatic = false } = {}) {
+  if (redirecting) return true
+  if (automatic) {
+    // Without storage, a navigation cannot carry the loop guard to the next document.
+    try {
+      if (oidcAttempted || sessionStorage.getItem(OIDC_ATTEMPT_KEY)) return false
+      sessionStorage.setItem(OIDC_ATTEMPT_KEY, '1')
+    } catch { return false }
+    oidcAttempted = true
+  } else {
+    markOidcAttempt()
+  }
+  redirecting = true
+  location[automatic ? 'replace' : 'assign']('/v1/auth/oidc/login')
+  return true
+}
 
 /** 界面别的地方据此把"报错"换成"正在跳转"的说法 */
 export function isRedirectingToLogin() {
   return redirecting
 }
 
-/**
- * 登录成功之后把地址栏上的标记抹掉。
- *
- * 不抹的话它会一直留在 URL 里，于是**下一次**登录态过期时前端会以为
- * "已经试过一次了"而拒绝跳转，只给用户看一条错误 —— 明明重新登录就能好。
- * 用 replaceState 是为了不往历史里塞一条记录（用户按返回键不该回到带标记的地址）。
- */
-export function clearSsoRetryMarker() {
-  const url = new URL(location.href)
-  if (!url.searchParams.has(SSO_RETRY_PARAM)) return
-  url.searchParams.delete(SSO_RETRY_PARAM)
-  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+/** 会话确认成功后才解除本标签页的自动跳转限制。 */
+export function clearOidcAttempt() {
+  oidcAttempted = false
+  try { sessionStorage.removeItem(OIDC_ATTEMPT_KEY) } catch { /* storage may be disabled */ }
 }
 
-/** password 模式下 401 时由前端弹登录框，不跳 SSO */
 let needLoginCallback = null
 
 export function loginMethods(health) {
-  const mode = health?.authMode ?? getCachedAuthMode()
+  const mode = health?.authMode
   const features = health?.features || {}
   return {
     password: mode !== 'dev' && (features.passwordLogin ?? (mode === 'password')),
@@ -59,45 +85,18 @@ export function takeOidcCallback() {
   return { code, error }
 }
 
-let usesLoginOverlay = () => false
-export function onNeedLogin(callback, enabled = () => false) {
+export function onNeedLogin(callback) {
   needLoginCallback = callback
-  usesLoginOverlay = enabled
 }
 
 /**
- * 401 时弹出前端登录框（password 模式）。
- *
- * `sentToken` 是**这次请求实际带出去的那个令牌**。它存在是为了挡住一类竞态：
- * 页面加载时会并发打好几个接口，如果 localStorage 里躺着一个失效令牌
- * （服务端没配 SESSION_SECRET 时，重启就会让所有旧令牌失效），这几个请求会**一起** 401。
- * 第一条把令牌清掉、弹出登录框；用户登录成功之后，**后到的那几条 401 仍在路上** ——
- * 不判一下就会把刚登录好的人又踢回登录框。
- *
- * 判据是"令牌变过没有"：变过就说明这条 401 说的是一个我们已经扔掉的身份，与现在无关。
+ * 401 只处理本次请求实际发送、且仍然有效的身份快照。
+ * 页面会并发请求；旧身份的 401 不应把刚登录的用户再踢出去。
  */
-function handleUnauthorized(status, payload, sentToken) {
-  if (status !== 401 || redirecting) return ''
-  if (sentToken !== getAuthToken()) return ''
-
-  // password 模式：清掉过期 token，通知前端弹登录框
-  if (payload?.details?.authMode === 'password' || usesLoginOverlay()) {
-    setAuthToken('')
-    if (payload?.details?.authMode === 'password') setCachedAuthMode('password')
-    needLoginCallback?.()
-    return '需要登录'
-  }
-
-  const loginUrl = payload?.details?.loginUrl
-  if (!loginUrl) return ''
-  if (new URLSearchParams(location.search).has(SSO_RETRY_PARAM)) {
-    // 刚从 SSO 回来就又 401，说明不是"没登录"而是别的问题（票验不过、
-    // Cookie 没到服务端…）。这时候必须把真实原因显示出来，再跳一次只会转圈。
-    return ''
-  }
-  redirecting = true
-  location.replace(loginUrl)
-  return '登录态已失效，正在跳转到登录页…'
+function handleUnauthorized(status, identity, path) {
+  if (status !== 401 || redirecting || !identity.current()) return ''
+  if (path === '/healthz' || /^\/v1\/auth\/(?:login|register|activate|activation\/resend|oidc\/exchange)$/.test(path)) return ''
+  return needLoginCallback?.() || ''
 }
 
 export function getDevUsername() {
@@ -118,31 +117,6 @@ export function setAuthToken(token) {
   else localStorage.removeItem(AUTH_TOKEN_KEY)
 }
 
-/**
- * 这个部署上一次说的登录方式（`password` / `sso` / `dev` / `none`）。
- *
- * ── 它存在的唯一理由：第一帧就知道该不该画登录框 ──────────────────────
- *
- * 真正的答案在 `/healthz` 里，而那是一次网络请求。在它回来之前，界面只有两个选择：
- * 先画应用（猜"已登录"），或者先画登录框（猜"没登录"）—— 猜错的那一下就是用户看到的
- * "先闪一下聊天页再跳登录"。而**登录方式是部署的属性，不是这个人的状态**：
- * 一个部署配成 password 就一直是 password，记在本地几乎不会过时。
- *
- * 所以配上"本地有没有令牌"（getAuthToken），冷启动那一刻就能答得上来：
- * 记着是 password 且手里没令牌 → 直接画登录框，一帧都不闪。
- *
- * **它不是凭据，也不参与任何判定** —— 服务端该 401 照样 401。猜错的代价只是
- * 多闪一下（比如部署真的从 password 换成了 sso），boot 拿到 healthz 就会当场纠正。
- * 退出登录时**不清它**：换个人登录进来，登录方式还是同一个。
- */
-export function getCachedAuthMode() {
-  return localStorage.getItem(AUTH_MODE_KEY) || ''
-}
-
-export function setCachedAuthMode(mode) {
-  if (mode) localStorage.setItem(AUTH_MODE_KEY, mode)
-  else localStorage.removeItem(AUTH_MODE_KEY)
-}
 
 // 页面只持有不透明的身份句柄；检查和构造请求头使用同一份快照，不将凭据放入 Vue 状态。
 const identities = new WeakMap()
@@ -231,7 +205,7 @@ export function getStreamTrace() {
 }
 
 /** 两处（普通请求 / SSE 流）用同一套 401 处理与记账，别各写一遍 */
-function toApiError(response, payload, text, { method = 'GET', path = '', sentToken = '' } = {}) {
+function toApiError(response, payload, text, { method = 'GET', path, identity, handleLogin = true }) {
   recordEvent({
     method,
     path,
@@ -241,8 +215,7 @@ function toApiError(response, payload, text, { method = 'GET', path = '', sentTo
     requestId: payload?.requestId || response.headers.get('x-request-id') || '',
     traceId: response.headers.get('x-trace-id') || '',
   })
-  const redirectMessage = path === '/v1/auth/oidc/exchange' || path === '/v1/auth/login'
-    ? '' : handleUnauthorized(response.status, payload, sentToken)
+  const redirectMessage = handleLogin ? handleUnauthorized(response.status, identity, path) : ''
   return new ApiError(redirectMessage || payload?.message || text || `HTTP ${response.status}`, {
     code: payload?.code || '',
     status: response.status,
@@ -252,9 +225,8 @@ function toApiError(response, payload, text, { method = 'GET', path = '', sentTo
   })
 }
 
-async function request(path, { method = 'GET', body, identity = captureIdentity() } = {}) {
+async function request(path, { method = 'GET', body, identity = captureIdentity(), handleLogin = true } = {}) {
   const credentials = identities.get(identity)
-  const sentToken = credentials.token
   const response = await fetch(path, {
     method,
     credentials: 'include', // sso 模式全靠它把登录态 cookie 带上
@@ -268,7 +240,7 @@ async function request(path, { method = 'GET', body, identity = captureIdentity(
   } catch {
     // 不是 JSON（网关的错误页之类），把原文当消息
   }
-  if (!response.ok) throw toApiError(response, payload, text, { method, path, sentToken })
+  if (!response.ok) throw toApiError(response, payload, text, { method, path, identity, handleLogin })
   return payload
 }
 
@@ -348,7 +320,7 @@ export const api = {
   /** 改自己的密码。**必须带旧密码** —— 只凭令牌就能改密等于把"临时借用"变成"永久接管" */
   changePassword: (oldPassword, newPassword) =>
     request('/v1/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
-  me: () => request('/v1/auth/me'),
+  me: (options) => request('/v1/auth/me', options),
 
   /**
    * 这个人手上还有哪些 run 在跑。**刷新页面之后靠它把断掉的那条找回来** ——
@@ -564,7 +536,6 @@ export const publicApi = {
 export async function streamChat({ prompt, sessionKey, model, projectId, agentId, embed, attachments = [], genuiAnswer = null, signal, identity = captureIdentity() }, onFrame) {
   const trace = startTrace()
   const credentials = identities.get(identity)
-  const sentToken = credentials.token
   const response = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
@@ -589,7 +560,7 @@ export async function streamChat({ prompt, sessionKey, model, projectId, agentId
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream', sentToken })
+    throw toApiError(response, payload, text, { method: 'POST', path: '/v1/chat/stream', identity })
   }
 
   await readSseStream(response, onFrame, trace)
@@ -665,11 +636,11 @@ async function readSseStream(response, onFrame, { startedAt, trace }) {
  */
 export async function resumeRun({ runId, from = 0, signal }, onFrame) {
   const trace = startTrace()
-  const sentToken = getAuthToken()
+  const identity = captureIdentity()
   const response = await fetch(`/v1/runs/${encodeURIComponent(runId)}/events?from=${from}`, {
     method: 'GET',
     credentials: 'include',
-    headers: headers(),
+    headers: headers({}, identities.get(identity)),
     signal,
   })
 
@@ -677,7 +648,7 @@ export async function resumeRun({ runId, from = 0, signal }, onFrame) {
     const text = await response.text().catch(() => '')
     let payload = null
     try { payload = JSON.parse(text) } catch { /* 非 JSON 就用原文 */ }
-    throw toApiError(response, payload, text, { method: 'GET', path: `/v1/runs/${runId}/events`, sentToken })
+    throw toApiError(response, payload, text, { path: `/v1/runs/${runId}/events`, identity })
   }
 
   await readSseStream(response, onFrame, trace)

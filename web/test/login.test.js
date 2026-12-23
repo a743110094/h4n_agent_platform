@@ -1,3 +1,4 @@
+/* global URL, Response, location, sessionStorage */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -6,6 +7,10 @@ async function installBrowser() {
   const storage = new Map()
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k),
+  } })
+  const session = new Map()
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: k => session.get(k), setItem: (k,v) => session.set(k,v), removeItem: k => session.delete(k),
   } })
   // Import Vue before installing the minimal browser facade.
   await import('vue')
@@ -43,28 +48,99 @@ test('startup consumes OIDC callbacks before protected requests', async t => {
   assert.equal(storage.get('ap.authToken'), 'jwt')
   assert.deepEqual(loginMethods(state.health), { password: false, oidc: true })
   rejectProtected = true
-  await assert.rejects(api.models())
-  assert.equal(state.needLogin, true)
-  assert.equal(storage.has('ap.authToken'), false)
-  await boot()
-  assert.equal(exchanged, 1)
-  assert.equal(state.needLogin, true)
-  location.search = '?oidc_error=100%25&oidc_code=unused&keep=1'
+  location.href = 'https://example.test/?oidc_error=100%25&oidc_code=unused&keep=1'
   await boot()
   assert.equal(state.loginError, '100%')
-  assert.equal(location.search + location.hash, '?keep=1#anchor')
+  assert.equal(location.pathname + location.search, '/login')
   assert.equal(exchanged, 1)
   failExchange = true
-  location.search = '?keep=1&oidc_code=once'
+  location.href = 'https://example.test/?keep=1&oidc_code=once#anchor'
   await boot()
   assert.equal(state.loginError, 'code expired')
   assert.equal(state.needLogin, true)
   assert.equal(exchanged, 2)
+  failExchange = false
+  location.href = 'https://example.test/?keep=1&oidc_code=once#anchor'
+  await boot()
+  assert.equal(location.pathname, '/login')
+  assert.ok(state.loginError)
+  assert.equal(storage.has('ap.authToken'), false)
+  await assert.rejects(api.models())
+  assert.equal(location.pathname, '/login')
   mode = 'dev'
   rejectProtected = false
   await boot()
   assert.equal(state.needLogin, false)
   assert.equal(storage.get('ap.devUsername'), 'dev')
+})
+
+test('direct /login checks a stored token once and clears it on 401', async t => {
+  const storage = await installBrowser()
+  const { boot, initRoute, state } = await import('../src/stores/app.js')
+  const { clearOidcAttempt, setAuthToken } = await import('../src/lib/api.js')
+  clearOidcAttempt()
+  state.loginError = ''
+  state.needLogin = false
+  location.href = 'https://example.test/login?next=1'
+  location.replace = path => { throw new Error(`unexpected replace: ${path}`) }
+  location.assign = path => { throw new Error(`unexpected assign: ${path}`) }
+  let meCalls = 0
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/healthz') return Response.json({ authMode: 'password', features: { passwordLogin: true, oidcLogin: true } })
+    if (path === '/v1/auth/me') meCalls++
+    return Response.json({}, { status: 401 })
+  })
+  await boot()
+  assert.equal(state.needLogin, true)
+  assert.equal(state.loginError, '')
+  assert.equal(location.pathname + location.search, '/login?next=1')
+  assert.equal(meCalls, 0)
+
+  setAuthToken('expired')
+  initRoute()
+  await boot()
+  assert.equal(meCalls, 1)
+  assert.equal(storage.has('ap.authToken'), false)
+  assert.equal(state.needLogin, true)
+  assert.equal(location.pathname + location.search, '/login?next=1')
+  await boot()
+  assert.equal(meCalls, 1)
+  state.needLogin = false
+})
+
+test('only current 401 redirects once and preserves a safe deep link', async t => {
+  await installBrowser()
+  const { boot, state } = await import('../src/stores/app.js')
+  const { api, setAuthToken, takeLoginTarget, clearOidcAttempt } = await import('../src/lib/api.js')
+  clearOidcAttempt()
+  const jumps = []
+  location.replace = path => jumps.push(path)
+  location.href = 'https://example.test/c/x?q=1#h'
+  let oidcLogin = false
+  t.mock.method(globalThis, 'fetch', async path => path === '/healthz'
+    ? Response.json({ authMode: 'password', features: { oidcLogin, passwordLogin: true } })
+    : Response.json({ message: 'expired' }, { status: 401 }))
+  await boot()
+  assert.equal(location.pathname, '/login')
+  assert.equal(takeLoginTarget(), '/c/x?q=1#h')
+  for (const bad of ['//example.org', '/\\example.org', '/login', '/?oidc_code=x', 'https://example.org']) {
+    sessionStorage.setItem('ap.oidcReturnTo', bad)
+    assert.equal(takeLoginTarget(), '/')
+  }
+  oidcLogin = true
+  await boot()
+  assert.deepEqual(jumps, [])
+  state.needLogin = false
+  location.href = 'https://example.test/c/x?q=1#h'
+  setAuthToken('old')
+  const pending = api.models()
+  setAuthToken('new')
+  await assert.rejects(pending)
+  assert.deepEqual(jumps, [])
+  await Promise.allSettled([api.models(), api.models()])
+  assert.deepEqual(jumps, ['/v1/auth/oidc/login'])
+  assert.equal(takeLoginTarget(), '/c/x?q=1#h')
+  assert.equal(takeLoginTarget(), '/')
 })
 
 test('overlay renders each enabled method once', async t => {

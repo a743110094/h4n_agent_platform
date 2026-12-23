@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
 import {
   createProject, deleteSession, getDevUsername, identityName, logout,
@@ -75,7 +76,7 @@ function onDevUsernameChange(event) {
     <div class="brand">
       <div class="brand-lockup">
         <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
-        <span class="brand-name">AgentPod</span>
+        <span class="brand-name" :title="platformName">{{ platformName }}</span>
       </div>
       <!--
         只负责**收起**。收起之后整条侧栏（连同这个按钮）都不在了，

@@ -44,7 +44,7 @@ export function shareUrl(token) {
 export const MARKET_PATH = '/market'
 
 /** 管理台认得的几页。地址里写了别的（手改、旧链接）一律落到第一页，而不是空白 */
-export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'market', 'audit', 'diagnostics', 'settings', 'menu']
+export const ADMIN_TABS = ['users', 'models', 'groups', 'usage', 'connectors', 'market', 'audit', 'diagnostics', 'settings', 'menu']
 
 /** 坏编码不该让整个界面白屏：解不开就按原样用，交给下游当"查无此物" */
 function decode(value) {
@@ -71,6 +71,7 @@ function decode(value) {
 export function parsePath(pathname = location.pathname) {
   const path = pathname.replace(/\/+$/, '') || '/'
 
+  if (path === '/login') return { name: 'login' }
   if (path === '/agents') return { name: 'agents' }
   if (path === '/connectors') return { name: 'connectors' }
   if (path === '/memory') return { name: 'memory' }
@@ -81,7 +82,7 @@ export function parsePath(pathname = location.pathname) {
   if (path === '/artifacts' || path.startsWith('/artifacts/')) {
     return { name: 'artifacts', artifactId: decode(path.slice('/artifacts/'.length)) }
   }
-  if (path === '/admin/mcp') return { name: 'connectors' }
+  if (path === '/admin/mcp') return { name: 'admin', tab: 'connectors' }
   if (path === '/admin' || path.startsWith('/admin/')) {
     const tab = path.slice('/admin/'.length)
     return { name: 'admin', tab: ADMIN_TABS.includes(tab) ? tab : ADMIN_TABS[0] }
