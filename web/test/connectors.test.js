@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { api } from '../src/lib/api.js'
-import { parsePath } from '../src/lib/route.js'
+import { parsePath, pathFor } from '../src/lib/route.js'
 
 test('connector administration uses authenticated, runtime-independent endpoints', async t => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => k === 'ap.authToken' ? 'test-token' : null } })
@@ -23,4 +23,5 @@ test('connector administration uses authenticated, runtime-independent endpoints
   assert.deepEqual(parsePath('/admin/mcp'), { name: 'admin', tab: 'connectors' })
   assert.deepEqual(parsePath('/admin/connectors'), { name: 'admin', tab: 'connectors' })
   assert.deepEqual(parsePath('/connectors'), { name: 'connectors' })
+  assert.equal(pathFor({ view: 'admin', adminTab: 'connectors' }), '/admin/connectors')
 })
