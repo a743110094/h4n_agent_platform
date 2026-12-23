@@ -303,6 +303,20 @@ export function createAgentStore({ config, storage, logger = console }) {
       return (await market.all()).filter(row => row.snapshot).map(marketSummary)
     },
 
+    /**
+     * 内嵌对话用的市场快照。
+     *
+     * 与 `resolveForRun` 相反：这里**不降级**。拿不到就是拿不到 ——
+     * 内嵌页必须明确报错，悄悄按通用智能体跑等于骗人。
+     */
+    async marketContent({ agentId, version }) {
+      if (typeof agentId !== 'string' || !/^market_a_[a-f0-9]{12}$/.test(agentId)) throw Errors.badRequest('无效的市场 ID')
+      const row = await market.get(agentId)
+      if (!row?.snapshot) throw missing()
+      if (version && version !== row.snapshot.version) throw Errors.conflict('会话所用的市场版本已替换，请开始新会话')
+      return row.snapshot
+    },
+
     async presetFeatured() { return (await settings.get('preset'))?.featured === true },
 
     async setMarketFeatured({ id, featured }) {

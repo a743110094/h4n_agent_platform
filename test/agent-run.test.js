@@ -263,6 +263,45 @@ describe('agent profile 接进这一轮', () => {
     assert.equal((await send()).status, 404)
   })
 
+  test('内嵌对话用市场 ID：按已发布快照跑通，别的账号也能用', async (t) => {
+    const username = 'zhangsan'
+    const author = 'author'
+    const draft = await agents.create({ username: author, name: '市场角色', systemPrompt: '市场专属说明' })
+    const { id: marketId } = await agents.publish({ username: author, agentId: draft.id, version: 1 })
+    const config = {
+      webUi: true, webDir: root, limits: { bodyLimitBytes: 4096 },
+      auth: { mode: 'password', password: { sessionSecret: 'test-secret', users: '' } },
+    }
+    await writeFile(path.join(root, 'index.html'), 'chat shell')
+    const identity = createIdentityResolver({ config, logger: silent })
+    const app = createServer({ config, identity, agents, store: sessions, runService, logger: silent })
+    await app.listen(0)
+    t.after(() => app.close())
+    const base = `http://127.0.0.1:${app.server.address().port}`
+    const { token } = signToken(username, identity.passwordSecret, 600)
+    const headers = { Authorization: `Bearer ${token}` }
+    const send = (fields = {}, auth = headers) => fetch(`${base}/v1/chat/stream`, {
+      method: 'POST', headers: auth,
+      body: JSON.stringify({ embed: 1, sessionKey: 'm1', agentId: marketId, prompt: '你好', ...fields }),
+    })
+    const captured = captureSystemPrompt()
+    assert.match(await (await send()).text(), /event: final/)
+    assert.match(captured.systemPrompt, /市场专属说明/)
+    const saved = await sessions.load({ username, sessionKey: 'm1' })
+    assert.equal(saved.agentId, marketId)
+    assert.equal(saved.agentVersion, 1)
+    // 别人拿着同一个市场 ID 也能用同一个角色
+    const peer = signToken('lisi', identity.passwordSecret, 600)
+    assert.match(await (await send({}, { Authorization: `Bearer ${peer.token}` })).text(), /event: final/)
+    assert.equal((await sessions.load({ username: 'lisi', sessionKey: 'm1' })).agentId, marketId)
+    // 不存在的市场 ID：明确拒绝，不退化成通用智能体
+    assert.equal((await send({ agentId: 'market_a_000000000000', sessionKey: 'm2' })).status, 404)
+    // 市场版本被替换后，旧会话不静默换版本
+    await agents.update({ username: author, agentId: draft.id, expectedVersion: 1, systemPrompt: '新版说明' })
+    await agents.publish({ username: author, agentId: draft.id, version: 2 })
+    assert.equal((await send()).status, 409)
+  })
+
   test('角色说明进系统提示，技能只带白名单里的', async () => {
     const agent = await agents.create({
       username: 'zhangsan',
