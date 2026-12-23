@@ -85,6 +85,9 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
     async listGrants() { return (await loadPolicy()).allowedUrls.sort() },
     async addGrant(url) { await db(() => client.connectorAllowedUrl.createMany({ data: [{ url }], skipDuplicates: true })) },
     async removeGrant(url) { await db(() => client.connectorAllowedUrl.deleteMany({ where: { url } })) },
+    async revision() {
+      return (await client.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version
+    },
     async get() {
       return db(() => client.$transaction(async tx => {
         const { version } = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
@@ -106,13 +109,18 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
       if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid version')
       if (!Array.isArray(entries) || typeof dryRun !== 'boolean') throw new Error('Invalid connector import')
       const policy = await loadPolicy()
-      const pending = new Map()
+      const pending = new Map(), errors = new Map()
       for (const { data, target, url } of entries) {
-        const config = validateConnector(data)
-        if (typeof target !== 'string' || !/^[a-z0-9_]{1,40}$/.test(target)) throw new Error('连接器目标 code 不合法')
-        if (pending.has(target)) throw new Error(`连接器目标 code 重复：${target}`)
-        const entry = cleanServerEntry(target, { ...config, url, enabled: false }, policy)
-        pending.set(target, { ...entry, name: data.name.trim(), visibility: 'private', owner_id: username })
+        try {
+          const config = validateConnector(data)
+          if (typeof target !== 'string' || !/^[a-z0-9_]{1,40}$/.test(target)) throw new Error('连接器目标 code 不合法')
+          if (pending.has(target)) throw new Error(`连接器目标 code 重复：${target}`)
+          const entry = cleanServerEntry(target, { ...config, url, enabled: false }, policy)
+          pending.set(target, { ...entry, name: data.name.trim(), visibility: 'private', owner_id: username })
+        } catch (error) {
+          if (!dryRun) throw error
+          errors.set(target, error.message)
+        }
       }
       await client.$transaction(async tx => {
         if (dryRun || !pending.size) {
@@ -122,17 +130,22 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
           await advanceRevision(tx, version)
         }
         const rows = await tx.mcpServer.findMany({ select: { code: true } })
-        if (rows.length + pending.size > policy.maxServers) throw new Error(`最多 ${policy.maxServers} 台 MCP 服务器`)
         for (const { code } of rows) {
-          if (pending.has(code.replace(/-/g, '_'))) throw new Error(`连接器 code 已存在：${code}`)
+          const target = code.replace(/-/g, '_')
+          if (pending.has(target)) errors.set(target, `连接器 code 已存在：${code}`)
+        }
+        let remaining = policy.maxServers - rows.length
+        for (const target of pending.keys()) {
+          if (!errors.has(target) && remaining-- <= 0) errors.set(target, `最多 ${policy.maxServers} 台 MCP 服务器`)
         }
         if (dryRun) return
+        if (errors.size) throw new Error(errors.values().next().value)
         for (const [code, entry] of pending) {
           entry.id = randomUUID()
           await db(() => tx.mcpServer.create({ data: { id: entry.id, ...rowData(code, entry) } }))
         }
       }, { isolationLevel: dryRun ? 'RepeatableRead' : 'ReadCommitted' })
-      if (dryRun) return
+      if (dryRun) return errors
       const ids = Object.fromEntries(Array.from(pending, ([code, entry]) => [code, entry.id]))
       return { ids, async undo() {
         if (!pending.size) return

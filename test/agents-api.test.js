@@ -123,7 +123,11 @@ test('迁移历史快照：隔离用户、校验包、复用和并发复核', as
   assert.equal(repeat.body.items[0].action, 'reuse')
   assert.equal((await post('import', { bundle, token: repeat.body.token })).status, 200)
   assert.equal((await server.agents.list(owner)).length, 1)
-  await server.agents.update({ ...owner, expectedVersion: 1, systemPrompt: '新提示词' })
+  const racing = { ...server.agents, async withMigration(options, write) {
+    await server.agents.update({ ...owner, expectedVersion: 1, systemPrompt: '新提示词' })
+    return server.agents.withMigration(options, write)
+  } }
+  await assert.rejects(migrate('import', { bundle, token: repeat.body.token }, { username: 'u2', admin: false, agents: racing }), /已撤销/)
   assert.equal((await post('import', { bundle, token: repeat.body.token })).status, 409)
   const conflict = await post('preview', { bundle })
   assert.equal(conflict.body.ready, false)
@@ -145,6 +149,14 @@ test('共享依赖只迁移一次；第二项失败时撤销第一项，重试�
   body.token = (await migrate('preview', body, ctx)).token
   const failure = { ...agents, create(input) { if (input.name === '乙') throw Error(); return agents.create(input) } }
   await assert.rejects(migrate('import', body, { ...ctx, agents: failure }), /已撤销/)
+  assert.deepEqual(await agents.list(ctx), [])
+  let available = true
+  const changed = { ...agents, create(input) {
+    available = false
+    return agents.create(input)
+  } }
+  const changing = { ...ctx, agents: changed, runService: { listSkills: () => available ? ctx.runService.listSkills() : [] } }
+  await assert.rejects(migrate('import', body, changing), /已撤销/)
   assert.deepEqual(await agents.list(ctx), [])
   const { results } = await migrate('import', body, ctx)
   for (const { target } of results.slice(2)) {

@@ -180,11 +180,15 @@ async function preview(bundle, mappings, ctx) {
           check(admin, '仅管理员可新建连接器')
           check(mcp, '连接器未启用')
           check(mapping?.url, '请输入目标环境地址')
-          entries.push({ data, target, url: mapping.url })
+          entries.push({ key, data, target, url: mapping.url })
         }
       } else if (kind === 'skill') {
         if (reuse) {
-          if (listed.some(s => s.name === target && s.scope === 'personal')) current = await skills?.read(target)
+          const skill = listed.find(s => s.name === target)
+          if (skill.scope === 'personal') {
+            current = await skills?.read(target)
+            check(current, '目标技能不可读取')
+          } else revision = hash(skill)
         } else {
           check(!listed.some(s => s.name === target), '技能名已存在')
           skills.validate(data, target)
@@ -213,42 +217,70 @@ async function preview(bundle, mappings, ctx) {
   const items = [...plans.values()]
   const batch = { username, entries, version: catalog?.version }
   if (entries.length) {
-    try { await mcp.importConnectors({ ...batch, dryRun: true }) }
-    catch (error) { items.find(i => i.kind === 'connector' && i.target === entries[0].target).error = error.message }
+    try {
+      const errors = await mcp.importConnectors({ ...batch, dryRun: true })
+      for (const { key, target } of entries) if (errors.has(target)) plans.get(key).error = errors.get(target)
+    } catch (error) {
+      for (const { key } of entries) plans.get(key).error = error.message
+    }
   }
   const token = hash([username, admin, bundle, mappings, catalog?.version, items.map(({ options, ...rest }) => rest)])
   return { items, ready: items.every(i => !i.error), token, batch, plans, resources }
 }
 
-async function apply({ plans, resources, batch }, { username, agents, skills, mcp }) {
+async function apply({ plans, resources, batch }, { username, agents, skills, mcp, runService }) {
   const undo = [], results = []
+  const expectedRevision = batch.version === undefined ? undefined : batch.version + Number(batch.entries.length > 0)
+  const reused = resources.filter(r => plans.get(r.key).action === 'reuse')
+  async function verifyDependencies() {
+    if (expectedRevision !== undefined) check(await mcp.revision() === expectedRevision, '连接器版本已变化')
+    const listed = reused.some(r => r.kind === 'skill') ? await runService.listSkills({ username }) : []
+    const available = reused.some(r => r.kind === 'connector') ? await mcp.listAvailable({ username }) : []
+    for (const r of reused) {
+      const { target, version, id } = plans.get(r.key)
+      if (r.kind === 'skill') {
+        const skill = listed.find(s => s.name === target && s.enabled !== false)
+        check(skill && version === (skill.scope === 'personal' ? digest({ ...r, data: await skills.read(target) }) : hash(skill)), '技能已变化')
+      }
+      if (r.kind === 'connector' && resources.some(a => a.dependencies.includes(r.key))) {
+        check(available.some(c => c.code === target && c.id === id), '连接器不可用')
+      }
+    }
+  }
   try {
     if (batch.entries.length) {
       const created = await mcp.importConnectors({ ...batch, dryRun: false })
       undo.push([batch.entries.map(e => e.target).join(', '), created.undo])
       for (const p of plans.values()) if (p.kind === 'connector' && p.action === 'create') p.id = created.ids[p.target]
     }
+    const pending = []
     for (const r of resources) {
       const p = plans.get(r.key)
       const { name, kind, action, target } = p
       const result = { kind, name, action, target, version: p.version ?? r.sourceVersion }
-      if (action === 'create') {
-        if (kind === 'skill') undo.push([target, await skills.create(r.data, target)])
-        if (kind === 'connector') result.pending = `配置请求头并启用：${r.data.headerNames.join(', ')}`
-        if (kind === 'agent') {
-          const agent = await agents.create({ username, ...r.data, name: target, ...bindings(r, plans) })
-          result.target = agent.id
-          result.version = agent.version
-          const owner = { username, agentId: agent.id }
-          undo.push([agent.id, async () => {
-            const found = await agents.get(owner)
-            if (found && (found.version !== 1 || found.head.updatedAt !== agent.updatedAt)) throw new Error('已修改')
-            if (found) await agents.remove(owner)
-          }])
-        }
-      }
       results.push(result)
+      if (kind === 'agent') pending.push({ r, result })
+      if (action !== 'create') continue
+      if (kind === 'skill') undo.push([target, await skills.create(r.data, target)])
+      if (kind === 'connector') result.pending = `配置请求头并启用：${r.data.headerNames.join(', ')}`
     }
+    await verifyDependencies()
+    if (pending.length) await agents.withMigration({ username, expectedRevision }, async (store, atomic) => {
+      const cards = await store.list({ username })
+      for (const { r, result } of pending) {
+        const { target, action, version } = result
+        if (action === 'reuse') {
+          check(cards.some(c => c.id === target && c.currentVersion === version), '智能体版本已变化')
+          continue
+        }
+        check(!cards.some(c => c.name === target), '智能体名称已存在')
+        const agent = await store.create({ username, ...r.data, name: target, ...bindings(r, plans) })
+        result.target = agent.id
+        result.version = agent.version
+        if (!atomic) undo.push([agent.id, () => store.remove({ username, agentId: agent.id })])
+      }
+      await verifyDependencies()
+    })
     return { results }
   } catch {
     const residual = []
@@ -267,8 +299,10 @@ export async function migrate(operation, body, context) {
   const has = kind => (roots ?? bundle.resources).some(r => r.kind === kind || (roots && r.kind === 'agent'))
   const ctx = { ...context, skills,
     listed: has('skill') ? await runService.listSkills({ username }) : [],
-    available: has('connector') && mcp ? await mcp.listAvailable({ username }) : [],
-    catalog: has('connector') && admin && mcp ? await mcp.get() : { mcpServers: {} } }
+    catalog: has('connector') && mcp && admin ? await mcp.get() : {
+      version: !roots && has('connector') && mcp ? await mcp.revision() : undefined, mcpServers: {},
+    },
+    available: has('connector') && mcp ? await mcp.listAvailable({ username }) : [] }
   try {
     if (roots) {
       const exported = await exportBundle(roots, ctx)

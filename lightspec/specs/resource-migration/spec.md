@@ -1,7 +1,7 @@
 # resource-migration Specification
 
 ## Purpose
-TBD - created by archiving change add-resource-migration. Update Purpose after archive.
+通过版本化迁移包在不同环境间迁移连接器、技能和智能体。导入前核对依赖映射和目标版本，避免覆盖已有资源或携带源环境凭据。
 ## Requirements
 ### Requirement: 版本化迁移包
 系统 SHALL 支持单个或批量导出 JSON 包，区分包格式版本、资源字段版本和来源内容版本，并校验资源摘要与引用。

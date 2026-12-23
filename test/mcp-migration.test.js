@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { connectorData, validateConnector } from '../src/mcp/migration.js'
 import { createMcpStore, McpVersionConflictError } from '../src/mcp/store.js'
 import { createMcpTestStorage } from './helpers/mcp-storage.js'
+import { migrate } from '../src/http/routes/migrations.js'
 
 const url = 'https://example.org/mcp'
 const data = { code: 'docs', name: '文档', headerNames: ['Authorization'], description: '搜索', exposure: 'deferred', timeoutSeconds: 12, toolExposure: { search: 'direct' } }
@@ -39,9 +40,27 @@ test('connector schema, target policy and batch conflicts fail before creation',
   for (const entries of [[entry, entry], [entry, { ...entry, target: 'other' }], [{ ...entry, target: '__proto__' }], [{ ...entry, url: 'https://localhost/mcp' }], [{ ...entry, url: url + '2' }]]) {
     await assert.rejects(store.importConnectors({ ...request, entries }))
   }
+  const errors = await store.importConnectors({ ...request, dryRun: true, entries: [entry, { ...entry, target: 'extra' }, { ...entry, target: 'bad', url: url + '2' }] })
+  assert.equal(errors.has('copy'), false)
+  assert.match(errors.get('extra'), /最多/)
+  assert.match(errors.get('bad'), /白名单/)
   await store.importConnectors({ ...request, dryRun: true })
   await store.removeGrant(url)
   await assert.rejects(store.importConnectors(request), /白名单/)
   assert.deepEqual(await store.get(), { version: 0, mcpServers: {} })
   assert.deepEqual(storage.writes, [])
+})
+
+test('迁移预检定位后续连接器错误，复用时拒绝预检后变化的目录', async () => {
+  const storage = createMcpTestStorage([url, url + '2'])
+  const mcp = createMcpStore({ storage, config: { mcp: { enabled: true } } })
+  const ctx = { mcp, admin: true, username: 'alice' }
+  await mcp.put({ username: 'alice', version: 0, mcpServers: { first: { name: 'A', url }, second: { name: 'B', url: url + '2' } } })
+  const bundle = await migrate('export', { roots: ['first', 'second'].map(id => ({ kind: 'connector', id })) }, ctx)
+  const mappings = { r1: { action: 'create', target: 'copy', url }, r2: { action: 'create', target: 'other', url: url + '3' } }
+  const { items } = await migrate('preview', { bundle, mappings }, ctx)
+  assert.equal(items[0].error, undefined)
+  assert.match(items[1].error, /白名单/)
+  const { token } = await migrate('preview', { bundle }, ctx)
+  await assert.rejects(migrate('import', { bundle, token }, { ...ctx, mcp: { ...mcp, revision: () => 2 } }), /已撤销/)
 })
