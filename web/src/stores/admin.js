@@ -88,7 +88,7 @@ export function setUserSearch(keyword) {
 export async function openAdmin() {
   state.view = 'admin'
   state.panel = ''
-  if (state.adminTab === 'diagnostics') return
+  if (state.adminTab === 'diagnostics' || state.adminTab === 'connectors') return
   /**
    * 分组和账号一起取：账号表里那一列要显示**分组名**，而账号记录上存的是 id。
    * 等切到分组页才取的话，账号表会先显示一串 `grp_8f2c…`，然后突然变成中文名 ——

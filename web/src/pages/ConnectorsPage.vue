@@ -6,11 +6,7 @@ import { connectorExamples, connectorSystems } from '@/modules/connectors/exampl
 import { state, toggleTheme } from '@/stores/app.js'
 
 import { api } from '@/lib/api.js'
-import ServerManager from '@/modules/connectors/ServerManager.vue'
-import ConnectorGrants from '@/modules/connectors/ConnectorGrants.vue'
 const props = defineProps({ standalonePreview: Boolean })
-const managing = ref(false)
-const admin = computed(() => !props.standalonePreview && state.account?.role === 'admin')
 const oauthStatus = new URLSearchParams(window.location.search).get('mcp_oauth')
 const catalog = ref([]), catalogError = ref(''), loading = ref(false), reload = ref(0), authorizing = ref(''), authMessage = ref(oauthStatus === 'error' ? '授权失败，请重试。' : oauthStatus === 'success' ? '连接器已授权。' : '')
 async function authorize(server) {
@@ -24,11 +20,11 @@ async function authorize(server) {
 }
 const catalogResults = computed(() => catalog.value.filter(({ name, code, description }) =>
   `${name} ${code} ${description || ''}`.toLowerCase().includes(query.value.trim().toLowerCase())))
-watch(() => [state.features.mcp, managing.value, reload.value], async (_, __, invalidate) => {
+watch(() => [state.features.mcp, reload.value], async (_, __, invalidate) => {
   let current = true
   invalidate(() => { current = false })
   catalog.value = []; catalogError.value = ''; loading.value = false
-  if (props.standalonePreview || !state.features.mcp || managing.value) return
+  if (props.standalonePreview || !state.features.mcp) return
   loading.value = true
   try {
     const { servers } = await api.getMcpCatalog()
@@ -264,17 +260,12 @@ function toggleAdded(item) {
               <h1>生态连接器</h1>
               <p>连接企业系统，让智能体应用调用团队能力。</p>
             </div>
-            <button v-if="admin && state.features.mcp" type="button" class="primary-btn" @click="managing = !managing">{{ managing ? '返回目录' : '管理连接器' }}</button>
             <button v-if="standalonePreview" type="button" class="primary-btn" @click="openCreate"><AppIcon name="plus" :size="16" />新建连接器</button>
             <canvas ref="heroCanvas" class="overview-illustration" role="img" aria-label="平台通过连接器接入多种业务系统" />
           </section>
 
           <template v-if="!standalonePreview">
-            <div v-if="admin && (managing || !state.features.mcp)" class="live-content">
-              <p v-if="!state.features.mcp" role="status">MCP 运行时已关闭。仍可管理已保存的服务器和端点授权，但智能体应用不会连接或调用这些端点。</p>
-              <ServerManager /><ConnectorGrants />
-            </div>
-            <p v-else-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，智能体应用也不会调用连接器。</p>
+            <p v-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，智能体应用也不会调用连接器。</p>
             <template v-else>
               <div class="toolbar"><strong>可用连接器 · {{ catalog.length }}</strong><label class="search"><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器" placeholder="搜索连接器" /></label><button class="ghost-btn" :disabled="loading" @click="reload++">刷新</button></div>
               <p v-if="authMessage" role="status">{{ authMessage }}</p>
