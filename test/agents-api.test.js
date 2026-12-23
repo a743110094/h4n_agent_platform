@@ -95,6 +95,32 @@ after(async () => {
 })
 
 describe('增删改查', () => {
+  test('内嵌状态仅披露访问结果，区分私有、下线、归档与删除', async t => {
+    const { id } = (await api.post('/v1/agents', { name: '私有' })).body.agent
+    const market = `market_${id}`
+    const check = async (agentId, status, user = 'u2') => {
+      const result = await api.get(`/v1/agents/access?agentId=${agentId}`, user)
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.body, { status, requestId: result.body.requestId })
+    }
+    await check('bad', 'invalid')
+    await check(id, 'available', 'u1')
+    await check(id, 'private')
+    await check(market, 'missing')
+    await api.post(`/v1/agents/${id}/publication`, { version: 1 })
+    await check(market, 'available')
+    await check(id, 'private')
+    await api.del(`/v1/agents/${id}/publication`)
+    await check(market, 'offline')
+    await api.patch(`/v1/agents/${id}`, { version: 1, archived: true })
+    await check(id, 'archived', 'u1')
+    await check(id, 'private')
+    await api.del(`/v1/agents/${id}`)
+    await check(id, 'missing')
+    await check(market, 'missing')
+    t.mock.method(testStorage, 'hasAgentHead', async () => { throw Error('storage unavailable') })
+    assert.equal((await api.get(`/v1/agents/access?agentId=${id}`)).status, 500)
+  })
   test('建、列、读、删', async () => {
     const created = await api.post('/v1/agents', { name: '问数', systemPrompt: '只读查询' })
     assert.equal(created.status, 201)

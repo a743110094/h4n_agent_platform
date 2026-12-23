@@ -13,7 +13,9 @@ globalThis.location = new URL('http://localhost/')
 globalThis.history = { pushState() {}, replaceState() {} }
 const { initRoute, boot, state, send, authUnknown } = await import('./src/stores/app.js')
 
-async function enter(search, { denied = false, password = false, pathname = '/' } = {}) {
+const { targetUnavailable } = await import('./src/stores/chat.js')
+
+async function enter(search, { denied = false, password = false, pathname = '/', access = 'missing' } = {}) {
   cells.clear()
   Object.assign(location, { search, pathname })
   Object.assign(state, { booted: false, authReady: false, needLogin: false, banner: '', loadingSession: false, sessions: [], agents: [], turns: [], draft: '' })
@@ -26,6 +28,8 @@ async function enter(search, { denied = false, password = false, pathname = '/' 
     if (path === '/v1/auth/me') return denied || (password && !new URLSearchParams(location.search).has('embed'))
       ? Response.json({}, { status: 401 }) : Response.json({ username: 'tester' })
     if (path === '/v1/agents') return Response.json({ agents: [{ id: 'chosen' }, { id: 'old' }, { id: 'gone', archived: true }] })
+    if (path === '/v1/agent-market') return Response.json({ agents: [{ id: 'market_a_123456789abc' }] })
+    if (path === '/v1/agents/access') return access === 'error' ? Response.json({}, { status: 500 }) : Response.json({ status: access })
     if (path === '/v1/sessions') return Response.json({ sessions: [{ sessionKey: 'prior', agentId: 'old' }] })
     if (path === '/v1/sessions/prior') return Response.json({ agentId: 'old', messages: [] })
     if (path === '/v1/chat/stream') return new Response('event: final\ndata: {"text":"ok"}\n\n')
@@ -45,6 +49,27 @@ async function post(requests) {
   await send()
   return requests.filter(r => r.path === '/v1/chat/stream').map(r => JSON.parse(r.body))
 }
+
+test('市场链接可发送，切换账号后不复用旧权限', async () => {
+  const id = 'market_a_123456789abc'
+  const calls = await enter(`?embed=1&history=0&agentId=${id}`)
+  assert.equal((await post(calls))[0].agentId, id)
+  state.user = { username: 'another' }
+  assert.equal((await post(calls)).length, 1)
+})
+
+test('内嵌不可用时准确提示并阻止发送', async () => {
+  for (const [access, message] of [
+    ['private', '这是私有智能体，不允许访问。'], ['offline', '智能体已下线。'],
+    ['missing', '智能体不存在。'], ['archived', '智能体已归档。'],
+    ['invalid', '智能体链接无效。'], ['error', '智能体加载失败，请重试。'],
+  ]) {
+    const id = access === 'offline' ? 'market_a_111111111111' : 'a_111111111111'
+    const calls = await enter(`?embed=1&agentId=${id}`, { access })
+    assert.equal(targetUnavailable(), message)
+    assert.deepEqual(await post(calls), [])
+  }
+})
 
 test('普通模式恢复原会话，不加 embed；password 无本地身份直接登录', async () => {
   const calls = await enter('')

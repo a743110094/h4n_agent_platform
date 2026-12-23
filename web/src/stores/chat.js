@@ -77,7 +77,16 @@ let activeSend = null
 
 export function targetUnavailable() {
   const id = state.targetAgentId
-  return id !== null && (!id || state.agentId !== id || !state.agents.some(agent => agent.id === id && !agent.archived))
+  if (id === null) return ''
+  if (state.loadingSession) return '正在加载智能体…'
+  if (!id || state.targetStatus === 'invalid') return '智能体链接无效。'
+  if (state.targetStatus === 'private') return '这是私有智能体，不允许访问。'
+  if (state.targetStatus === 'offline') return '智能体已下线。'
+  if (state.targetStatus === 'missing') return '智能体不存在。'
+  if (state.targetStatus === 'archived') return '智能体已归档。'
+  const cards = id.startsWith('market_') ? state.marketAgents : state.agents
+  if (state.targetStatus === 'available' && state.agentId === id && cards.some(agent => agent.id === id && !agent.archived)) return ''
+  return '智能体加载失败，请重试。'
 }
 
 export async function send() {

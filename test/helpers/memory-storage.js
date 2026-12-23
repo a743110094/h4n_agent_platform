@@ -275,6 +275,12 @@ export function createMemoryStorage() {
     mapFor: (collection, username) => createMap(store, collection, assertSegment(username, 'username')),
     globalMap: (collection) => createMap(store, collection, ''),
 
+    async hasAgentHead(id) {
+      for (const key of store.kv.keys()) {
+        if (key.startsWith(`agents${SEP}`) && key.endsWith(`${SEP}${id}`)) return true
+      }
+      return false
+    },
     async usernames(collection) {
       const prefix = `${collection}${SEP}`
       const out = new Set()

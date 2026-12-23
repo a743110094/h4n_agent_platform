@@ -68,6 +68,11 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
       })
     }
 
+    if (req.method === 'GET' && url.pathname === '/v1/agents/access') {
+      const status = await agents.accessStatus({ username: subject.username, agentId: url.searchParams.get('agentId') })
+      return sendJson(res, 200, { status })
+    }
+
     if (req.method === 'GET' && url.pathname === '/v1/agents') {
       const { username } = subject
       const cards = await agents.list({ username, includeArchived: url.searchParams.get('includeArchived') === '1' })
