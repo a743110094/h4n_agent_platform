@@ -29,7 +29,7 @@ TBD - created by archiving change bind-agent-mcp. Update Purpose after archive.
 - **THEN** 下一轮不连接且无法发现其工具；该账号无法通过提交服务 ID 新建绑定。
 
 ### Requirement: 连接器卡片信息层级
-连接器目录卡片与市场卡片 SHALL 使用与智能体卡片一致的视觉层级：业务系统标记、名称、系统与分类徽章、简介、页脚（作者 · 工具数 · 进入详情）；只使用目录接口已返回的字段和本地系统表，不新增数据字段。
+连接器目录卡片与市场卡片 SHALL 使用与智能体卡片一致的视觉层级：业务系统标记、名称、系统与分类徽章、简介、页脚（作者 · 工具数 · 进入详情）；只使用目录接口已返回的字段和本地系统表，不新增数据字段。前台连接器页 SHALL 只展示目录说明信息与用户自己的 OAuth 授权入口，不承载管理员配置操作。
 
 #### Scenario: 浏览可用连接器目录
 - **WHEN** 用户打开生态连接器页面且 MCP 运行时可用
@@ -42,4 +42,8 @@ TBD - created by archiving change bind-agent-mcp. Update Purpose after archive.
 #### Scenario: 窄屏与深浅主题
 - **WHEN** 在窄屏或深色主题下查看卡片列表
 - **THEN** 卡片保持单列不溢出、文字不截断错位，标记与徽章配色在深浅两种主题下都有足够对比度
+
+#### Scenario: 前台保留用户授权
+- **WHEN** 用户在连接器目录卡片上点击「登录连接器」
+- **THEN** 走既有 OAuth 授权流程，授权结果回到前台连接器页并显示提示
 

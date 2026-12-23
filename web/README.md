@@ -48,6 +48,8 @@ src/
       artifact-vue.js         Vue 单文件作品的浏览器内编译
       artifact-mermaid.js     mermaid 渲染（securityLevel: 'strict'）
       highlight.js            代码高亮
+    connectors/               连接器：ServerManager（服务器目录）· ConnectorGrants（端点白名单）
+    admin/                    管理台各页的独立面板：DiagnosticsPanel · SettingsPanel · ConnectorsPanel
     sessions/components/      侧栏 · 会话行 · 项目抽屉
     account/components/       登录框 · 我的账号
     panels/components/        调试
@@ -92,8 +94,8 @@ src/
 | `/c/<sessionKey>` | 某一条对话 |
 | `/artifacts`、`/artifacts/<id>` | 作品库；带 id 的直接摊开那一份 |
 | `/market` | 作品市场。**访客也能直接打开**（那时候是不带侧栏的独立页） |
-| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` / `audit`（审计台账） |
-| `/connectors` | 生态连接器 |
+| `/admin/<tab>` | 管理台的某一页：`users` / `models` / `groups` / `usage` / `connectors`（连接器目录与端点授权）/ `audit`（审计台账） |
+| `/connectors` | 生态连接器（只读目录；管理员的维护操作在 `/admin/connectors`） |
 | `/memory` | 记忆管理 |
 | `/skills` | 技能目录（企业内部 / 外部市场来源） |
 | `/cron` | 定时任务（清单与维护） |

@@ -20,5 +20,7 @@ test('connector administration uses authenticated, runtime-independent endpoints
   await api.removeConnectorGrant(url)
   const grants = '/v1/admin/connector-allowed-urls'
   assert.deepEqual(calls, [['/v1/admin/connectors', 'GET', undefined], ['/v1/admin/connectors', 'PUT', doc], [grants, 'GET', undefined], [grants, 'POST', { url }], [grants, 'DELETE', { url }]])
-  assert.deepEqual(parsePath('/admin/mcp'), { name: 'connectors' })
+  assert.deepEqual(parsePath('/admin/mcp'), { name: 'admin', tab: 'connectors' })
+  assert.deepEqual(parsePath('/admin/connectors'), { name: 'admin', tab: 'connectors' })
+  assert.deepEqual(parsePath('/connectors'), { name: 'connectors' })
 })

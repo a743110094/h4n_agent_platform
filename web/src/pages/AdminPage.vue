@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import ConnectorsPanel from '@/modules/admin/ConnectorsPanel.vue'
 import DiagnosticsPanel from '@/modules/admin/DiagnosticsPanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import SettingsPanel from '@/modules/admin/SettingsPanel.vue'
@@ -722,6 +723,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'models' }" @click="setAdminTab('models')">模型</button>
         <button type="button" :class="{ on: state.adminTab === 'groups' }" @click="setAdminTab('groups')">分组</button>
         <button type="button" :class="{ on: state.adminTab === 'usage' }" @click="setAdminTab('usage')">Token 用量</button>
+        <button type="button" :class="{ on: state.adminTab === 'connectors' }" @click="setAdminTab('connectors')">连接器</button>
         <button v-if="canManageAgentMarket()" type="button" :class="{ on: state.adminTab === 'market' }" @click="setAdminTab('market')">智能体市场</button>
         <button type="button" :class="{ on: state.adminTab === 'audit' }" @click="setAdminTab('audit')">审计</button>
         <button type="button" :class="{ on: state.adminTab === 'diagnostics' }" :aria-current="state.adminTab === 'diagnostics' ? 'page' : null" @click="setAdminTab('diagnostics')">运行诊断</button>
@@ -753,7 +755,7 @@ function partialNote(row) {
         {{ state.adminSettings.length }} 项配置
       </span>
 
-      <div v-if="state.adminTab !== 'diagnostics'" class="head-right">
+      <div v-if="!['diagnostics', 'connectors'].includes(state.adminTab)" class="head-right">
         <!--
           同一个搜索框，两种行为，故意不统一：
 
@@ -824,7 +826,7 @@ function partialNote(row) {
     </header>
 
     <section class="ad-body">
-      <p v-if="!['market', 'settings', 'diagnostics'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
+      <p v-if="!['market', 'settings', 'diagnostics', 'connectors'].includes(state.adminTab) && state.adminNote" class="note" :class="{ warn: state.adminNoteWarn }">{{ state.adminNote }}</p>
 
       <!-- ══════════ 账号 ══════════ -->
       <template v-if="state.adminTab === 'market'">
@@ -1165,6 +1167,7 @@ function partialNote(row) {
           <button type="button" class="ghost-btn" :disabled="auditLoading || !auditHasNext" @click="auditPageJump(1)">下一页</button>
         </div>
       </template>
+      <ConnectorsPanel v-else-if="state.adminTab === 'connectors'" />
       <DiagnosticsPanel v-else-if="state.adminTab === 'diagnostics'" />
       <SettingsPanel v-else-if="state.adminTab === 'settings'" />
       <template v-else-if="state.adminTab === 'users'">
