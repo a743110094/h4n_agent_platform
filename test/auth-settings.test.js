@@ -59,6 +59,24 @@ function database() {
 }
 
 const runtime = (client, env, options = {}) => createRuntimeConfig({ client, defaults: defaults(env), logger: silent, ...options })
+
+test('GenUI 系统设置校验并即时更新运行期快照', async () => {
+  const client = database()
+  const config = runtime(client, { GENUI_ENABLED: '1', GENUI_ALLOW_USERS: 'zhangsan' })
+  await config.loadInitial()
+  assert.equal(config.configSnapshot().genui.enabled, false)
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, [])
+
+  await config.set('genui.enabled', 'true')
+  assert.equal(config.configSnapshot().genui.enabled, true)
+  await config.set('genui.allow_users', 'zhangsan,lisi')
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, ['zhangsan', 'lisi'])
+  assert.deepEqual(config.listForAdmin('features').find(item => item.code === 'genui.allow_users').value, 'zhangsan,lisi')
+  assert.equal(config.listForAdmin('features').find(item => item.code === 'genui.enabled').value, 'true')
+  await assert.rejects(config.set('genui.allow_users', 'zhangsan,not allowed'), /格式无效/)
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, ['zhangsan', 'lisi'])
+  await config.stop()
+})
 const setUpOidc = async config => {
   await config.set('auth.oidc.client_id', 'test-client')
   await config.set('auth.oidc.issuer', 'https://idp.example')

@@ -39,6 +39,9 @@ export default defineConfig({
     assetsDir: 'assets',
     // 线上是内网 http 域名，没人会去看 sourcemap；少几 MB 产物
     sourcemap: false,
+    // 超过 500 kB 的都是懒加载 chunk（mermaid / @vue/compiler-sfc），
+    // 不在首屏路径上；首屏入口 ~490 kB 未超线。这里只消音，不缩体积。
+    chunkSizeWarningLimit: 1000,
     emptyOutDir: true,
   },
   server: {

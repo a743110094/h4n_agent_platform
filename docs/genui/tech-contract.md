@@ -181,9 +181,9 @@ Action 白名单：`submit`（params `{interactionId, values}`）、`cancel`（p
 
 ## 7. 开关、灰度与回滚
 
-- `GENUI_ENABLED=1`（默认 `0`）。关闭时：`render_ui` 不注册（能力闸门）、不注入 GenUI 系统提示、`genui` 帧不会产生（工具不存在）、`genuiAnswer` 返回 `genui_disabled`；历史里的旧卡片仍能读回（store 与 overlay 始终存在），但前端 `genui.enabled=false` 可只做文字降级。
-- 灰度：`GENUI_ALLOW_USERS=zhangsan,lisi`（username 白名单；空 = 所有登录用户）。三个使用点（工具注册 / 提交 / 历史 overlay）共用 `src/genui/flag.js` 的 `genuiEnabledFor(config, username)`。
-- 回滚：把 `GENUI_ENABLED=0`（或从白名单移除用户）重启即可，无 schema 迁移、无数据格式变化；`ap_kv` 里 collection=genui 的记录留存不参与渲染，需要清理时按 owner 删除即可。已验证的回滚动作就是开关关闭路径（`test/genui.test.js`「开关默认关闭」用例）。
+- 管理员在系统设置「功能模块」配置 `genui.enabled`（默认关闭）。关闭时：`render_ui` 不注册（能力闸门）、不注入 GenUI 系统提示、`genui` 帧不会产生（工具不存在）、`genuiAnswer` 返回 `genui_disabled`；历史里的旧卡片仍能读回（store 与 overlay 始终存在），但前端 `genui.enabled=false` 可只做文字降级。
+- 灰度通过 `genui.allow_users` 配置 username 白名单；空 = 所有登录用户。保存后运行期配置即时生效，无需重启。三个使用点（工具注册 / 提交 / 历史 overlay）共用 `src/genui/flag.js` 的 `genuiEnabledFor(config, username)`。
+- 回滚：在系统设置关闭 `genui.enabled`（或从白名单移除用户），立即生效；无 schema 迁移、无数据格式变化。`ap_kv` 里 collection=genui 的记录留存不参与渲染，需要清理时按 owner 删除即可。已验证的回滚动作就是开关关闭路径（`test/genui.test.js`「开关默认关闭」用例）。
 
 ## 8. 降级规则（全链路）
 

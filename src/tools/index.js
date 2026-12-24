@@ -38,7 +38,7 @@ const PLUGIN_REGISTRY = [
   { plugin: skillSavePlugin, requires: ['skills'] }, // 要用户工作空间（USER_WORKSPACE_ROOT）
   { plugin: workstationBrowserPlugin, requires: ['browser'] }, // 要沙盒提供浏览器能力
   { plugin: artifactPlugin, requires: ['artifacts'] }, // 要 ARTIFACTS_ENABLED + DATA_DIR
-  // GenUI：默认关，按 GENUI_ENABLED + 灰度白名单（在 run-service 里判定后传 genui.enabled）
+  // GenUI：按系统设置 genui.enabled + genui.allow_users 灰度（run-service 判定）
   { plugin: genuiPlugin, requires: ['genui'] },
 ]
 
