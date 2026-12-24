@@ -803,7 +803,12 @@ function showLogin(error = '') {
 }
 
 function requireLogin() {
+  const methods = loginMethods(state.health)
   if (state.embed) {
+    if (methods.oidc) {
+      saveLoginTarget()
+      if (startOidcLogin({ automatic: true })) return '正在跳转到 SSO 登录…'
+    }
     const message = '登录已失效，请在宿主应用中重新登录'
     showBanner(message)
     return message
@@ -814,7 +819,6 @@ function requireLogin() {
     return ''
   }
   if (state.needLogin) return ''
-  const methods = loginMethods(state.health)
   if (!methods.password && !methods.oidc) return ''
   setAuthToken('')
   state.account = null
@@ -920,7 +924,7 @@ export async function boot() {
   // 前进/后退。只在应用外壳里挂 —— 分享页没有第二个去处可去
   window.addEventListener('popstate', onPopState)
 
-  const callback = state.embed ? null : takeOidcCallback()
+  const callback = takeOidcCallback()
   onNeedLogin(requireLogin)
 
   try {
@@ -943,7 +947,8 @@ export async function boot() {
       await finishLogin()
     } catch (error) {
       setAuthToken('')
-      showLogin(error.message || 'SSO 登录失败，请重试')
+      if (state.embed) showBanner(error.message || 'SSO 登录失败，请重试')
+      else showLogin(error.message || 'SSO 登录失败，请重试')
     } finally {
       state.authReady = true
     }
