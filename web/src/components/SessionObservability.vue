@@ -1,28 +1,80 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '@/lib/api.js'
 import AppIcon from './AppIcon.vue'
 import RunDiagnostics from './RunDiagnostics.vue'
+import { compactCount as fmt } from '@/lib/format.js'
+
 const props = defineProps({ sessionKey: { type: String, required: true } })
 const metrics = ref(null)
-import { compactCount as fmt } from '@/lib/format.js'
-const pct = n => n == null ? '未采集' : `${n.toFixed(1)}%`
-const open = ref(false), trigger = ref(null), busy = ref(false), failed = ref(false), summary = ref(null), rows = ref([]), cursor = ref(null), expanded = ref(new Set())
+const open = ref(false), trigger = ref(null), busy = ref(false), failed = ref(false)
+const summary = ref(null), rows = ref([]), eventCounts = ref({}), cursor = ref(null)
+const view = ref('recorder'), previousView = ref('recorder'), expanded = ref(new Set()), filters = ref({}), selectedRunId = ref(null)
+const workbench = ref(null)
+
+const eventTypes = {
+  tool_call: '工具调用', tool_result: '工具结果', usage: '用量', text_end: '输出结束',
+  compaction: '压缩', error: '错误', lease_conflict: '租约冲突', sse_gap: 'SSE 断流',
+}
+const eventColumns = Object.keys(eventTypes)
+const statuses = { running: '运行中', completed: '已完成', succeeded: '已完成', ok: '已完成', failed: '失败', error: '失败', aborted: '已中止' }
+const statusOf = status => statuses[status] || status
+const isBad = run => ['error', 'failed', 'aborted'].includes(run.status)
+const compact = n => n == null ? '—' : fmt(n)
+const runNumber = run => run ? rows.value.findIndex(row => row.runId === run.runId) + 1 : '—'
+const totalEvents = run => Object.values(eventCounts.value[run.runId] || {}).reduce((sum, count) => sum + count, 0)
+const countOf = (runId, type) => eventCounts.value[runId]?.[type] || 0
+const maxCount = computed(() => {
+  let max = 0
+  for (const counts of Object.values(eventCounts.value)) for (const n of Object.values(counts)) if (n > max) max = n
+  return max
+})
+// 热度按本页最大值归一：同一个数字在不同页上颜色才可比。
+const heat = n => Math.max(0.15, n / Math.max(1, maxCount.value))
+const formatTime = value => value ? new Date(value).toLocaleString(undefined, { hour12: false }) : '—'
+
 async function load(more = false) {
   if (busy.value) return
-  busy.value = true; failed.value = false
+  busy.value = true
+  failed.value = false
   try {
     const page = await api.sessionObservability(props.sessionKey, more ? cursor.value : null)
-    metrics.value = page.metrics; summary.value = page.summary; cursor.value = page.nextCursor
+    metrics.value = page.metrics
+    summary.value = page.summary
+    cursor.value = page.nextCursor
     rows.value = more ? [...rows.value, ...page.runs] : page.runs
+    eventCounts.value = more ? { ...eventCounts.value, ...(page.eventCounts || {}) } : (page.eventCounts || {})
   } catch { failed.value = true } finally { busy.value = false }
 }
-const compact = n => n == null ? '—' : fmt(n)
+
 onMounted(() => load())
-function toggle() { open.value = !open.value; if (open.value) load() }
+function toggle() { open.value = !open.value; if (open.value && !summary.value) load() }
 function close() { open.value = false; trigger.value?.focus() }
-function expand(id) { if (expanded.value.has(id)) expanded.value.delete(id); else expanded.value.add(id) }
+function expand(id) { const next = new Set(expanded.value); next.has(id) ? next.delete(id) : next.add(id); expanded.value = next }
+function setFilter(runId, type) {
+  const next = { ...filters.value }
+  next[runId] = next[runId] === type ? '' : type
+  filters.value = next
+}
+function visibleEvents(events, runId) {
+  const type = filters.value[runId]
+  return type ? events.filter(event => event.eventType === type) : events
+}
+function selectRun(runId) { selectedRunId.value = runId }
+function openWorkbench() {
+  if (!selectedRunId.value) selectedRunId.value = rows.value[0]?.runId || null
+  if (view.value !== 'workbench') previousView.value = view.value
+  view.value = 'workbench'
+  if (!workbench.value?.open) workbench.value?.showModal()
+}
+function chooseView(next) {
+  if (next === 'workbench') openWorkbench()
+  else view.value = next
+}
+function closeWorkbench() { workbench.value?.close() }
+function onDialogClose() { if (view.value === 'workbench') view.value = previousView.value }
 </script>
+
 <template>
   <button ref="trigger" type="button" class="ghost-btn summary-toggle" aria-label="会话观测" title="会话观测" aria-controls="session-observe" :aria-expanded="open" @click="toggle" @keydown.esc="close"><span class="trigger-label">会话观测</span><span v-if="metrics" class="numbers">↑ {{ compact(metrics.input) }}&nbsp;&nbsp;↓ {{ compact(metrics.output) }}&nbsp;&nbsp;◌ {{ compact(metrics.cacheRead) }}</span><AppIcon name="chevron-down" :size="12" /></button>
   <section v-if="open" id="session-observe" class="observe" aria-label="会话观测" @keydown.esc.stop="close">
@@ -31,30 +83,64 @@ function expand(id) { if (expanded.value.has(id)) expanded.value.delete(id); els
       <p v-if="failed" role="alert">无法加载会话观测，请刷新重试。</p><p v-else-if="busy" role="status">正在加载…</p>
       <template v-if="summary">
         <div class="metrics"><section class="session-info"><h3>会话信息</h3><dl><div><dt>会话 ID</dt><dd>{{ sessionKey }}</dd></div><div><dt>运行台账覆盖</dt><dd>{{ fmt(summary.covered) }} / {{ fmt(summary.runs) }} 轮</dd></div></dl></section><section><h3>消息</h3><dl><div v-for="[label,key] in [['消息总数','total'],['用户','user'],['助手','assistant'],['工具结果','toolResult'],['工具调用（另计）','toolCalls']]" :key="key"><dt>{{ label }}</dt><dd>{{ fmt(metrics?.counts?.[key]) }}</dd></div></dl></section>
-        <section><h3>Token</h3><dl><div v-for="[label,key] in [['累计（含缓存）','total'],['输入','input'],['输出','output'],['缓存读取','cacheRead'],['缓存写入','cacheWrite']]" :key="key"><dt>{{ label }}</dt><dd>{{ fmt(metrics?.[key]) }}</dd></div>
-        <div><dt>费用（现价估算）</dt><dd>{{ metrics?.cost == null ? '未定价 / 未采集' : `${metrics.cost.toLocaleString(undefined,{maximumSignificantDigits:8})} ${metrics.currency}` }}</dd></div><div><dt>最近请求上下文</dt><dd>{{ fmt(metrics?.current?.used) }} / {{ fmt(metrics?.current?.window) }} · {{ pct(metrics?.current?.window ? 100*metrics.current.used/metrics.current.window : null) }}</dd></div><div><dt>缓存命中（按输入加权）</dt><dd>{{ pct(metrics?.cacheHit) }}</dd></div></dl></section></div>
-        <h3>运行记录</h3><p v-if="!rows.length">暂无运行记录</p>
-        <div v-for="(r, i) in rows" :key="r.runId" class="round">
-          <button class="round-toggle" :aria-expanded="expanded.has(r.runId)" @click="expand(r.runId)"><AppIcon :name="expanded.has(r.runId) ? 'chevron-down' : 'chevron-right'" :size="14" /><strong>第 {{ i+1 }} 轮</strong><small>{{ new Date(r.startedAt).toLocaleString() }}</small><span>{{ ({ running:'运行中', completed:'已完成', succeeded:'已完成', failed:'失败', aborted:'已中止' })[r.status] || r.status }}</span></button>
-          <RunDiagnostics v-if="expanded.has(r.runId)" :run-id="r.runId" />
+        <section><h3>Token</h3><dl><div v-for="[label,key] in [['累计（含缓存）','total'],['输入','input'],['输出','output'],['缓存读取','cacheRead'],['缓存写入','cacheWrite']]" :key="key"><dt>{{ label }}</dt><dd>{{ fmt(metrics?.[key]) }}</dd></div><div><dt>费用（现价估算）</dt><dd>{{ metrics?.cost == null ? '未定价 / 未采集' : `${metrics.cost.toLocaleString(undefined,{maximumSignificantDigits:8})} ${metrics.currency}` }}</dd></div><div><dt>最近请求上下文</dt><dd>{{ fmt(metrics?.current?.used) }} / {{ fmt(metrics?.current?.window) }}</dd></div></dl></section></div>
+
+        <div class="run-heading"><h3>运行记录 <span>{{ rows.length }} 条已加载</span></h3><button class="ghost-btn" type="button" @click="openWorkbench" :disabled="!rows.length"><AppIcon name="app-window" :size="14" />打开工作台</button></div>
+        <div class="view-tabs" role="tablist" aria-label="运行记录视图">
+          <button v-for="item in [['recorder','飞行记录仪'],['heatmap','异常热力矩阵'],['workbench','全屏诊断工作台']]" :key="item[0]" type="button" role="tab" :aria-selected="view === item[0]" :aria-controls="item[0] === 'workbench' ? 'session-workbench' : `panel-${item[0]}`" :class="{ selected: view === item[0] }" @click="chooseView(item[0])">{{ item[1] }}</button>
         </div>
-        <button v-if="cursor" class="ghost-btn" :disabled="busy" @click="load(true)">加载更多</button>
+
+        <section v-if="view === 'recorder'" id="panel-recorder" class="recorder" role="tabpanel" aria-label="飞行记录仪">
+          <p class="view-help">按轮展开原始事件流。可按事件类型筛选，事件仍按服务端顺序分页加载。</p>
+          <div v-for="r in rows" :key="r.runId" class="round">
+            <button class="round-toggle" :aria-expanded="expanded.has(r.runId)" @click="expand(r.runId)"><AppIcon :name="expanded.has(r.runId) ? 'chevron-down' : 'chevron-right'" :size="14" /><strong>#{{ runNumber(r) }}</strong><small>{{ new Date(r.startedAt).toLocaleString() }}</small><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><em>{{ totalEvents(r) }} 事件</em></button>
+            <RunDiagnostics v-if="expanded.has(r.runId)" :key="r.runId" :run-id="r.runId">
+              <template #default="{ events }">
+                <div class="filters"><button type="button" :aria-pressed="!filters[r.runId]" :class="{ active: !filters[r.runId] }" @click="filters[r.runId] = ''">全部</button><button v-for="(label, type) in eventTypes" :key="type" type="button" :aria-pressed="filters[r.runId] === type" :class="{ active: filters[r.runId] === type }" @click="setFilter(r.runId, type)">{{ label }}</button></div>
+                <ol v-if="visibleEvents(events, r.runId).length" class="event-stream"><li v-for="event in visibleEvents(events, r.runId)" :key="event.seq" :class="{ bad: event.eventType === 'error' || event.details?.isError }"><time :title="event.occurredAt">{{ formatTime(event.occurredAt) }}</time><span class="event-type">{{ eventTypes[event.eventType] || event.eventType }}</span><span>{{ event.source }}</span><code v-if="event.details && Object.keys(event.details).length">{{ JSON.stringify(event.details) }}</code></li></ol>
+                <p v-else class="empty">暂无匹配事件</p>
+              </template>
+            </RunDiagnostics>
+          </div>
+        </section>
+
+        <section v-else-if="view === 'heatmap'" id="panel-heatmap" class="heatmap" role="tabpanel" aria-label="异常热力矩阵">
+          <p class="view-help">当前已加载运行页的事件计数。颜色深浅按本页最大值归一，越深表示该类型事件越多；点击轮次查看详情。</p>
+          <div class="matrix-wrap"><table><thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead><tbody><tr v-for="r in rows" :key="r.runId" :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }" @click="selectRun(r.runId)"><th>#{{ runNumber(r) }}</th><td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td><td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td><td>{{ totalEvents(r) }}</td></tr></tbody></table></div>
+          <button v-if="selectedRunId" class="ghost-btn" type="button" @click="openWorkbench">查看 #{{ runNumber(rows.find(r => r.runId === selectedRunId)) }} 详情</button>
+          <p v-if="!rows.length" class="empty">暂无运行记录</p>
+        </section>
+        <p v-if="view === 'workbench'" class="view-help">工作台已打开为全屏诊断窗口。</p>
+        <button v-if="cursor" class="ghost-btn" :disabled="busy" @click="load(true)">加载更多运行</button>
       </template>
     </div>
   </section>
+
+  <dialog id="session-workbench" ref="workbench" class="workbench" aria-labelledby="workbench-title" @close="onDialogClose">
+    <header><div><h2 id="workbench-title">会话运行诊断工作台</h2><p>{{ sessionKey }} · {{ rows.length }} 条运行记录</p></div><button class="icon-btn" type="button" title="关闭工作台" @click="closeWorkbench"><AppIcon name="x" :size="16" /></button></header>
+    <div class="workbench-kpis">
+      <div><span>轮次</span><strong>{{ summary?.runs ?? '—' }}</strong></div>
+      <div><span>台账覆盖</span><strong>{{ summary?.covered ?? '—' }}</strong></div>
+      <div><span>输入 token</span><strong>{{ compact(metrics?.input) }}</strong></div>
+      <div><span>输出 token</span><strong>{{ compact(metrics?.output) }}</strong></div>
+      <div><span>缓存读取</span><strong>{{ compact(metrics?.cacheRead) }}</strong></div>
+      <div><span>费用</span><strong>{{ metrics?.cost == null ? '未定价' : `${metrics.cost.toLocaleString(undefined,{maximumSignificantDigits:8})} ${metrics.currency}` }}</strong></div>
+    </div>
+    <div class="workbench-body">
+      <aside><h3>运行列表</h3><button v-for="r in rows" :key="r.runId" type="button" class="work-run" :class="{ selected: selectedRunId === r.runId }" @click="selectRun(r.runId)"><strong>#{{ runNumber(r) }}</strong><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><small>{{ new Date(r.startedAt).toLocaleString() }}</small></button><p v-if="!rows.length" class="empty">暂无运行记录</p></aside>
+      <main><div v-if="selectedRunId"><RunDiagnostics :key="selectedRunId" :run-id="selectedRunId" /></div><p v-else class="empty">请选择一轮运行</p></main>
+    </div>
+  </dialog>
 </template>
+
 <style scoped>
 .observe { container-type:inline-size; position:absolute; inset:100% 0 auto; z-index:4; max-height:min(48dvh,420px); overflow:auto; background:var(--muted); color:var(--foreground); border-bottom:1px solid var(--border); }
-.controls { position:absolute; right:8px; top:4px; display:flex; }
-.numbers { font-size:12px; font-variant-numeric:tabular-nums; }
-@media(max-width:800px){.numbers { display:none; }}
-header,.heading,.round-toggle { display:flex; align-items:center; gap:8px; }
-header { padding:12px 18px; border-bottom:1px solid var(--border); }
-h2 { flex:1; font-size:16px; margin:0; }
-.body { padding:8px 16px; }
-h3 { font-size:13px; margin:0 0 8px; }.heading { justify-content:space-between; margin-bottom:8px; }.heading h3 { margin:0; }
-small,p,dt { color:var(--muted-foreground); font-size:12px; }p[role=alert] { color:var(--destructive); }
-.metrics { display:grid; grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)); gap:12px; margin:0 52px 8px 0; }
-.metrics section { padding:2px; min-width:0; overflow-wrap:anywhere; }.session-info dd { font-family:var(--font-mono); }.session-info dl div { justify-content:flex-start; gap:10px; } @container(max-width:700px){.metrics {grid-template-columns:repeat(2,minmax(0,1fr)); margin-right:0;}.session-info {grid-column:1/-1; padding-right:52px !important;}}.metrics dl { margin:0; }.metrics dl div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:2px 4px; padding:2px 0; }.round :deep(.diagnostics) { margin:0; border-radius:0; }dd { margin:0; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; }
-.round { border-top:1px solid var(--border); }.round-toggle { width:100%; padding:5px 4px; border:0; background:transparent; color:inherit; font:inherit; font-size:13px; text-align:start; cursor:pointer; }.round-toggle:hover { background:var(--muted); }.round-toggle span { margin-left:auto; font-size:11px; background:var(--secondary); border-radius:var(--radius-sm); padding:2px 7px; }
+.controls { position:absolute; right:8px; top:4px; display:flex; }.numbers { font-size:12px; font-variant-numeric:tabular-nums; }.body { padding:8px 16px; }h3 { font-size:13px; margin:0 0 8px; }.metrics { display:grid; grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)); gap:12px; margin:0 52px 8px 0; }.metrics section { padding:2px; min-width:0; overflow-wrap:anywhere; }.session-info dd { font-family:var(--font-mono); }.session-info dl div { justify-content:flex-start; gap:10px; }.metrics dl { margin:0; }.metrics dl div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:2px 4px; padding:2px 0; }dd { margin:0; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; }dt,small,p { color:var(--muted-foreground); font-size:12px; }p[role=alert] { color:var(--destructive); }.run-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }.run-heading h3 { margin:0; }.run-heading span { margin-left:8px; color:var(--muted-foreground); font-size:12px; font-weight:400; }.view-tabs { display:flex; gap:4px; margin:10px 0 6px; border-bottom:1px solid var(--border); }.view-tabs button { border:0; border-bottom:2px solid transparent; padding:7px 8px; background:transparent; color:var(--muted-foreground); cursor:pointer; }.view-tabs button.selected { border-color:var(--brand-accent); color:var(--foreground); font-weight:600; }.view-help { margin:7px 0; }.round { border-top:1px solid var(--border); }.round-toggle { display:flex; align-items:center; gap:8px; width:100%; padding:6px 4px; border:0; background:transparent; color:inherit; font:inherit; font-size:13px; text-align:start; cursor:pointer; }.round-toggle:hover,.work-run:hover { background:color-mix(in srgb,var(--foreground) 5%,transparent); }.round-toggle small { flex:1; }.round-toggle span { font-size:11px; background:var(--secondary); border-radius:var(--radius-sm); padding:2px 7px; }.round-toggle em { color:var(--muted-foreground); font-size:11px; font-style:normal; }.bad { color:var(--destructive) !important; }.filters { display:flex; gap:4px; flex-wrap:wrap; padding:6px 0; }.filters button { border:1px solid var(--border); border-radius:99px; padding:3px 7px; background:transparent; color:var(--muted-foreground); font-size:11px; cursor:pointer; }.filters button.active { border-color:var(--brand-accent); color:var(--foreground); background:color-mix(in srgb,var(--brand-accent) 10%,transparent); }.event-stream { margin:0; padding:0 0 0 4px; list-style:none; font:11px/1.6 var(--font-mono); }.event-stream li { display:grid; grid-template-columns:180px 84px 60px minmax(0,1fr); gap:8px; padding:3px 0; border-left:2px solid var(--border); padding-left:8px; }.event-stream code { overflow-wrap:anywhere; color:var(--muted-foreground); }.empty { margin:8px 0; }.matrix-wrap { overflow:auto; }.heatmap table { border-collapse:collapse; width:100%; min-width:720px; font-size:11px; }.heatmap th,.heatmap td { padding:6px 7px; border:1px solid var(--border); text-align:center; white-space:nowrap; }.heatmap thead th { color:var(--muted-foreground); font-weight:500; }.heatmap tbody tr { cursor:pointer; }.heatmap tbody tr.selected { outline:2px solid var(--brand-accent); outline-offset:-2px; }.heatmap td.hot { background:color-mix(in srgb,var(--brand-accent) calc(var(--heat,.2) * 55%),transparent); font-weight:600; }
+.heatmap td.err { background:color-mix(in srgb,var(--destructive) 25%,transparent); color:var(--destructive); font-weight:700; }.heatmap tbody tr.failed { background:color-mix(in srgb,var(--destructive) 8%,transparent); }.workbench { position:fixed; inset:0; width:100%; height:100%; height:100dvh; max-width:none; max-height:none; margin:0; padding:0; border:0; border-radius:0; background:var(--background); color:var(--foreground); }
+.workbench[open] { display:flex; flex-direction:column; }.workbench::backdrop { background:rgb(0 0 0 / .45); }.workbench header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; border-bottom:1px solid var(--border); }.workbench h2 { margin:0; font-size:17px; }.workbench header p { margin:4px 0 0; }.workbench-kpis { display:flex; gap:22px; flex-wrap:wrap; padding:10px 18px; border-bottom:1px solid var(--border); }
+.workbench-kpis div { display:flex; flex-direction:column; gap:2px; }
+.workbench-kpis span { color:var(--muted-foreground); font-size:11px; }
+.workbench-kpis strong { font-size:13px; font-variant-numeric:tabular-nums; }
+.workbench-body { flex:1; min-height:0; display:grid; grid-template-columns:240px minmax(0,1fr); }.workbench aside { overflow:auto; padding:10px; border-right:1px solid var(--border); }.workbench aside h3 { padding:0 6px; }.work-run { display:grid; grid-template-columns:auto 1fr; gap:3px 8px; width:100%; padding:8px; border:0; border-radius:var(--radius-sm); background:transparent; color:inherit; text-align:left; cursor:pointer; }.work-run span { color:var(--muted-foreground); font-size:11px; }.work-run small { grid-column:1/-1; }.work-run.selected { background:color-mix(in srgb,var(--brand-accent) 12%,transparent); }.workbench main { overflow:auto; padding:12px; }.workbench main :deep(.diagnostics) { margin:0; background:transparent; }.workbench main :deep(.diagnostics li) { overflow-wrap:anywhere; }
+@container(max-width:700px){.metrics {grid-template-columns:repeat(2,minmax(0,1fr)); margin-right:0;}.session-info {grid-column:1/-1; padding-right:52px !important;}}@media(max-width:700px){.workbench-body { grid-template-columns:1fr; grid-template-rows:190px minmax(0,1fr); }.workbench aside { border-right:0; border-bottom:1px solid var(--border); }.event-stream li { grid-template-columns:1fr; gap:0; }.numbers { display:none; }}
 </style>
