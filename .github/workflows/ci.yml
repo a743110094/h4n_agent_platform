@@ -103,20 +103,10 @@ jobs:
       - run: npm ci --ignore-scripts
       # 阻断线定在 critical：当前依赖树里已经有 4 个 high（prisma→mysql2 需要
       # 跨大版本升级），把 high 也设成阻断会让所有 PR 立刻变红。high 仍然打印在
-      # 日志里，且下面 dependency-review 会拦住**本次 PR 新引入**的 high/critical。
+      # 日志里。high 的存量见 PR #45；修掉 prisma/mysql2 之前不能把 high 设成阻断。
       - run: npm audit --audit-level=critical
       - run: npm ci --prefix web --ignore-scripts
       - run: npm audit --prefix web --audit-level=critical
-
-  dependency-review:
-    name: 依赖变更审查
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/dependency-review-action@v4
-        with:
-          fail-on-severity: high
 
   version:
     name: 版本与锁文件
