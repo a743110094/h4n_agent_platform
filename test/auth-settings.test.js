@@ -102,6 +102,24 @@ test('genuiEnabledFor follows saved settings: case-sensitive match, blank items 
   await config.stop()
 })
 
+test('genui switches sync across replicas on refresh and keep last snapshot on failure', async () => {
+  const db = database(), owner = runtime(db), replica = runtime(db)
+  await owner.loadInitial(); await replica.loadInitial()
+  await owner.set('genui.enabled', 'true')
+  await owner.set('genui.allow_users', 'zhangsan')
+  assert.equal(genuiEnabledFor(owner.bind(), 'zhangsan'), true)
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), false, '未刷新的副本仍用旧快照')
+  await replica.refresh()
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), true)
+  await owner.set('genui.enabled', 'false')
+  assert.equal(genuiEnabledFor(owner.bind(), 'zhangsan'), false)
+  db.fail = true
+  await assert.rejects(replica.refresh())
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), true, '刷新失败沿用旧快照')
+  assert.equal(replica.status().stale, true)
+  await owner.stop(); await replica.stop()
+})
+
 test('deprecated GENUI_* environment variables warn once and stay inert', () => {
   const warn = [], original = console.warn
   console.warn = message => warn.push(message)
@@ -282,7 +300,10 @@ test('settings API authorizes, masks, refreshes and audits without including inp
     readJsonBody: async () => body, sendJson: (_res, status, data) => ({ status, data }),
   })
   const endpoint = '/v1/admin/settings'
-  await assert.rejects(call(endpoint, 'POST', { code: 'platform.name', value: '未授权' }, 'user'), { status: 403 })
+  for (const [code, value] of [['genui.enabled', 'true'], ['genui.allow_users', 'zhangsan']]) {
+    await assert.rejects(call(endpoint, 'POST', { code, value }, 'user'), { status: 403 })
+    assert.notEqual(String(config.get(code)), value)
+  }
   assert.equal(config.get('platform.name'), 'AgentPod')
   for (const [suffix, method] of [['', 'GET'], ['', 'POST'], ['/refresh', 'POST'], ['/test-email', 'POST']]) {
     await assert.rejects(call(endpoint + suffix, method, {}, 'user'), { status: 403 })
