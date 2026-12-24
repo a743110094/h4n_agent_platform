@@ -64,6 +64,8 @@ function publicWelcome(design) {
   if (!design) return ''
   return [
     '以下欢迎内容和实际提问将向市场用户公开，请确认没有敏感信息。',
+    design.avatar?.type === 'image' && '上传的头像缩略图也会向市场用户公开。',
+    design.avatar?.type === 'initial' && '头像使用欢迎标题的首字。',
     design.title, design.subtitle,
     ...design.cards.flatMap((card, i) => [
       `${i + 1}. ${card.label}`, card.description, `实际提问「${card.prompt}」`,

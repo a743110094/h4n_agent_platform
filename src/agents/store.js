@@ -33,6 +33,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { readWelcomeDesign, validateWelcomeDesign } from '../../shared/welcome-design.js'
+import { checkAvatarPng } from './welcome-avatar.js'
 import { Errors } from '../errors.js'
 import { assertSegment } from '../persistence/paths.js'
 import { createStorage, requireStorage } from '../persistence/storage.js'
@@ -171,7 +172,11 @@ function cleanContent(patch) {
     if (key === 'starterPrompts' && list.length > 5) throw new Error('起始提示词最多 5 条')
     out[key] = list
   }
-  if (patch.welcomeDesign !== undefined) out.welcomeDesign = validateWelcomeDesign(patch.welcomeDesign)
+  if (patch.welcomeDesign !== undefined) {
+    out.welcomeDesign = validateWelcomeDesign(patch.welcomeDesign)
+    const avatar = out.welcomeDesign?.avatar
+    if (avatar?.type === 'image') checkAvatarPng(avatar.data)
+  }
   if (patch.welcomeWords !== undefined) {
     if (typeof patch.welcomeWords !== 'string' || [...patch.welcomeWords].length > 200) {
       throw new Error('欢迎语必须是最多 200 字的文本')

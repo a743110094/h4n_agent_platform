@@ -1,5 +1,6 @@
 <script setup>
 import AppIcon from './AppIcon.vue'
+import WelcomeAvatar from './WelcomeAvatar.vue'
 
 defineProps({ design: { type: Object, required: true } })
 defineEmits(['prompt'])
@@ -7,7 +8,7 @@ defineEmits(['prompt'])
 
 <template>
   <div class="welcome-hero">
-    <div class="emblem"><AppIcon :name="design.icon" :size="27" :filled="design.icon === 'sparkle'" /></div>
+    <WelcomeAvatar :design="design" />
     <h2>{{ design.title || '欢迎标题' }}</h2>
     <p v-if="design.subtitle">{{ design.subtitle }}</p>
     <div v-if="design.cards.length" class="suggestions">
@@ -34,15 +35,6 @@ defineEmits(['prompt'])
   color: var(--foreground);
   text-align: center;
   overflow-wrap: anywhere;
-}
-.emblem {
-  display: inline-grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: var(--radius-lg);
-  background: var(--brand-accent);
-  color: #fff;
 }
 h2 {
   margin: 16px 0 0;

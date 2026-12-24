@@ -1,4 +1,7 @@
-// Shared by the editor and the API. Only these plain-text fields may be published.
+// Shared by the editor and API. The only image allowed here is an inline thumbnail.
+export const avatarSize = 96
+export const avatarPrefix = 'data:image/png;base64,'
+export const avatarMaxBytes = 48 * 1024
 export const welcomeIcons = Object.freeze({
   sparkle: '星光', tasks: '待办', chart: '统计', file: '文档',
   search: '查询', clock: '时间', book: '书本', folder: '文件夹',
@@ -27,15 +30,34 @@ function icon(value) {
   return value
 }
 
+export function validateWelcomeAvatar(value) {
+  if (value?.type === 'initial') {
+    fields(value, ['type'])
+    return { type: 'initial' }
+  }
+  fields(value, ['type', 'data'])
+  const { type, data } = value
+  if (type !== 'image' || typeof data !== 'string' || !data.startsWith(avatarPrefix)
+    || data.length > avatarPrefix.length + 4 * Math.ceil(avatarMaxBytes / 3)) {
+    throw new Error('请上传有效的头像缩略图')
+  }
+  const payload = data.slice(avatarPrefix.length)
+  if (payload.length % 4 || !/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
+    throw new Error('头像编码无效')
+  }
+  return { type, data }
+}
+
 // PATCH without welcomeDesign is handled by the store. Only null explicitly disables it.
 export function validateWelcomeDesign(value) {
   if (value === null) return null
-  fields(value, ['title', 'subtitle', 'icon', 'cards'])
+  fields(value, ['title', 'subtitle', 'icon', 'avatar', 'cards'])
   if (!Array.isArray(value.cards) || value.cards.length > welcomeLimits.cards) {
     throw new Error('欢迎页最多添加 5 张卡片')
   }
   return {
     icon: icon(value.icon),
+    ...(value.avatar == null ? {} : { avatar: validateWelcomeAvatar(value.avatar) }),
     title: text(value.title, 'title', '欢迎标题'),
     subtitle: text(value.subtitle, 'subtitle', '欢迎说明', false),
     cards: Array.from(value.cards, (card, index) => {

@@ -3,6 +3,8 @@ import { computed, nextTick, ref } from 'vue'
 import { readWelcomeDesign, validateWelcomeDesign, welcomeIcons, welcomeLimits } from '../../../shared/welcome-design.js'
 import AppIcon from './AppIcon.vue'
 import WelcomeHero from './WelcomeHero.vue'
+import WelcomeAvatar from './WelcomeAvatar.vue'
+import { makeWelcomeAvatar } from '@/lib/welcome-avatar.js'
 
 const props = defineProps({
   modelValue: { type: Object, default: null },
@@ -16,6 +18,12 @@ const draft = ref(null)
 const narrow = ref(false)
 const selected = ref(-1)
 const preview = ref('')
+const fileInput = ref(null)
+const iconButton = ref(null)
+const selectedImage = ref(null)
+const imageBusy = ref(false)
+const imageError = ref('')
+const avatarMode = computed(() => draft.value?.avatar?.type || 'icon')
 const validation = computed(() => {
   try { return { value: validateWelcomeDesign(draft.value) } }
   catch (err) { return { error: err.message } }
@@ -23,10 +31,13 @@ const validation = computed(() => {
 
 async function open() {
   if (props.disabled) return
+  imageBusy.value = false
+  imageError.value = ''
   // Never copy the private welcome words or starter prompts into public cards implicitly.
   draft.value = readWelcomeDesign(props.modelValue) || {
     icon: 'sparkle', title: props.name, subtitle: '', cards: [],
   }
+  selectedImage.value = avatarMode.value === 'image' ? draft.value.avatar : null
   selected.value = draft.value.cards.length ? 0 : -1
   preview.value = ''
   narrow.value = false
@@ -35,9 +46,47 @@ async function open() {
 }
 
 function apply(value) {
-  if (props.readonly || props.disabled || value === undefined) return
+  if (props.readonly || props.disabled || imageBusy.value || value === undefined) return
   emit('update:modelValue', value)
   dialog.value.close()
+}
+
+function switchAvatar(mode) {
+  if (props.readonly || imageBusy.value) return
+  imageError.value = ''
+  if (mode === 'image') {
+    if (selectedImage.value) draft.value.avatar = selectedImage.value
+    else fileInput.value?.click()
+  } else if (mode === 'initial') draft.value.avatar = { type: 'initial' }
+  else delete draft.value.avatar
+}
+
+function removeImage() {
+  if (props.readonly || imageBusy.value) return
+  selectedImage.value = null
+  switchAvatar('icon')
+  iconButton.value?.focus()
+}
+
+async function chooseImage(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || props.readonly || imageBusy.value) return
+  const editing = draft.value
+  imageBusy.value = true
+  imageError.value = ''
+  try {
+    const avatar = await makeWelcomeAvatar(file)
+    // A cancelled dialog may already have been reopened on another draft.
+    if (editing === draft.value && dialog.value?.open) {
+      selectedImage.value = avatar
+      editing.avatar = avatar
+    }
+  } catch (err) {
+    if (editing === draft.value) imageError.value = err.message || '无法处理所选图片'
+  } finally {
+    if (editing === draft.value) imageBusy.value = false
+  }
 }
 
 async function add() {
@@ -61,7 +110,7 @@ function move(index, offset) {
 
 <template>
   <div class="entry">
-    <span class="entry-icon"><AppIcon :name="modelValue?.icon || 'sparkle'" :filled="!modelValue || modelValue.icon === 'sparkle'" :size="19" /></span>
+    <WelcomeAvatar class="entry-icon" :design="modelValue" small />
     <div class="entry-text">
       <strong>{{ modelValue ? '自定义欢迎页' : '默认欢迎页' }}</strong>
       <p>{{ modelValue ? modelValue.title + ' · ' + modelValue.cards.length + ' 张卡片' : '为新对话设置标题、说明和快捷提问' }}</p>
@@ -71,7 +120,7 @@ function move(index, offset) {
     </button>
   </div>
 
-  <dialog v-if="draft" ref="dialog" aria-label="欢迎页设计" @close="draft = null" @keydown.esc.stop>
+  <dialog v-if="draft" ref="dialog" aria-label="欢迎页设计" @close="draft = null; selectedImage = null" @keydown.esc.stop>
     <header>
       <AppIcon name="app-window" :size="17" />
       <h2>欢迎页设计</h2>
@@ -81,15 +130,37 @@ function move(index, offset) {
     </header>
     <div class="workspace">
       <section class="editor" aria-label="编辑欢迎内容" @input="preview = ''">
-        <div class="pair">
-          <label class="choose-icon">主图标
-            <AppIcon :name="draft.icon" :size="15" />
-            <select v-model="draft.icon" :disabled="readonly">
-              <option v-for="(label, key) in welcomeIcons" :key="key" :value="key">{{ label }}</option>
-            </select>
-          </label>
-          <label>欢迎标题<input v-model="draft.title" placeholder="输入标题" :readonly="readonly" /></label>
+        <div class="section-title avatar-mode">
+          <strong>助手头像</strong>
+          <div v-if="!readonly" class="modes" role="group" aria-label="头像类型" :aria-busy="imageBusy">
+            <button ref="iconButton" type="button" :disabled="imageBusy" :aria-pressed="avatarMode === 'icon'" @click="switchAvatar('icon')">图标</button>
+            <button type="button" :disabled="imageBusy" :aria-pressed="avatarMode === 'initial'" @click="switchAvatar('initial')">首字</button>
+            <button type="button" :disabled="imageBusy" :aria-pressed="avatarMode === 'image'"
+              :title="selectedImage ? '使用已选图片' : '上传 PNG、JPG 或 WebP，最大 3 MB，自动居中裁切'" @click="switchAvatar('image')">
+              <AppIcon name="image" :size="14" />{{ imageBusy ? '处理中…' : selectedImage ? '图片' : '上传图片' }}
+            </button>
+          </div>
         </div>
+        <div class="avatar-row">
+          <WelcomeAvatar :design="draft" />
+          <select v-if="avatarMode === 'icon'" v-model="draft.icon" aria-label="主图标" :disabled="readonly">
+            <option v-for="(label, key) in welcomeIcons" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <p v-else-if="avatarMode === 'initial'">自动使用欢迎标题的第一个字</p>
+          <p v-else-if="readonly">图片头像</p>
+          <div v-else class="avatar-actions">
+            <button type="button" class="ghost-btn replace-avatar" :disabled="imageBusy" @click="fileInput?.click()">
+              <AppIcon name="refresh" :size="14" />更换图片
+            </button>
+            <button type="button" class="remove remove-avatar" :disabled="imageBusy" aria-label="移除图片头像"
+              title="移除图片，恢复所选图标" @click="removeImage"><AppIcon name="trash" :size="15" />移除</button>
+            <p>PNG、JPG 或 WebP，最大 3 MB</p>
+          </div>
+        </div>
+        <p v-if="imageError" class="error" role="alert">{{ imageError }}，已保留原头像。</p>
+        <label>欢迎标题<input v-model="draft.title" placeholder="输入标题" :readonly="readonly" /></label>
+        <input v-if="!readonly" ref="fileInput" hidden type="file" aria-label="选择头像文件"
+          accept="image/png,image/jpeg,image/webp" @change="chooseImage" />
         <label>副标题<textarea v-model="draft.subtitle" rows="2" placeholder="简单介绍能帮用户做什么（可选）" :readonly="readonly" /></label>
         <div class="section-title">
           <strong>提问卡片 <span class="card-count">{{ draft.cards.length }} / {{ welcomeLimits.cards }}</span></strong>
@@ -145,10 +216,10 @@ function move(index, offset) {
     </div>
     <footer>
       <span v-if="validation.error" class="error" role="alert">{{ validation.error }}</span>
-      <span v-else-if="!readonly">应用后请保存为新版本。发布到市场时，欢迎内容和实际提问将公开。</span>
-      <button v-if="!readonly && modelValue" type="button" class="ghost-btn restore" @click="apply(null)"><AppIcon name="refresh" :size="14" />恢复默认</button>
+      <span v-else-if="!readonly">应用后请保存为新版本。发布到市场时，头像、欢迎内容和实际提问将公开。</span>
+      <button v-if="!readonly && modelValue" type="button" class="ghost-btn restore" :disabled="imageBusy" @click="apply(null)"><AppIcon name="refresh" :size="14" />恢复默认</button>
       <button type="button" class="ghost-btn" @click="dialog.close()">{{ readonly ? '关闭' : '取消' }}</button>
-      <button v-if="!readonly" type="button" class="primary-btn" :disabled="!!validation.error || disabled" @click="apply(validation.value)"><AppIcon name="check" :size="15" />应用设计</button>
+      <button v-if="!readonly" type="button" class="primary-btn" :disabled="!!validation.error || disabled || imageBusy" @click="apply(validation.value)"><AppIcon name="check" :size="15" />应用设计</button>
     </footer>
   </dialog>
 </template>
@@ -167,16 +238,30 @@ function move(index, offset) {
   border-radius: var(--radius-md);
   container-type: inline-size;
 }
-.entry-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-md);
-  background: var(--brand-accent);
-  color: #fff;
+.avatar-mode { flex-wrap: wrap; }
+.avatar-row { display: flex; align-items: center; gap: 14px; min-height: 58px; }
+.avatar-row .welcome-avatar { outline: 1px solid var(--border); outline-offset: -1px; }
+.avatar-row select { padding-left: 10px; }
+.avatar-actions { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; }
+.avatar-actions p { grid-column: 1 / -1; font-size: 12px; }
+.replace-avatar, .remove-avatar { min-height: 32px; padding: 5px 9px; font-size: 13px; }
+.remove-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 5px;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
 }
+.remove-avatar:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 9%, transparent);
+}
+.avatar-actions button:disabled { cursor: wait; opacity: .6; }
+.avatar-row + label { margin-top: 3px; }
 .entry-text { min-width: 0; flex: 1; }
 .entry-text p, .agent-name, .toggle-card span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .entry-text p { margin-top: 3px; }
@@ -231,7 +316,7 @@ select { padding: 0 3px 0 29px; cursor: pointer; }
 textarea { resize: vertical; min-height: 56px; }
 dialog :is(input, select, textarea):focus { border-color: var(--brand-accent); }
 .section-title { justify-content: space-between; font-size: 13.5px; }
-.editor .section-title { border-top: 1px solid var(--border); margin-top: 3px; padding-top: 10px; }
+.editor .section-title:not(.avatar-mode) { border-top: 1px solid var(--border); margin-top: 3px; padding-top: 10px; }
 .section-title .ghost-btn { padding: 5px 10px; }
 .card-count { color: var(--muted-foreground); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .no-cards { padding: 24px 12px; border: 1px dashed var(--border); border-radius: var(--radius-md); text-align: center; }
@@ -253,6 +338,8 @@ dialog :is(input, select, textarea):focus { border-color: var(--brand-accent); }
 }
 .modes { gap: 3px; padding: 3px; border-radius: var(--radius-md); background: var(--secondary); }
 .modes button { gap: 6px; padding: 5px 10px; border: 1px solid transparent; font-size: 13px; color: var(--muted-foreground); }
+.avatar-mode .modes button { padding: 4px 8px; }
+.modes button:disabled { opacity: .6; cursor: wait; }
 .modes [aria-pressed=true] { background: var(--background); border-color: var(--border); color: var(--foreground); }
 .sheet {
   display: flex;
@@ -297,6 +384,8 @@ dialog :is(input, select, textarea):focus { border-color: var(--brand-accent); }
   footer button { padding-inline: 10px; }
 }
 @media (max-width: 420px) {
+  .avatar-row { gap: 10px; }
+  .avatar-actions button { min-height: 38px; }
   dialog { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
   footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .pair { gap: 7px; }

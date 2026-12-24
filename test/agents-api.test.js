@@ -112,7 +112,9 @@ test('欢迎页只公开发布的版本，草稿、旧版本和其他账号隔�
   const original = await getPublic()
   assert.deepEqual(original.welcomeDesign, welcomeDesign)
   assert.doesNotMatch(JSON.stringify(original), /secret|private|docs|mcpServerIds|systemPrompt/)
-  const next = { ...welcomeDesign, title: '新一版', cards: [] }
+  const next = { ...welcomeDesign, title: '新一版', cards: [], avatar: { type: 'initial' } }
+  const invalid = { ...next, avatar: { type: 'image', data: 'data:image/png;base64,iVBORw0KGgoA' } }
+  assert.equal((await api.patch(path, { version: 1, welcomeDesign: invalid })).status, 400)
   assert.equal((await api.patch(path, { version: 1, welcomeDesign: next })).status, 200)
   assert.equal((await api.patch(path, { version: 1, welcomeDesign: null })).status, 409)
   assert.deepEqual((await api.get(path + '?version=1')).body.agent.welcomeDesign, welcomeDesign)
