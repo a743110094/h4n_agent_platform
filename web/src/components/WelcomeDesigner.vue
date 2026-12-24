@@ -240,7 +240,6 @@ function move(index, offset) {
 }
 .avatar-mode { flex-wrap: wrap; }
 .avatar-row { display: flex; align-items: center; gap: 14px; min-height: 58px; }
-.avatar-row .welcome-avatar { outline: 1px solid var(--border); outline-offset: -1px; }
 .avatar-row select { padding-left: 10px; }
 .avatar-actions { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; }
 .avatar-actions p { grid-column: 1 / -1; font-size: 12px; }
