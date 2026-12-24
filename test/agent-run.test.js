@@ -296,6 +296,12 @@ describe('agent profile 接进这一轮', () => {
     assert.equal((await sessions.load({ username: 'lisi', sessionKey: 'm1' })).agentId, marketId)
     // 不存在的市场 ID：明确拒绝，不退化成通用智能体
     assert.equal((await send({ agentId: 'market_a_000000000000', sessionKey: 'm2' })).status, 404)
+    // 市场下架（撤下发布）后，内嵌地址立刻失效
+    await agents.unpublish({ username: author, agentId: draft.id })
+    assert.equal((await send({ sessionKey: 'm3' })).status, 404)
+    // 别人的私有 ID：明确 404，不按通用智能体跑
+    const foreign = await agents.create({ username: author, name: '作者的私有角色' })
+    assert.equal((await send({ agentId: foreign.id, sessionKey: 'm4' })).status, 404)
     // 市场版本被替换后，旧会话不静默换版本
     await agents.update({ username: author, agentId: draft.id, expectedVersion: 1, systemPrompt: '新版说明' })
     await agents.publish({ username: author, agentId: draft.id, version: 2 })
