@@ -95,8 +95,43 @@ after(async () => {
   if (dataDir) await rm(dataDir, { recursive: true, force: true })
 })
 
+test('欢迎页只公开发布的版本，草稿、旧版本和其他账号隔离', async () => {
+  const welcomeDesign = { icon: 'sparkle', title: '助手', subtitle: '你好', cards: [
+    { icon: 'chart', label: '汇总', description: '按类型统计', prompt: '汇总我的待办' },
+  ] }
+  const res = await api.post('/v1/agents', { name: '助手', systemPrompt: 'secret', welcomeDesign,
+    welcomeWords: 'private', mcpServerIds: ['docs'], starterPrompts: ['legacy', 'private'] })
+  assert.equal(res.status, 201)
+  const path = '/v1/agents/' + res.body.agent.id
+  const publication = path + '/publication'
+  const view = '/v1/agents/market_' + res.body.agent.id
+  const getPublic = async () => (await api.get(view, 'u2')).body.agent
+  assert.equal((await api.get(path, 'u2')).status, 404)
+  assert.equal((await api.patch(path, { version: 1, welcomeDesign: { ...welcomeDesign, tools: [] } })).status, 400)
+  assert.equal((await api.post(publication, { version: 1 })).status, 200)
+  const original = await getPublic()
+  assert.deepEqual(original.welcomeDesign, welcomeDesign)
+  assert.doesNotMatch(JSON.stringify(original), /secret|private|docs|mcpServerIds|systemPrompt/)
+  const next = { ...welcomeDesign, title: '新一版', cards: [] }
+  assert.equal((await api.patch(path, { version: 1, welcomeDesign: next })).status, 200)
+  assert.equal((await api.patch(path, { version: 1, welcomeDesign: null })).status, 409)
+  assert.deepEqual((await api.get(path + '?version=1')).body.agent.welcomeDesign, welcomeDesign)
+  assert.deepEqual(await getPublic(), original)
+  assert.equal((await api.post(publication, { version: 2 }, 'u2')).status, 404)
+  assert.equal((await api.post(publication, { version: 2 })).status, 200)
+  assert.deepEqual((await getPublic()).welcomeDesign, next)
+  assert.deepEqual((await api.get('/v1/agent-market', 'u2')).body.agents[1].welcomeDesign, next)
+  assert.equal((await api.patch(path, { version: 2, welcomeDesign: null })).status, 200)
+  assert.equal((await api.post(publication, { version: 3 })).status, 200)
+  assert.equal((await getPublic()).welcomeDesign, undefined)
+  assert.equal((await getPublic()).taskExample, 'legacy')
+  await api.del(publication)
+  assert.equal((await api.get(view, 'u2')).status, 404)
+})
+
 test('迁移历史快照：隔离用户、校验包、复用和并发复核', async () => {
-  const source = await server.agents.create({ username: 'u1', name: '旧版', systemPrompt: '原始提示词', welcomeWords: '你好' })
+  const welcomeDesign = { icon: 'book', title: '欢迎', subtitle: '', cards: [] }
+  const source = await server.agents.create({ username: 'u1', name: '旧版', systemPrompt: '原始提示词', welcomeWords: '你好', welcomeDesign })
   await server.agents.update({ username: 'u1', agentId: source.id, name: '新版', expectedVersion: 1 })
   const roots = [{ kind: 'agent', id: source.id, version: 1 }]
   const post = (op, body) => api.post(`/v1/migrations/${op}`, body, 'u2')
@@ -118,6 +153,7 @@ test('迁移历史快照：隔离用户、校验包、复用和并发复核', as
   const { content } = await server.agents.get(owner)
   assert.equal(content.version, 1)
   assert.equal(content.welcomeWords, '你好')
+  assert.deepEqual(content.welcomeDesign, welcomeDesign)
   assert.equal(content.systemPrompt, '原始提示词')
   const repeat = await post('preview', { bundle })
   assert.equal(repeat.body.items[0].action, 'reuse')

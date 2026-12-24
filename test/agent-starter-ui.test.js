@@ -35,16 +35,17 @@ try {
   const a={id:'a',name:'A',currentVersion:1}
   const list=()=>[{...head,author:'owner',usageCount:2,resources:{connectors:['工单系统'],skills:['内容整理'],knowledgeBaseIds:['kb1','kb2','kb3','kb4']}},a,...(created ? [created] : [])]
   state.features.agents=true; state.agents=list(); state.agentId='a'; state.view='agents'
+  api.sessionObservability=async()=>({items:[]})
   api.getAgent = async (id,v) => id==='a' ? new Promise(r=>late.push(()=>r({agent:{id,name:'Wrong',welcomeWords:'Wrong'}}))) : {agent:id==='new' ? created : v===1 ? {id,name:'Legacy',domain:'Archive',tags:['Original'],currentVersion:head.currentVersion,version:1} : head}
   api.updateAgent = async (id,patch) => {
     check(id==='b','save target'); writes.push(patch)
     if (conflict) { head={...head,welcomeWords:'Remote',domain:'Remote domain',tags:['Remote tag'],version:4,currentVersion:4}; throw Object.assign(Error('conflict'),{status:409,details:{currentVersion:4}}) }
-    head={...head,...patch,currentVersion:3,version:3}
+    head={...head,...patch,currentVersion:patch.version+1,version:patch.version+1}
   }
   let published, marketDown=false; const releases=[], privateReads=[]
   const preset={id:'',name:'通用智能体',author:'平台'}
   api.agentMarket=async()=>{if(marketDown) throw Error('offline');return {agents:[preset,...(published?[published]:[])],usageHistoryPartial:true}}
-  api.publishAgent=async(id,version)=>{releases.push([id,version]);published={id:'market_'+id,sourceAgentId:id,name:'Public B',currentVersion:version,author:'owner',taskExample:'Market prompt',featured:true,hot:true,isNew:true,isMine:true,usageCount:3}}
+  api.publishAgent=async(id,version)=>{releases.push([id,version]);published={id:'market_'+id,sourceAgentId:id,name:'Public B',currentVersion:version,author:'owner',taskExample:'Market prompt',welcomeDesign:head.welcomeDesign,featured:true,hot:true,isNew:true,isMine:true,usageCount:3}}
   api.unpublishAgent=async id=>{check(id==='b','unpublish target');published=null}
   api.listAgents = async () => ({agents:list()})
   const privateRead=api.getAgent;api.getAgent=async(id,v)=>{privateReads.push(id);return privateRead(id,v)}
@@ -116,6 +117,45 @@ try {
   marketDown=true;await click('发布到市场',cardFor('B'));confirmDialog();await tick();check(!button('发布到市场',cardFor('B')) && button('重试'),'failed market hides mutation controls');await click('智能体市场');check(!cardFor('通用智能体') && !cardFor('Public B') && !q('[aria-label="市场标记"]'),'no placeholder cards or ranks')
   let resolveOld; api.agentMarket=()=>new Promise(resolve=>resolveOld=resolve);const oldRefresh=refreshAgents();api.agentMarket=async()=>({agents:[preset]});await refreshAgents();resolveOld({agents:[published]});await oldRefresh;await tick();check(cardFor('通用智能体') && !cardFor('Public B'),'late market list ignored')
   state.agentId='market_b'; await tick();check(currentAgent()===null && !privateReads.includes('market_b') && !q('.hero h2').textContent.includes('Public B'),'missing publication never resolves private binding')
+  // The designer edits a copy. No prompt is copied from a private legacy field.
+  conflict=false; state.agentId='b'
+  api.agentMarket=async()=>({agents:[preset,...(published?[published]:[])]})
+  await refreshAgents();await click('我的智能体');await click('编辑',cardFor('B'))
+  const designer=()=>q('dialog[open][aria-label="欢迎页设计"]')
+  const designClick=text=>click(text,designer())
+  await click('欢迎页设计',editor())
+  check(!designer().querySelector('.item') && !designer().innerText.includes('Remote'),'no implicit publication')
+  input(designer().querySelector('input'),'Discarded');await designClick('取消')
+  await click('欢迎页设计',editor()); check(designer().querySelector('input').value==='B','discarded edits')
+  input(designer().querySelector('input'),'Welcome B')
+  input(designer().querySelector('textarea'),'Select a task')
+  for(const title of ['我的待办','待办汇总','待办明细']) {
+    await designClick('添加卡片')
+    check(button('应用设计',designer()).disabled,'cannot apply empty card')
+    input(q('.card-fields input'),title); input(q('.card-fields textarea'),'Query '+title)
+    await nextTick()
+  }
+  q('[aria-label="上移第 3 张卡片"]').click();await nextTick()
+  await designClick('窄屏')
+  const sheet=q('.sheet.narrow')
+  check(sheet.querySelectorAll('strong')[1].innerText==='待办明细' && sheet.scrollWidth<=sheet.clientWidth,'narrow preview and order')
+  const before=state.draft
+  sheet.querySelector('.hero-card').click();await nextTick()
+  check(designer().innerText.includes('Query 我的待办') && state.draft===before,'preview only')
+  await designClick('应用设计')
+  check(!designer() && !head.welcomeDesign && writes.length===2,'apply only changes form')
+  await click('保存为新版本')
+  check(head.version===5 && head.welcomeDesign.cards.length===3 && q('.hero h2').textContent==='Welcome B','single versioned save')
+  await click('更新发布版本',cardFor('B'))
+  check(dialog.message.includes('Query 待办明细') && dialog.message.includes('Select a task'),'review public text')
+  confirmDialog();await tick();await click('智能体市场');await click('开始对话',cardFor('Public B'))
+  check(q('.hero h2').textContent==='Welcome B' && q('.hero p').textContent==='Select a task','market design')
+  q('.hero-card').click(); await tick()
+  check(state.draft==='Query 我的待办' && !state.live && !state.turns.length,'fill actual prompt only')
+  await click('我的智能体');await click('编辑',cardFor('B'));await click('欢迎页设计')
+  await designClick('恢复默认');await click('保存为新版本')
+  check(!head.welcomeDesign && q('.hero h2').textContent==='Welcome B','saved draft cannot alter published design')
+  await click('开始对话',cardFor('B')); check(q('.hero h2').textContent==='Remote','private legacy restored')
   document.body.dataset.result='passed'
 } catch(error) { document.body.dataset.error=error.stack }
 `

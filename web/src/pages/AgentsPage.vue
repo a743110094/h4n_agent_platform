@@ -59,6 +59,18 @@ function onDocumentClick(event) {
 }
 onMounted(() => document.addEventListener('click', onDocumentClick))
 onUnmounted(() => document.removeEventListener('click', onDocumentClick))
+
+function publicWelcome(design) {
+  if (!design) return ''
+  return [
+    '以下欢迎内容和实际提问将向市场用户公开，请确认没有敏感信息。',
+    design.title, design.subtitle,
+    ...design.cards.flatMap((card, i) => [
+      `${i + 1}. ${card.label}`, card.description, `实际提问「${card.prompt}」`,
+    ]),
+  ].filter(Boolean).join('\n')
+}
+
 async function changePublication(agent, remove = false) {
   if (busy.value || state.agentMarketStatus !== 'ready') return
   const user = state.user
@@ -68,13 +80,23 @@ async function changePublication(agent, remove = false) {
     `公开版本：v${version}`, `名称：${agent.name}`, `作者：${agent.author || '未知'}`,
     `描述：${agent.description || '—'}`, `领域：${agent.domain || '—'}`,
     `专长标签：${agent.tags?.join('、') || '—'}`, `示例：${agent.taskExample || '—'}`,
-    '其他用户将能使用此版本；市场卡片不会显示私有指令和配置资源。',
+    '其他用户将能使用此版本。市场卡片不会显示私有指令和配置资源。',
   ].join('\n')
   busy.value = true
   note.value = ''
   let attempted = false
   try {
-    if (!await askConfirm({ title, message, confirmText: remove ? '确认下架' : '确认发布', danger: remove }) || !active || user !== state.user) return
+    let content = message
+    if (!remove) {
+      const { agent: snapshot } = await api.getAgent(agent.id, version)
+      if (!active || user !== state.user) return
+      if (snapshot?.id !== agent.id || snapshot.version !== version || snapshot.currentVersion !== version) {
+        throw new Error('草稿版本已变更，请刷新后重试')
+      }
+      const welcome = publicWelcome(snapshot.welcomeDesign)
+      if (welcome) content += '\n\n' + welcome
+    }
+    if (!await askConfirm({ title, message: content, confirmText: remove ? '确认下架' : '确认发布', danger: remove }) || !active || user !== state.user) return
     attempted = true
     if (remove) await api.unpublishAgent(agent.id)
     else await api.publishAgent(agent.id, version)
