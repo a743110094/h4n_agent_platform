@@ -96,6 +96,7 @@ function onKeydown(event) {
 .dialog {
   display: flex;
   flex-direction: column;
+  max-height: 100%;
   width: min(420px, 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -118,6 +119,8 @@ header h2 {
 
 .body {
   padding: 0 18px 4px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .message {
   margin: 0;

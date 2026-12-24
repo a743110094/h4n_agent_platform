@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import ElementChip from './ElementChip.vue'
@@ -44,10 +44,21 @@ function resize() {
   node.style.overflowY = node.scrollHeight > 200 ? 'auto' : 'hidden'
 }
 
+// 门户侧栏或预览窗口变宽、变窄时，草稿和占位提示都会重新换行。
+let widthObserver
 onMounted(() => {
   resize()
   textarea.value?.focus()
+  if (!textarea.value || typeof ResizeObserver === 'undefined') return
+  let width = textarea.value.offsetWidth
+  widthObserver = new ResizeObserver(() => {
+    if (!textarea.value || textarea.value.offsetWidth === width) return
+    width = textarea.value.offsetWidth
+    resize()
+  })
+  widthObserver.observe(textarea.value)
 })
+onBeforeUnmount(() => widthObserver?.disconnect())
 // 发送后 draft 被清空、切会话后草稿被换掉，两种情况都要重新量一次高度
 watch(() => state.draft, () => nextTick(resize))
 watch(() => state.activeKey, () => nextTick(() => { resize(); textarea.value?.focus() }))
