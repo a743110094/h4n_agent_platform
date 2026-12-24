@@ -765,6 +765,9 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
     },
   }
 
+  if (env.GENUI_ENABLED !== undefined || env.GENUI_ALLOW_USERS !== undefined) {
+    console.warn?.('[config] GENUI_ENABLED / GENUI_ALLOW_USERS 已废弃且不再生效，请在系统设置配置 genui.enabled / genui.allow_users')
+  }
   Object.defineProperty(config, 'runtimeEnvKeys', { value: new Set(Object.keys(env)) })
   validate(config, deferAuthSettings, { deploymentOnly: deferAuthSettings })
   return config
