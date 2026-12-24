@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import McpBindings from '@/components/McpBindings.vue'
 import { askConfirm } from '@/lib/dialog.js'
 import { copyToClipboard } from '@/lib/debug-bundle.js'
+import { embedUrl } from '@/lib/route.js'
 import {
   deleteAgent, loadAgent, saveAgent, state,
 } from '@/stores/app.js'
@@ -170,11 +171,7 @@ async function onDelete() {
 
 async function copyEmbedUrl() {
   if (!agentId.value) return
-  const url = new URL(location.origin)
-  url.searchParams.set('embed', '1')
-  url.searchParams.set('history', '1')
-  url.searchParams.set('agentId', agentId.value)
-  copiedEmbedUrl.value = await copyToClipboard(url.toString())
+  copiedEmbedUrl.value = await copyToClipboard(embedUrl(agentId.value))
   if (copiedEmbedUrl.value) setTimeout(() => { copiedEmbedUrl.value = false }, 1500)
 }
 </script>

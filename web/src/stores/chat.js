@@ -604,6 +604,9 @@ async function answerGenui(block, answer) {
         model: chosen.modelId,
         projectId: owner.projectId,
         agentId: owner.agentId,
+        // 表单提交也是内嵌页的一轮 —— 不带 embed，服务端会当成普通对话，
+        // 私有智能体读不到就悄悄按通用智能体跑（角色就错了）
+        embed: state.embed,
         genuiAnswer: answer,
         signal,
       },

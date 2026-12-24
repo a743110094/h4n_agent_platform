@@ -1472,9 +1472,20 @@ export function createServer({
         const username = subject.username
         const existing = await store.load({ username, sessionKey })
         if (existing && existing.agentId !== agentId) throw Errors.forbidden('会话与目标 agent 不匹配')
-        const found = await agents.get({ username, agentId, version: existing?.agentVersion })
-        if (!found?.content || found.head.archived) throw Errors.notFound('agent 不存在或不可用')
-        embeddedContext = { existing, agent: found.content }
+        /**
+         * 两种 ID，两条路：私有 ID 只有作者有，市场 ID 指向**已发布的那一版**，
+         * 别人拿着才能用同一个角色（复制的内嵌地址就是市场 ID）。
+         */
+        let content = null
+        if (agentId.startsWith('market_')) {
+          content = await agents.marketContent({ agentId, version: existing?.agentVersion })
+        } else {
+          const found = await agents.get({ username, agentId, version: existing?.agentVersion })
+          if (found?.head?.archived) throw Errors.notFound('agent 不存在或不可用')
+          content = found?.content || null
+        }
+        if (!content) throw Errors.notFound('agent 不存在或不可用')
+        embeddedContext = { existing, agent: content }
       }
 
       /**

@@ -27,6 +27,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 手动触发：这个仓库是 fork，GitHub Actions 在 fork 里不一定会自动挂上
+  # pull_request 检查；留一个手动入口，至少能验证 CI 配置本身是通的。
+  workflow_dispatch:
 
 # 同一个分支上连着推几次时，把还在跑的旧任务取消掉 —— 没人关心倒数第二次提交
 # 的测试结果，而它们在排队占位置。
