@@ -3,6 +3,8 @@ import SessionObservability from '@/components/SessionObservability.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import WelcomeHero from '@/components/WelcomeHero.vue'
+import { readWelcomeDesign } from '../../../shared/welcome-design.js'
 import AssistantMessage from '@/modules/chat/components/AssistantMessage.vue'
 import ChatComposer from '@/modules/chat/components/ChatComposer.vue'
 import FilePreview from '@/modules/chat/components/FilePreview.vue'
@@ -30,6 +32,7 @@ function turnKey(turn) {
 }
 
 const starter = ref(null)
+const design = computed(() => readWelcomeDesign(starter.value?.welcomeDesign))
 // Only an unsent conversation uses the selected head. Existing sessions are version-pinned.
 const newEmpty = computed(() => state.pendingNew && !state.loadingSession && !turns.value.length)
 watch([newEmpty, () => state.activeKey, () => state.agentId, () => currentAgent()?.currentVersion],
@@ -38,7 +41,7 @@ watch([newEmpty, () => state.activeKey, () => state.agentId, () => currentAgent(
     if (!empty) return
     if (id.startsWith('market_')) {
       const card = currentAgent()
-      starter.value = card && { welcomeWords: card.name, starterPrompts: card.taskExample ? [card.taskExample] : [] }
+      starter.value = card && { welcomeDesign: card.welcomeDesign, welcomeWords: card.name, starterPrompts: card.taskExample ? [card.taskExample] : [] }
       return
     }
     if (!id || !version) return
@@ -227,6 +230,10 @@ function usePrompt(prompt) {
     <div ref="scroller" class="messages">
       <div v-if="state.loadingSession" class="loading-hint">
         <span class="spinner" />正在载入这条会话…
+      </div>
+
+      <div v-else-if="!turns.length && design" class="hero">
+        <WelcomeHero :design="design" @prompt="usePrompt" />
       </div>
 
       <div v-else-if="!turns.length" class="hero">
