@@ -43,7 +43,7 @@ async function load(more = false) {
     metrics.value = page.metrics
     summary.value = page.summary
     cursor.value = page.nextCursor
-    rows.value = more ? [...rows.value, ...page.runs] : page.runs
+    rows.value = more ? [...rows.value, ...(page.runs || [])] : (page.runs || [])
     eventCounts.value = more ? { ...eventCounts.value, ...(page.eventCounts || {}) } : (page.eventCounts || {})
   } catch { failed.value = true } finally { busy.value = false }
 }
@@ -114,7 +114,7 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
         <section v-if="view === 'recorder'" id="panel-recorder" class="recorder" role="tabpanel" aria-label="飞行记录仪">
           <p class="view-help">按轮展开原始事件流。可按事件类型筛选，事件仍按服务端顺序分页加载。</p>
           <div v-for="r in rows" :key="r.runId" class="round">
-            <button class="round-toggle" :aria-expanded="expanded.has(r.runId)" @click="expand(r.runId)"><AppIcon :name="expanded.has(r.runId) ? 'chevron-down' : 'chevron-right'" :size="14" /><strong>#{{ runNumber(r) }}</strong><small>{{ new Date(r.startedAt).toLocaleString() }}</small><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><em>{{ totalEvents(r) }} 事件</em></button>
+            <button class="round-toggle" :aria-expanded="expanded.has(r.runId)" @click="expand(r.runId)"><AppIcon :name="expanded.has(r.runId) ? 'chevron-down' : 'chevron-right'" :size="14" /><strong>第 {{ runNumber(r) }} 轮</strong><small>{{ new Date(r.startedAt).toLocaleString() }}</small><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><em>{{ totalEvents(r) }} 事件</em></button>
             <RunDiagnostics v-if="expanded.has(r.runId)" :key="r.runId" :run-id="r.runId">
               <template #default="{ events }">
                 <div class="filters"><button type="button" :aria-pressed="!filters[r.runId]" :class="{ active: !filters[r.runId] }" @click="filters[r.runId] = ''">全部</button><button v-for="(label, type) in eventTypes" :key="type" type="button" :aria-pressed="filters[r.runId] === type" :class="{ active: filters[r.runId] === type }" @click="setFilter(r.runId, type)">{{ label }}</button></div>
@@ -127,8 +127,8 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
 
         <section v-else-if="view === 'heatmap'" id="panel-heatmap" class="heatmap" role="tabpanel" aria-label="异常热力矩阵">
           <p class="view-help">当前已加载运行的事件计数。颜色深浅按已加载轮次里的最大事件数归一，越深表示该类型事件越多；点击轮次查看详情。</p>
-          <div class="matrix-wrap"><table><thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead><tbody><tr v-for="r in rows" :key="r.runId" :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }" @click="selectRun(r.runId)"><th>#{{ runNumber(r) }}</th><td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td><td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td><td>{{ totalEvents(r) }}</td></tr></tbody></table></div>
-          <button v-if="selectedRunId" class="ghost-btn" type="button" @click="openWorkbench($event)">查看 #{{ runNumber(rows.find(r => r.runId === selectedRunId)) }} 详情</button>
+          <div class="matrix-wrap"><table><thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead><tbody><tr v-for="r in rows" :key="r.runId" :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }" @click="selectRun(r.runId)"><th>第 {{ runNumber(r) }} 轮</th><td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td><td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td><td>{{ totalEvents(r) }}</td></tr></tbody></table></div>
+          <button v-if="selectedRunId" class="ghost-btn" type="button" @click="openWorkbench($event)">查看第 {{ runNumber(rows.find(r => r.runId === selectedRunId)) }} 轮详情</button>
           <p v-if="!rows.length" class="empty">暂无运行记录</p>
         </section>
         <p v-if="view === 'workbench'" class="view-help">工作台已打开为全屏诊断窗口。</p>
@@ -148,7 +148,7 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
       <div><span>费用</span><strong>{{ metrics?.cost == null ? '未定价' : `${metrics.cost.toLocaleString(undefined,{maximumSignificantDigits:8})} ${metrics.currency}` }}</strong></div>
     </div>
     <div class="workbench-body">
-      <aside><h3>运行列表</h3><button v-for="r in rows" :key="r.runId" type="button" class="work-run" :class="{ selected: selectedRunId === r.runId }" @click="selectRun(r.runId)"><strong>#{{ runNumber(r) }}</strong><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><small>{{ new Date(r.startedAt).toLocaleString() }}</small></button><p v-if="!rows.length" class="empty">暂无运行记录</p></aside>
+      <aside><h3>运行列表</h3><button v-for="r in rows" :key="r.runId" type="button" class="work-run" :class="{ selected: selectedRunId === r.runId }" @click="selectRun(r.runId)"><strong>第 {{ runNumber(r) }} 轮</strong><span :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</span><small>{{ new Date(r.startedAt).toLocaleString() }}</small></button><p v-if="!rows.length" class="empty">暂无运行记录</p></aside>
       <main><div v-if="selectedRunId"><RunDiagnostics :key="selectedRunId" :run-id="selectedRunId" /></div><p v-else class="empty">请选择一轮运行</p></main>
     </div>
   </dialog>

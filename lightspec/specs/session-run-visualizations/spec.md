@@ -34,6 +34,11 @@ The session observability view SHALL provide switchable flight-recorder, anomaly
 - **AND** the user can close the workbench and return to the same session view
 - **AND** selecting a run does not request diagnostics for unrelated runs
 
+#### Scenario: Render without recorded runs
+- **WHEN** the session observability payload carries no run records
+- **THEN** every view renders its empty state instead of failing to render
+- **AND** the surrounding page keeps working
+
 #### Scenario: Preserve session isolation
 - **WHEN** different users have the same session key or a user switches to another session
 - **THEN** run lists, event counts, and diagnostics remain scoped to the authenticated user's current session and selected run
