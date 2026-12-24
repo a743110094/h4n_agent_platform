@@ -2,8 +2,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
+import { copyToClipboard } from '@/lib/debug-bundle.js'
+import { embedUrl } from '@/lib/route.js'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
+import ResourceMigration from '@/components/ResourceMigration.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import { refreshAgents, state, switchAgent } from '@/stores/app.js'
 
@@ -24,6 +27,38 @@ const note = ref('')
 let active = true
 onUnmounted(() => { active = false })
 const publications = computed(() => new Map(state.marketAgents.filter(a => a.isMine && a.id).map(a => [a.sourceAgentId, a])))
+
+/**
+ * 卡片上的「更多操作」菜单。一次只开一个：开着的那张卡用 id 记。
+ */
+const menuFor = ref('')
+const copiedFor = ref('')
+
+function toggleMenu(agentId) {
+  menuFor.value = menuFor.value === agentId ? '' : agentId
+}
+
+/**
+ * 复制市场智能体的内嵌地址。
+ *
+ * 用的是**市场 ID**：它指向已发布的那一版，别人打开就能用同一个角色。
+ * 私有 ID 的地址只有作者本人可用（编辑面板里已有那个按钮）。
+ */
+async function copyEmbedUrl(agent) {
+  if (!await copyToClipboard(embedUrl(agent.id))) {
+    note.value = '复制失败，请手动复制地址栏里的链接'
+    return
+  }
+  copiedFor.value = agent.id
+  setTimeout(() => { if (copiedFor.value === agent.id) copiedFor.value = '' }, 1500)
+}
+
+/** 点菜单外面就收起 */
+function onDocumentClick(event) {
+  if (!event.target.closest?.('.card-menu')) menuFor.value = ''
+}
+onMounted(() => document.addEventListener('click', onDocumentClick))
+onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 async function changePublication(agent, remove = false) {
   if (busy.value || state.agentMarketStatus !== 'ready') return
   const user = state.user
@@ -68,7 +103,10 @@ async function changePublication(agent, remove = false) {
             <button :aria-pressed="!mine" @click="mine = false"><AppIcon name="store" :size="16" />智能体市场</button>
             <button :aria-pressed="mine" @click="mine = true"><AppIcon name="sparkle" :size="16" />我的智能体</button>
           </div>
-          <button v-if="mine" class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
+          <div v-if="mine" class="actions">
+            <ResourceMigration kind="agent" :resources="state.agents" />
+            <button class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
+          </div>
         </div>
         <p v-if="state.agentMarketStatus === 'unavailable'" role="status">智能体市场暂不可用。 <button @click="refreshAgents">重试</button></p>
         <p v-if="note" role="alert">{{ note }}</p>
@@ -111,6 +149,12 @@ async function changePublication(agent, remove = false) {
                 <span v-if="agent.currentVersion" :aria-label="`版本 ${agent.currentVersion}`">v{{ agent.currentVersion }}</span>
               </div>
               <button v-if="mine" class="ghost-btn" @click="editing = agent.id">编辑</button>
+              <div v-if="!mine && agent.id" class="card-menu">
+                <button type="button" class="ghost-btn" :aria-expanded="menuFor === agent.id" @click="toggleMenu(agent.id)">更多操作</button>
+                <div v-if="menuFor === agent.id" class="menu-popover">
+                  <button type="button" @click="copyEmbedUrl(agent)">{{ copiedFor === agent.id ? '已复制' : '复制内嵌地址' }}</button>
+                </div>
+              </div>
               <button class="chat-action" :disabled="Boolean(state.live)" @click="switchAgent(agent.id)">开始对话<AppIcon name="chevron-right" :size="14" /></button>
             </footer>
           </article>
@@ -124,6 +168,7 @@ async function changePublication(agent, remove = false) {
 <style scoped>
 .agents-page { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--background); }
 header, .toolbar, .switch, .switch button { display: flex; align-items: center; gap: 8px; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 header { flex: 0 0 var(--head-h); padding: 0 18px; border-bottom: 1px solid var(--border); font-weight: 650; }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; }
 .content { max-width: 1240px; margin: auto; padding: 30px clamp(16px, 4vw, 48px); }
@@ -166,6 +211,10 @@ small, .meta { color: var(--muted-foreground); font-size: 12px; }
 footer { padding-top: 10px; border-top: 1px solid var(--border); }
 .meta { flex: 1; min-width: 0; flex-wrap: wrap; gap: 2px 8px; }
 footer button { flex: none; }
+.card-menu { position: relative; flex: none; }
+.menu-popover { position: absolute; z-index: 20; right: 0; bottom: calc(100% + 6px); display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); box-shadow: 0 10px 28px -14px rgb(24 31 50 / 45%); }
+.menu-popover button { display: block; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--foreground); font-size: 13px; text-align: left; }
+.menu-popover button:hover { background: var(--secondary); }
 .chat-action { border: 0; border-radius: 8px; padding: 7px 10px; background: var(--secondary); color: var(--foreground); font-size: 13px; font-weight: 600; }
 .chat-action:hover:not(:disabled) { background: color-mix(in srgb, var(--tone) 18%, var(--background)); }
 @media (max-width: 520px) { .content { padding: 16px 12px; } article { padding: 16px; } }

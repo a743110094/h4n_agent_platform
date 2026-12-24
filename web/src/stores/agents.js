@@ -35,6 +35,7 @@ let refreshSequence = 0
 // Both private cards and the market's ownership/usage fields are account-scoped.
 watch(() => state.user?.username, () => {
   ++refreshSequence
+  state.targetStatus = null
   state.agents = []
   state.marketAgents = []
   state.agentMarketStatus = 'idle'
@@ -44,6 +45,8 @@ watch(() => state.user?.username, () => {
 }, { flush: 'sync' })
 export async function refreshAgents() {
   const sequence = ++refreshSequence
+  const id = state.targetAgentId
+  state.targetStatus = null
   if (!state.features.agents) return
   const user = state.user?.username
   const current = () => sequence === refreshSequence && user === state.user?.username
@@ -55,6 +58,19 @@ export async function refreshAgents() {
   }
   state.agentMarketStatus = 'loading'
   await Promise.all([loadMarket(), loadPrivate()])
+  if (!id || !current() || id !== state.targetAgentId) return
+  const cards = id.startsWith('market_') ? state.marketAgents : state.agents
+  const card = cards.find(agent => agent.id === id)
+  if (card) {
+    state.targetStatus = card.archived ? 'archived' : 'available'
+    return
+  }
+  try {
+    const { status } = await api.agentAccess(id)
+    if (current() && id === state.targetAgentId) state.targetStatus = status
+  } catch {
+    if (current() && id === state.targetAgentId) state.targetStatus = 'failed'
+  }
 
   async function loadMarket() {
     try {
@@ -80,7 +96,10 @@ export async function refreshAgents() {
       state.agents = agents || []
       if (!state.agentId.startsWith('market_')) resetMissing(state.agents)
     } catch (error) {
-      if (current()) reportLoadError('智能体应用列表加载失败', error)
+      if (current()) {
+        if (id && !id.startsWith('market_')) state.agents = []
+        reportLoadError('智能体应用列表加载失败', error)
+      }
     }
   }
 }

@@ -211,8 +211,14 @@ export function createRunService({
           /**
            * 没开自动抓取（默认）时，把"这份记忆归你管"讲给模型听。
            * 不讲的话关掉自动抓取就等于把记忆写入整个关掉了 —— 模型不会主动调。
+           *
+           * 判据取 `memoryCapture.enabled`：**它自己就是从运行期配置快照读的**
+           * （见 src/memory/capture.js 的 isEnabled()，读的是 config.runtime 的
+           * 快照）。这里再叠一层 policy.memory.capture 只会把「记忆总开关关了」
+           * 这件事抹掉 —— capture 与 memory.enabled 是与的关系，后者关了前者
+           * 根本不会跑，而 policy 只看 capture，会得出「有人在自动记」的错误结论。
            */
-          curator: !(policy.memory?.capture ?? memoryCapture?.enabled),
+          curator: !memoryCapture?.enabled,
         })
         if (block) prompts.push(block)
       }
@@ -930,7 +936,7 @@ export function createRunService({
          * 一整次模型调用，实测让界面在模型答完之后又转 4.3 秒，还白占着
          * 这个用户的并发名额（release 在下面的 finally 里）。
          */
-        if (memoryCapture && (policy.memory?.capture ?? memoryCapture.enabled)) {
+        if (memoryCapture?.enabled) {
           try {
             memoryCapture.onTurnEnd({
               username,

@@ -132,6 +132,7 @@ export const state = reactive({
   embed: false,
   history: true,
   targetAgentId: null,
+  targetStatus: null,
 
   // ── 记忆 ──
   /** 记忆管理页当前标签：personal | project | session */

@@ -11,7 +11,7 @@
  */
 import { test, describe, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile, symlink, link } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -55,6 +55,74 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true })
+})
+
+describe('技能迁移', () => {
+  const name = 'weekly-report'
+  const entry = { path: 'SKILL.md', content: Buffer.from(SKILL_MD).toString('base64') }
+  const data = { name, files: [entry] }
+
+  test('仅导出本人文件；改名只改入口顶层名称，保留二进制和正文，不复制停用状态', async () => {
+    const text = SKILL_MD.replace('description:', 'metadata:\n  name: weekly-report\ndescription:') + name
+    const binary = Buffer.from([0, 255, 128])
+    await seedSkill('alice', name, { 'scripts/a.bin': binary, 'SKILL.md': text }, 'installed')
+    await manager.setEnabled({ username: 'alice', name, enabled: false })
+    const source = manager.migration('alice')
+    const dest = manager.migration('bob')
+    assert.equal(await dest.read(name), null)
+    assert.equal(await source.read('ap_http_bridge'), null)
+    const bundle = await source.read(name)
+    assert.deepEqual(bundle.files.map(file => file.path), ['SKILL.md', 'scripts/a.bin'])
+    await assert.rejects(source.create(bundle, name), { status: 409 })
+    const undo = await dest.create(bundle, 'copy')
+    const copy = await dest.read('copy')
+    assert.equal(Buffer.from(copy.files[0].content, 'base64').toString(), text.replace(name, 'copy'))
+    assert.deepEqual(Buffer.from(copy.files[1].content, 'base64'), binary)
+    assert.equal((await manager.disabledNames('bob')).size, 0)
+    await undo()
+    assert.equal(await dest.read('copy'), null)
+    assert.deepEqual(await source.read(name), bundle)
+  })
+
+  test('预检拒绝未知字段、非法入口、路径冲突、非规范编码和超限文件，不落盘', () => {
+    const dest = manager.migration('bob')
+    const asset = { path: 'a', content: '' }
+    for (const files of [
+      [], [asset], [{ ...entry, type: 'link' }], [entry, entry], [entry, asset, { ...asset, path: 'a/b' }],
+      [entry, { ...asset, content: 'YWJj!' }], [{ ...entry, content: Buffer.from('invalid').toString('base64') }],
+      [entry, { ...asset, content: Buffer.alloc(512 * 1024 + 1).toString('base64') }],
+      [entry, ...Array.from({ length: 100 }, (_, i) => ({ ...asset, path: String(i) }))],
+      ...['/etc/file', '../file', 'a/../file', 'a\\b', 'a\0b', 'a//b'].map(path => [entry, { ...asset, path }]),
+    ]) assert.throws(() => dest.validate({ name, files }, name), SkillManagerError)
+    assert.throws(() => dest.validate({ ...data, scope: 'installed' }, name), SkillManagerError)
+    assert.throws(() => dest.validate({ ...data, name: 'other' }, name), SkillManagerError)
+    assert.throws(() => dest.validate(data, '../copy'), SkillManagerError)
+    assert.equal(existsSync(workspace.userRoot('bob')), false)
+  })
+
+  test('拒绝技能根目录、子目录软链接和文件硬链接', async () => {
+    const dir = await seedSkill('alice', name)
+    const dest = manager.migration('bob')
+    const own = await seedSkill('bob', name)
+    await symlink(dir, path.join(path.dirname(own), 'alias'))
+    await assert.rejects(dest.read('alias'), SkillManagerError)
+    await symlink(dir, path.join(own, 'linked'))
+    await assert.rejects(dest.read(name), SkillManagerError)
+    await rm(path.join(own, 'linked'))
+    await link(path.join(dir, 'SKILL.md'), path.join(own, 'linked'))
+    await assert.rejects(dest.read(name), SkillManagerError)
+  })
+
+  test('同名并发提交只有一次成功，补偿保留后续修改', async () => {
+    const dest = manager.migration('bob')
+    const results = await Promise.allSettled([dest.create(data, name), dest.create(data, name)])
+    assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected'])
+    assert.equal(results.find(result => result.reason).reason.status, 409)
+    const file = path.join(workspace.skillScopeDir('bob', 'created'), name, 'SKILL.md')
+    await writeFile(file, SKILL_MD + '更新')
+    await assert.rejects(results.find(result => result.value).value(), { status: 409 })
+    assert.equal(await readFile(file, 'utf8'), SKILL_MD + '更新')
+  })
 })
 
 describe('读', () => {

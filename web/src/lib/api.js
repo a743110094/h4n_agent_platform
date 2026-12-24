@@ -296,6 +296,9 @@ const q = (params) => {
 }
 
 export const api = {
+  exportResources: (roots) => request('/v1/migrations/export', { method: 'POST', body: { roots } }),
+  previewMigration: (bundle, mappings) => request('/v1/migrations/preview', { method: 'POST', body: { bundle, mappings } }),
+  importResources: (bundle, mappings, token) => request('/v1/migrations/import', { method: 'POST', body: { bundle, mappings, token } }),
   sessionObservability: (sessionKey, cursor) => request(`/v1/session-observability${q({ sessionKey, cursor: cursor ?? undefined })}`),
   runDiagnostics: (runId, admin, afterSeq) => request(`/v1/${admin ? 'admin/' : ''}runs/${encodeURIComponent(runId)}/diagnostics${q({ afterSeq: afterSeq ?? undefined, limit: 50 })}`),
   getConnectorGrants: () => request('/v1/admin/connector-allowed-urls'),
@@ -460,6 +463,7 @@ export const api = {
   unpublishAgent: (id) => request(`/v1/agents/${encodeURIComponent(id)}/publication`, { method: 'DELETE' }),
   setAgentFeatured: (id, featured) => request('/v1/admin/agent-market/featured', { method: 'PATCH', body: { id, featured } }),
   listAgents: (params = {}) => request(`/v1/agents${q(params)}`),
+  agentAccess: agentId => request(`/v1/agents/access${q({ agentId })}`),
   getAgent: (id, version) => request(`/v1/agents/${encodeURIComponent(id)}${q({ version })}`),
   createAgent: (body) => request('/v1/agents', { method: 'POST', body }),
   updateAgent: (id, body) => request(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body }),

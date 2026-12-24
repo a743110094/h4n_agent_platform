@@ -278,7 +278,7 @@ function usePrompt(prompt) {
     </div>
 
     <div v-if="targetUnavailable()" class="banner" role="alert">
-      {{ state.loadingSession ? '正在加载智能体…' : '指定的智能体不存在或不可用，请检查链接或访问权限。' }}
+      {{ targetUnavailable() }}
     </div>
     <ChatComposer v-else @preview="state.lightbox = $event" @open-file="previewFile = $event" />
 

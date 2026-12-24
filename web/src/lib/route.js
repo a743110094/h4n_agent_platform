@@ -41,6 +41,19 @@ export function shareUrl(token) {
   return `${location.origin}/s/${encodeURIComponent(token || '')}`
 }
 
+/**
+ * 内嵌地址。**只由前端拼**，理由同 shareUrl：域名是访客真正看到的那个。
+ *
+ * agentId 可以是私有 ID（只有作者自己可用）或市场 ID（已发布的那一版，别人也能用）。
+ */
+export function embedUrl(agentId, origin = location.origin) {
+  const url = new URL(origin)
+  url.searchParams.set('embed', '1')
+  url.searchParams.set('history', '1')
+  url.searchParams.set('agentId', agentId)
+  return url.toString()
+}
+
 export const MARKET_PATH = '/market'
 
 /** 管理台认得的几页。地址里写了别的（手改、旧链接）一律落到第一页，而不是空白 */

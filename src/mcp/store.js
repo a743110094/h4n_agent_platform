@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { isDeepStrictEqual } from 'node:util'
 import { MASK, cleanServerEntry, cleanServers } from './validate.js'
+import { validateConnector } from './migration.js'
 
 export class McpVersionConflictError extends Error {
   constructor(currentVersion) {
@@ -26,6 +27,11 @@ const allFields = { ...publicFields, headers: true, ownerId: true }
 const byCode = { code: 'asc' }
 const revision = { id: 1 }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+async function advanceRevision(tx, version) {
+  const changed = await tx.mcpCatalogRevision.updateMany({ where: { ...revision, version }, data: { version: { increment: 1 } } })
+  if (!changed.count) throw new McpVersionConflictError((await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version)
+}
 
 function configFromRow({ code, name, id, visibility, ownerId, timeoutSeconds, ...fields }) {
   return Object.fromEntries(Object.entries({ ...fields, timeout: timeoutSeconds }).filter(([, v]) => v != null))
@@ -79,6 +85,9 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
     async listGrants() { return (await loadPolicy()).allowedUrls.sort() },
     async addGrant(url) { await db(() => client.connectorAllowedUrl.createMany({ data: [{ url }], skipDuplicates: true })) },
     async removeGrant(url) { await db(() => client.connectorAllowedUrl.deleteMany({ where: { url } })) },
+    async revision() {
+      return (await client.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version
+    },
     async get() {
       return db(() => client.$transaction(async tx => {
         const { version } = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
@@ -94,6 +103,66 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
       const selected = [...new Set(ids.filter(id => typeof id === 'string' && uuid.test(id)))]
       if (!selected.length) return {}
       return Object.fromEntries((await available(username, selected, configPolicy)).map(({ code, entry }) => [code, entry]))
+    },
+    async importConnectors({ username, version, entries, dryRun = false }) {
+      identity(username)
+      if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid version')
+      if (!Array.isArray(entries) || typeof dryRun !== 'boolean') throw new Error('Invalid connector import')
+      const policy = await loadPolicy()
+      const pending = new Map(), errors = new Map()
+      for (const { data, target, url } of entries) {
+        try {
+          const config = validateConnector(data)
+          if (typeof target !== 'string' || !/^[a-z0-9_]{1,40}$/.test(target)) throw new Error('连接器目标 code 不合法')
+          if (pending.has(target)) throw new Error(`连接器目标 code 重复：${target}`)
+          const entry = cleanServerEntry(target, { ...config, url, enabled: false }, policy)
+          pending.set(target, { ...entry, name: data.name.trim(), visibility: 'private', owner_id: username })
+        } catch (error) {
+          if (!dryRun) throw error
+          errors.set(target, error.message)
+        }
+      }
+      await client.$transaction(async tx => {
+        if (dryRun || !pending.size) {
+          const current = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
+          if (current.version !== version) throw new McpVersionConflictError(current.version)
+        } else {
+          await advanceRevision(tx, version)
+        }
+        const rows = await tx.mcpServer.findMany({ select: { code: true } })
+        for (const { code } of rows) {
+          const target = code.replace(/-/g, '_')
+          if (pending.has(target)) errors.set(target, `连接器 code 已存在：${code}`)
+        }
+        let remaining = policy.maxServers - rows.length
+        for (const target of pending.keys()) {
+          if (!errors.has(target) && remaining-- <= 0) errors.set(target, `最多 ${policy.maxServers} 台 MCP 服务器`)
+        }
+        if (dryRun) return
+        if (errors.size) throw new Error(errors.values().next().value)
+        for (const [code, entry] of pending) {
+          entry.id = randomUUID()
+          await db(() => tx.mcpServer.create({ data: { id: entry.id, ...rowData(code, entry) } }))
+        }
+      }, { isolationLevel: dryRun ? 'RepeatableRead' : 'ReadCommitted' })
+      if (dryRun) return errors
+      const ids = Object.fromEntries(Array.from(pending, ([code, entry]) => [code, entry.id]))
+      return { ids, async undo() {
+        if (!pending.size) return
+        const retained = await client.$transaction(async tx => {
+          const current = await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })
+          await advanceRevision(tx, current.version)
+          const rows = await tx.mcpServer.findMany({ select: allFields, where: { id: { in: Array.from(pending.values(), entry => entry.id) } } })
+          const remove = [], changed = []
+          for (const row of rows) {
+            if (isDeepStrictEqual(entryFromRow(row), pending.get(row.code))) remove.push(row.id)
+            else changed.push(row.code)
+          }
+          if (remove.length) await tx.mcpServer.deleteMany({ where: { id: { in: remove } } })
+          return changed
+        })
+        if (retained.length) throw new Error(`连接器已修改，请手动检查：${retained.join('、')}`)
+      } }
     },
     async put({ username, version, mcpServers }) {
       identity(username)
@@ -111,8 +180,7 @@ export function createMcpStore({ config = {}, storage, logger = console } = {}) 
         return [code, entry]
       }))
       return client.$transaction(async tx => {
-        const changed = await tx.mcpCatalogRevision.updateMany({ where: { ...revision, version }, data: { version: { increment: 1 } } })
-        if (!changed.count) throw new McpVersionConflictError((await tx.mcpCatalogRevision.findUniqueOrThrow({ where: revision })).version)
+        await advanceRevision(tx, version)
         const rows = await tx.mcpServer.findMany({ select: allFields })
         const previous = new Map(rows.map(row => [row.id, entryFromRow(row)]))
         const names = new Map(rows.map(row => [row.code, row.id]))

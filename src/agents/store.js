@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Errors } from '../errors.js'
 import { assertSegment } from '../persistence/paths.js'
-import { requireStorage } from '../persistence/storage.js'
+import { createStorage, requireStorage } from '../persistence/storage.js'
 
 const NAME_MAX = 60
 const DESCRIPTION_MAX = 500
@@ -243,6 +243,31 @@ export function createAgentStore({ config, storage, logger = console }) {
   return {
     get enabled() { return isEnabled() },
 
+    async accessStatus({ username, agentId }) {
+      if (!/^(market_)?a_[a-f0-9]{12}$/.test(agentId)) return 'invalid'
+      if (agentId.startsWith('market_')) {
+        const row = await market.get(agentId)
+        if (!row || row.removed) return 'missing'
+        return row.snapshot ? 'available' : 'offline'
+      }
+      const head = await map(username).get(agentId)
+      if (head) return head.archived ? 'archived' : 'available'
+      return await storage.hasAgentHead(agentId) ? 'private' : 'missing'
+    },
+
+    async withMigration({ username, expectedRevision }, write) {
+      if (!storage.client) return write(this, false)
+      return storage.client.$transaction(async tx => {
+        if (expectedRevision !== undefined) {
+          const [row] = await tx.$queryRaw`SELECT version FROM mcp_catalog_revision WHERE id = 1 FOR SHARE`
+          if (row?.version !== expectedRevision) throw Errors.conflict('连接器版本已变化')
+        }
+        await tx.$queryRaw`SELECT id FROM ap_kv WHERE collection = ${HEADS} AND owner = ${username} ORDER BY id FOR SHARE`
+        const scoped = await createStorage({ config, logger, client: tx })
+        return write(createAgentStore({ config, logger, storage: scoped }), true)
+      })
+    },
+
     async publish({ username, agentId, version }) {
       const id = sourceId(agentId)
       if (!Number.isSafeInteger(version) || version < 1) throw Errors.badRequest('发布必须指定有效版本号')
@@ -276,6 +301,20 @@ export function createAgentStore({ config, storage, logger = console }) {
 
     async listMarket() {
       return (await market.all()).filter(row => row.snapshot).map(marketSummary)
+    },
+
+    /**
+     * 内嵌对话用的市场快照。
+     *
+     * 与 `resolveForRun` 相反：这里**不降级**。拿不到就是拿不到 ——
+     * 内嵌页必须明确报错，悄悄按通用智能体跑等于骗人。
+     */
+    async marketContent({ agentId, version }) {
+      if (typeof agentId !== 'string' || !/^market_a_[a-f0-9]{12}$/.test(agentId)) throw Errors.badRequest('无效的市场 ID')
+      const row = await market.get(agentId)
+      if (!row?.snapshot) throw missing()
+      if (version && version !== row.snapshot.version) throw Errors.conflict('会话所用的市场版本已替换，请开始新会话')
+      return row.snapshot
     },
 
     async presetFeatured() { return (await settings.get('preset'))?.featured === true },
@@ -334,6 +373,7 @@ export function createAgentStore({ config, storage, logger = console }) {
 
     /** 头记录 + 某版内容。`version` 省略取当前版本；版本已被清理时 `content` 为 null */
     get: getAgent,
+    validateContent: cleanContent,
 
     /**
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
