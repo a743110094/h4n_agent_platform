@@ -4,7 +4,7 @@ import { changeMapping, readMigration } from '../src/lib/migration.js'
 
 test('reject oversized packages before reading and refuse invalid UTF-8 instead of substituting file contents', async () => {
   await assert.rejects(readMigration({ size: 16 * 1024 * 1024 + 1 }), /16 MiB/)
-  await assert.rejects(readMigration(new Blob(['{"resources":["', Uint8Array.of(255), '"]}'])), TypeError)
+  await assert.rejects(readMigration(new globalThis.Blob(['{"resources":["', Uint8Array.of(255), '"]}'])), TypeError)
 })
 
 test('renaming keeps connector URL but reuse drops it and requires a fresh target', () => {

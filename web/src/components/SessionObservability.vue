@@ -24,7 +24,7 @@ function close() { open.value = false; trigger.value?.focus() }
 function expand(id) { if (expanded.value.has(id)) expanded.value.delete(id); else expanded.value.add(id) }
 </script>
 <template>
-  <button ref="trigger" type="button" class="ghost-btn summary-toggle" aria-label="会话观测" title="会话观测" aria-controls="session-observe" :aria-expanded="open" @click="toggle" @keydown.esc="close"><span class="trigger-label">会话观测</span><span v-if="metrics" class="numbers">↑ {{ compact(metrics.input) }}　↓ {{ compact(metrics.output) }}　◌ {{ compact(metrics.cacheRead) }}</span><AppIcon name="chevron-down" :size="12" /></button>
+  <button ref="trigger" type="button" class="ghost-btn summary-toggle" aria-label="会话观测" title="会话观测" aria-controls="session-observe" :aria-expanded="open" @click="toggle" @keydown.esc="close"><span class="trigger-label">会话观测</span><span v-if="metrics" class="numbers">↑ {{ compact(metrics.input) }}&nbsp;&nbsp;↓ {{ compact(metrics.output) }}&nbsp;&nbsp;◌ {{ compact(metrics.cacheRead) }}</span><AppIcon name="chevron-down" :size="12" /></button>
   <section v-if="open" id="session-observe" class="observe" aria-label="会话观测" @keydown.esc.stop="close">
     <div class="controls"><button class="icon-btn" title="刷新" :disabled="busy" @click="load()"><AppIcon name="refresh" :size="14" /></button><button class="icon-btn" title="收起" @click="close"><AppIcon name="x" :size="14" /></button></div>
     <div class="body">
