@@ -114,7 +114,16 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
         client.cloudSessionEntry.findMany({ where: { username, sessionKey }, orderBy: { seq: 'asc' }, select: { payload: true } }),
       ], { isolationLevel: 'RepeatableRead' })
       const runs = rows.slice(0, limit), last = runs.at(-1)
-      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), typeof currency === 'function' ? currency() : currency), runs, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
+      const eventCounts = {}
+      if (runs.length) {
+        const grouped = await client.runEvent.groupBy({
+          by: ['runId', 'eventType'],
+          where: { runId: { in: runs.map(row => row.runId) } },
+          _count: { _all: true },
+        })
+        for (const row of grouped) (eventCounts[row.runId] ??= {})[row.eventType] = row._count._all
+      }
+      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), typeof currency === 'function' ? currency() : currency), runs, eventCounts, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
     },
     async page(runId, username, params) {
       const cursor = params.get('afterSeq') ?? params.get('cursor'), limit = Number(params.get('limit') ?? 50)
