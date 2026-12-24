@@ -45,6 +45,13 @@ async function open() {
   dialog.value?.showModal()
 }
 
+function onClose(event) {
+  // Native close events can arrive after the same dialog has reopened.
+  if (event.target !== dialog.value || dialog.value.open) return
+  draft.value = null
+  selectedImage.value = null
+}
+
 function apply(value) {
   if (props.readonly || props.disabled || imageBusy.value || value === undefined) return
   emit('update:modelValue', value)
@@ -120,7 +127,7 @@ function move(index, offset) {
     </button>
   </div>
 
-  <dialog v-if="draft" ref="dialog" aria-label="欢迎页设计" @close="draft = null; selectedImage = null" @keydown.esc.stop>
+  <dialog v-if="draft" ref="dialog" aria-label="欢迎页设计" @close="onClose" @keydown.esc.stop>
     <header>
       <AppIcon name="app-window" :size="17" />
       <h2>欢迎页设计</h2>

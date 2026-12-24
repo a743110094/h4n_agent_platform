@@ -128,6 +128,9 @@ try {
   input(designer().querySelector('input'),'Discarded');await designClick('取消')
   await click('欢迎页设计',editor()); check(designer().querySelector('input').value==='B','discarded edits')
   input(designer().querySelector('input'),'Welcome B')
+  // Reproduce a deferred close event from the previous edit after reopening.
+  designer().dispatchEvent(new Event('close'));await nextTick()
+  check(designer()?.querySelector('input').value==='Welcome B','late close preserves the reopened draft')
   input(designer().querySelector('textarea'),'Select a task')
   const avatar=()=>q('.sheet .welcome-avatar')
   const imageInput=()=>designer().querySelector('input[type=file]')
@@ -195,24 +198,39 @@ try {
   await click('开始对话',cardFor('B')); check(q('.hero h2').textContent==='Remote','private legacy restored')
   document.body.dataset.result='passed'
 } catch(error) { document.body.dataset.error=error.stack }
+finally { await fetch('/starter-finished', {method:'POST'}) }
 `
 
 test('agent editor and new-chat starters respect snapshot, boundaries and stale reads', { skip: !process.env.CHROME_BIN }, async () => {
   const requireWeb = createRequire(new URL('../web/package.json', import.meta.url))
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(join(tmpdir(), 'starter-ui-'))
+  // --dump-dom waits for page load. Hold it until the real image decoder and
+  // all assertions finish instead of racing a virtual clock against browser IO.
+  const finished = Promise.withResolvers()
   const server = await createServer({root:'web',cacheDir:join(profile,'vite-cache'), server:{host:'127.0.0.1',port:0}, plugins:[{
     name:'starter-fixture',
     resolveId(id) { if (id === '/starter-test.js') return '\0starter-test.js' },
     load(id) { if (id === '\0starter-test.js') return fixture },
-    configureServer(s) { s.middlewares.use('/starter-fixture', (_req,res) => {
-      res.setHeader('Content-Type','text/html'); res.end('<meta charset="utf-8"><div id="app"></div><script type="module" src="/starter-test.js"></script>')
-    }) },
+    configureServer(s) {
+      s.middlewares.use('/starter-pending', async (_req,res) => {
+        await finished.promise
+        res.writeHead(204).end()
+      })
+      s.middlewares.use('/starter-finished', (_req,res) => {
+        finished.resolve()
+        res.writeHead(204).end()
+      })
+      s.middlewares.use('/starter-fixture', (_req,res) => {
+        res.setHeader('Content-Type','text/html')
+        res.end('<meta charset="utf-8"><div id="app"></div><img hidden src="/starter-pending"><script type="module" src="/starter-test.js"></script>')
+      })
+    },
   }]})
   try {
     await server.listen()
     const url = `http://127.0.0.1:${server.httpServer.address().port}/starter-fixture`
-    const {stdout} = await promisify(execFile)(process.env.CHROME_BIN,['--headless','--disable-gpu',`--user-data-dir=${profile}`,'--virtual-time-budget=10000','--dump-dom',url],{timeout:45000})
+    const {stdout} = await promisify(execFile)(process.env.CHROME_BIN,['--headless','--disable-gpu',`--user-data-dir=${profile}`,'--dump-dom',url],{timeout:45000})
     assert.ok(stdout.includes('data-result="passed"'), stdout.match(/data-error="[^"]*/)?.[0] || stdout.slice(0,1000))
-  } finally { await server.close(); await rm(profile,{recursive:true,force:true}) }
+  } finally { finished.resolve(); await server.close(); await rm(profile,{recursive:true,force:true}) }
 })
