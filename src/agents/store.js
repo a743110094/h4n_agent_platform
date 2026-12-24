@@ -32,6 +32,8 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { readWelcomeDesign, validateWelcomeDesign } from '../../shared/welcome-design.js'
+import { checkAvatarPng } from './welcome-avatar.js'
 import { Errors } from '../errors.js'
 import { assertSegment } from '../persistence/paths.js'
 import { createStorage, requireStorage } from '../persistence/storage.js'
@@ -131,6 +133,7 @@ function toContent(agentId, snapshot) {
     systemPrompt: snapshot.systemPrompt || '',
     starterPrompts: snapshot.starterPrompts ?? [],
     welcomeWords: snapshot.welcomeWords ?? '',
+    welcomeDesign: readWelcomeDesign(snapshot.welcomeDesign),
     knowledgeBaseIds: snapshot.knowledgeBaseIds ?? [],
     skills: snapshot.skills || [],
     tools: snapshot.tools || [],
@@ -169,6 +172,11 @@ function cleanContent(patch) {
     if (key === 'starterPrompts' && list.length > 5) throw new Error('起始提示词最多 5 条')
     out[key] = list
   }
+  if (patch.welcomeDesign !== undefined) {
+    out.welcomeDesign = validateWelcomeDesign(patch.welcomeDesign)
+    const avatar = out.welcomeDesign?.avatar
+    if (avatar?.type === 'image') checkAvatarPng(avatar.data)
+  }
   if (patch.welcomeWords !== undefined) {
     if (typeof patch.welcomeWords !== 'string' || [...patch.welcomeWords].length > 200) {
       throw new Error('欢迎语必须是最多 200 字的文本')
@@ -201,7 +209,9 @@ export function createAgentStore({ config, storage, logger = console }) {
 
   function marketSummary(row) {
     const { name, description, domain, tags, starterPrompts, version } = row.snapshot
+    const welcomeDesign = readWelcomeDesign(row.snapshot.welcomeDesign)
     return { id: `market_${row.sourceAgentId}`, sourceAgentId: row.sourceAgentId, author: row.author,
+      ...(welcomeDesign && { welcomeDesign }),
       name, description, domain, tags, taskExample: starterPrompts[0] || '', createdAt: row.createdAt,
       currentVersion: version, featured: row.featured === true }
   }
@@ -333,8 +343,8 @@ export function createAgentStore({ config, storage, logger = console }) {
       return { id, featured }
     },
 
-    async create({ username, name, domain = '', tags = [], description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', knowledgeBaseIds = [] }) {
-      const content = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
+    async create({ username, name, domain = '', tags = [], description = '', systemPrompt = '', skills = [], tools = [], mcpServerIds = [], starterPrompts = [], welcomeWords = '', welcomeDesign, knowledgeBaseIds = [] }) {
+      const content = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, welcomeDesign, knowledgeBaseIds })
       if (!content.name) throw new Error('agent 名不能为空')
       const now = Date.now()
       const head = {
@@ -379,14 +389,14 @@ export function createAgentStore({ config, storage, logger = console }) {
      * 保存一版新的。`expectedVersion` 必填 —— 缺了就无法判断谁赢，
      * 而"不传就当覆盖"正是要消灭的行为。
      */
-    async update({ username, agentId, expectedVersion, name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds, archived }) {
+    async update({ username, agentId, expectedVersion, name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, welcomeDesign, knowledgeBaseIds, archived }) {
       const id = assertSegment(agentId, 'agentId')
       const want = Number(expectedVersion)
       if (!Number.isInteger(want) || want <= 0) {
         throw new Error('更新 agent 必须带上 version（客户端读到的版本号）')
       }
 
-      const patch = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, knowledgeBaseIds })
+      const patch = cleanContent({ name, domain, tags, description, systemPrompt, skills, tools, mcpServerIds, starterPrompts, welcomeWords, welcomeDesign, knowledgeBaseIds })
       /** 只改归档时不开新版本：归档不是内容变更，否则 currentVersion 会变成"点过几次归档" */
       const contentChange = Object.keys(patch).length > 0
 
@@ -430,7 +440,7 @@ export function createAgentStore({ config, storage, logger = console }) {
       if (snapshot.description === undefined) snapshot.description = head.description || ''
       // systemPrompt/skills/tools 没改时是**继承上一版**，不是清空
       const previous = await readSnapshot(username, id, want)
-      for (const key of ['domain', 'tags', 'systemPrompt', 'skills', 'tools', 'mcpServerIds', 'starterPrompts', 'welcomeWords', 'knowledgeBaseIds']) {
+      for (const key of ['domain', 'tags', 'systemPrompt', 'skills', 'tools', 'mcpServerIds', 'starterPrompts', 'welcomeWords', 'welcomeDesign', 'knowledgeBaseIds']) {
         if (snapshot[key] === undefined && previous) snapshot[key] = previous[key]
       }
       if (snapshot.systemPrompt === undefined) snapshot.systemPrompt = ''

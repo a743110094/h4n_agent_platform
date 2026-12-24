@@ -6,6 +6,7 @@
  * 与项目不同的一点是**版本**：PATCH 必须带客户端读到的 `version`，
  * 不带就 400，版本对不上就 409 并回当前版本号 —— 别让前端自己猜"是谁赢了"。
  */
+import { readWelcomeDesign } from '../../../shared/welcome-design.js'
 import { Errors } from '../../errors.js'
 import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
 
@@ -16,8 +17,10 @@ const preset = {
 }
 
 // Explicitly allowlist display fields even on the single-card chat endpoint.
-function marketSummary({ id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured }) {
-  return { id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured: featured === true }
+function marketSummary({ id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured, welcomeDesign }) {
+  const design = readWelcomeDesign(welcomeDesign)
+  return { id, sourceAgentId, author, name, domain, tags, description, taskExample, createdAt, currentVersion, featured: featured === true,
+    ...(design && { welcomeDesign: design }) }
 }
 
 export function createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger }) {
@@ -111,6 +114,7 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
           mcpServerIds: await bindings(subject.username, body.mcpServerIds),
           starterPrompts: body.starterPrompts,
           welcomeWords: body.welcomeWords,
+          welcomeDesign: body.welcomeDesign,
           knowledgeBaseIds: body.knowledgeBaseIds,
         })
         return sendJson(res, 201, { ok: true, agent })
@@ -169,6 +173,7 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
           mcpServerIds: await bindings(subject.username, body.mcpServerIds),
           starterPrompts: body.starterPrompts,
           welcomeWords: body.welcomeWords,
+          welcomeDesign: body.welcomeDesign,
           knowledgeBaseIds: body.knowledgeBaseIds,
           archived: body.archived,
         })

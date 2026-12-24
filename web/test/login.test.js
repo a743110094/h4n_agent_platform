@@ -138,7 +138,7 @@ test('only current 401 redirects once and preserves a safe deep link', async t =
   await assert.rejects(pending)
   assert.deepEqual(jumps, [])
   await Promise.allSettled([api.models(), api.models()])
-  assert.deepEqual(jumps, ['/v1/auth/oidc/login'])
+  assert.deepEqual(jumps, ['/v1/auth/oidc/login?returnTo=' + encodeURIComponent('/c/x?q=1#h')])
   assert.equal(takeLoginTarget(), '/c/x?q=1#h')
   assert.equal(takeLoginTarget(), '/')
 })

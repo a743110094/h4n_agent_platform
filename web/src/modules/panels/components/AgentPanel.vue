@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import McpBindings from '@/components/McpBindings.vue'
+import WelcomeDesigner from '@/components/WelcomeDesigner.vue'
 import { askConfirm } from '@/lib/dialog.js'
 import { copyToClipboard } from '@/lib/debug-bundle.js'
 import { embedUrl } from '@/lib/route.js'
@@ -89,6 +90,7 @@ async function reload(version) {
     domain: record.domain ?? '',
     tags: [...(record.tags ?? [])],
     welcomeWords: record.welcomeWords ?? '',
+    welcomeDesign: record.welcomeDesign ?? null,
     starterPrompts: [...(record.starterPrompts ?? [])],
     knowledgeBaseIds: [...(record.knowledgeBaseIds ?? [])],
     name: record.name || '',
@@ -128,6 +130,7 @@ async function onSave() {
       domain: domain.value,
       tags: tags.value,
       welcomeWords: form.value.welcomeWords,
+      welcomeDesign: form.value.welcomeDesign,
       starterPrompts: [...form.value.starterPrompts],
       knowledgeBaseIds: [...form.value.knowledgeBaseIds],
       name: form.value.name.trim(),
@@ -215,6 +218,12 @@ async function copyEmbedUrl() {
         <input v-model="form.description" type="text" placeholder="可选" :disabled="isHistorical" />
       </label>
 
+      <WelcomeDesigner
+        v-model="form.welcomeDesign" :name="form.name" :readonly="isHistorical" :disabled="saving"
+      />
+      <p v-if="form.welcomeDesign" class="panel-note">
+        自定义欢迎页会替代下方欢迎语和起始提示词。原内容保留，市场列表仍可显示第一条起始提示词。
+      </p>
       <label class="field">
         <span>欢迎语（{{ welcomeLength }} / 200 字）</span>
         <textarea v-model="form.welcomeWords" rows="2" :disabled="isHistorical" />

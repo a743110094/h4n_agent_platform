@@ -143,3 +143,9 @@ export function pickClaim(claims, claim, max) {
 export function pickNickname(claims, claim) {
   return pickClaim(claims, claim, NICKNAME_MAX)
 }
+
+/** 回跳目标仅限同源路径：剥掉 hash（否则 oidc_code 拼进 fragment 读不到），拒绝协议相对、反斜杠与控制字符，防开放重定向。 */
+export function safeReturnTo(raw) {
+  const path = String(raw || '/').split('#')[0]
+  return /^\/(?![/\\])/.test(path) && !/[\u0000-\u001f\u007f]/.test(path) ? path : '/'
+}

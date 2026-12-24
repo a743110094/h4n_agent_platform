@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { buildAuthUrl, handleCallback, clearDiscoveryCache, errorLogFields } from '../src/identity/oidc.js'
+import { buildAuthUrl, handleCallback, clearDiscoveryCache, errorLogFields, safeReturnTo } from '../src/identity/oidc.js'
 
 const issuer = 'https://provider.invalid'
 const clientId = 'test-client'
@@ -102,4 +102,14 @@ test('token 端点报错时摊平出 error/description/status，不只留一句�
   assert.equal(fields.status, 401)
   // message 本身不含这些信息 —— 只记 message 就是这个用例要防住的那种日志
   assert.doesNotMatch(fields.err, /unauthorized_client/)
+})
+
+test('safeReturnTo 只留同源路径与查询，剥 hash，拒绝重定向逃逸', () => {
+  assert.equal(safeReturnTo('/c/x?q=1#h'), '/c/x?q=1')
+  assert.equal(safeReturnTo('/'), '/')
+  assert.equal(safeReturnTo(null), '/')
+  assert.equal(safeReturnTo(''), '/')
+  for (const bad of ['//evil.example', '/\\evil.example', 'https://evil.example', 'javascript:alert(1)', '/\t/evil.example', '/\n/evil.example', '/\u007f']) {
+    assert.equal(safeReturnTo(bad), '/', bad)
+  }
 })
