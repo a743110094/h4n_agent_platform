@@ -20,7 +20,9 @@ const schema = z.strictObject({
 const mappingSchema = z.record(key, z.strictObject({ action: z.enum(['create', 'reuse']), target: z.string().trim().max(256), url: z.string().max(4096).optional() }))
 const strings = z.array(z.string())
 const fields = z.strictObject({ name: z.string(), domain: z.string(), description: z.string(), systemPrompt: z.string(),
-  tags: strings, tools: strings, starterPrompts: strings, welcomeWords: z.string() })
+  tags: strings, tools: strings, starterPrompts: strings, welcomeWords: z.string(),
+  // Nested fields are checked by agents.validateContent during import.
+  welcomeDesign: z.object({}).passthrough().optional() })
 const references = { skill: 'skills', connector: 'mcpServerIds', knowledge: 'knowledgeBaseIds' }
 const limit = 16 * 1024 * 1024
 
@@ -38,7 +40,7 @@ function hash(value) {
   return createHash('sha256').update(json).digest('hex')
 }
 function agentData(content) {
-  return Object.fromEntries(Object.keys(fields.shape).map(k => [k, content[k]]))
+  return Object.fromEntries(Object.keys(fields.shape).filter(k => content[k] != null).map(k => [k, content[k]]))
 }
 function digest({ kind, data, dependencies, external }) {
   return hash({ kind, data, dependencies, external })

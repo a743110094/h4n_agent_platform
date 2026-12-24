@@ -16,6 +16,7 @@ const props = defineProps({
 })
 
 const PATHS = {
+  chart: '<path d="M3 3v18h18M8 16v-3m5 3V5m5 11V9"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   'panel-close': '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>',
