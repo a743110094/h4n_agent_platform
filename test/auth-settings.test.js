@@ -300,9 +300,10 @@ test('settings API authorizes, masks, refreshes and audits without including inp
     readJsonBody: async () => body, sendJson: (_res, status, data) => ({ status, data }),
   })
   const endpoint = '/v1/admin/settings'
+  const genuiBefore = { 'genui.enabled': config.get('genui.enabled'), 'genui.allow_users': config.get('genui.allow_users') }
   for (const [code, value] of [['genui.enabled', 'true'], ['genui.allow_users', 'zhangsan']]) {
     await assert.rejects(call(endpoint, 'POST', { code, value }, 'user'), { status: 403 })
-    assert.notEqual(String(config.get(code)), value)
+    assert.deepEqual(config.get(code), genuiBefore[code])
   }
   assert.equal(config.get('platform.name'), 'AgentPod')
   for (const [suffix, method] of [['', 'GET'], ['', 'POST'], ['/refresh', 'POST'], ['/test-email', 'POST']]) {
@@ -322,6 +323,12 @@ test('settings API authorizes, masks, refreshes and audits without including inp
   assert.equal(config.get(budget), 2)
   assert.equal((await call(endpoint + '/test-email', 'POST', { to: 'test@example.com' })).status, 200)
   assert.deepEqual(sent, [{ to: 'test@example.com', subject: '中文名 测试邮件', text: '如果你收到了这封邮件，中文名 的 SMTP 配置可用。' }])
-  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email'])
+  db.fail = false
+  assert.equal((await call(endpoint, 'POST', { code: 'genui.enabled', value: 'true' })).status, 200)
+  assert.equal(config.get('genui.enabled'), true)
+  assert.equal((await call(endpoint, 'POST', { code: 'genui.allow_users', value: 'zhangsan' })).status, 200)
+  assert.deepEqual(config.get('genui.allow_users'), ['zhangsan'])
+  assert.equal(genuiEnabledFor(config.bind(), 'zhangsan'), true)
+  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email', 'admin.settings.write', 'admin.settings.write'])
   assert.doesNotMatch(JSON.stringify({ events, response: set.data }), /new-test-password/)
 })
