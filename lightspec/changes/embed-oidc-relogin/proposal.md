@@ -15,4 +15,4 @@
 
 ## Impact
 - Affected specs: `auth-oidc`
-- Affected code: `web/src/stores/app.js`、`web/src/lib/api.js`、`web/embed.test.js`
+- Affected code: `web/src/stores/app.js`、`web/src/lib/api.js`、`src/http/server.js`、`src/identity/oidc.js`、`web/embed.test.js`、`web/test/login.test.js`、`test/oidc-provider.test.js`

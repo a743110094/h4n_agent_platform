@@ -4,6 +4,6 @@
 - [x] 1.3 复用并验证标签页级 OIDC 防循环标记。
 
 ## 2. 验证
-- [ ] 2.1 补充并运行 `web/embed.test.js`，覆盖 OIDC 开启、关闭、回调失败及防循环。依赖未安装，未执行。
-- [ ] 2.2 运行 `npm --prefix web run build`。依赖未安装，未执行。
+- [x] 2.1 补充并运行 `web/embed.test.js`，覆盖 OIDC 开启、关闭、回调失败及防循环；`test/oidc-provider.test.js` 覆盖 returnTo 同源校验。
+- [x] 2.2 运行 `npm --prefix web run build`。
 - [x] 2.3 运行 `lightspec validate embed-oidc-relogin --strict`。

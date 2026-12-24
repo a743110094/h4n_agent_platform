@@ -7,6 +7,12 @@ globalThis.localStorage = {
   setItem: (key, value) => cells.set(key, value),
   removeItem: key => cells.delete(key),
 }
+const sessionCells = new Map()
+globalThis.sessionStorage = {
+  getItem: key => sessionCells.get(key) ?? null,
+  setItem: (key, value) => sessionCells.set(key, String(value)),
+  removeItem: key => sessionCells.delete(key),
+}
 globalThis.document = { documentElement: { dataset: {} }, createElement: () => ({ content: {} }) }
 globalThis.window = { addEventListener() {} }
 globalThis.location = new URL('http://localhost/')
@@ -15,7 +21,7 @@ const { initRoute, boot, state, send, authUnknown } = await import('./src/stores
 
 const { targetUnavailable } = await import('./src/stores/chat.js')
 
-async function enter(search, { denied = false, password = false, pathname = '/', access = 'missing' } = {}) {
+async function enter(search, { denied = false, password = false, pathname = '/', access = 'missing', oidc = false } = {}) {
   cells.clear()
   Object.assign(location, { search, pathname })
   Object.assign(state, { booted: false, authReady: false, needLogin: false, banner: '', loadingSession: false, sessions: [], agents: [], turns: [], draft: '' })
@@ -23,7 +29,8 @@ async function enter(search, { denied = false, password = false, pathname = '/',
   globalThis.fetch = async (url, options) => {
     const path = url.split('?')[0]
     requests.push({ path, ...options })
-    if (path === '/healthz') return Response.json({ authMode: password ? 'password' : 'none', features: { agents: true } })
+    if (path === '/healthz') return Response.json({ authMode: password ? 'password' : 'none', features: { agents: true, oidcLogin: oidc } })
+    if (path === '/v1/auth/oidc/exchange') return Response.json({ token: 'oidc-jwt', expiresAt: Date.now() + 3600_000, username: 'tester' })
     if (path === '/v1/models') return Response.json({ models: [{ id: 'test-model' }], faux: false, fauxModelId: null, user: { username: 'tester' } })
     if (path === '/v1/auth/me') return denied || (password && !new URLSearchParams(location.search).has('embed'))
       ? Response.json({}, { status: 401 }) : Response.json({ username: 'tester' })
@@ -133,4 +140,30 @@ test('内嵌缺失、空、不可见、归档目标均不发送，不改投其�
   const [body] = await post(calls)
   assert.notEqual(body.sessionKey, 'prior')
   assert.equal(body.agentId, 'chosen')
+})
+
+test('内嵌 OIDC 回调成功兑换令牌并继续启动，失败只提示不弹密码框', async () => {
+  const calls = await enter('?embed=1&agentId=chosen&oidc_code=abc', { oidc: true })
+  assert.equal(state.user.username, 'tester')
+  assert.equal(state.banner, '')
+  assert.equal(state.needLogin, false)
+  assert.ok(calls.some(r => r.path === '/v1/auth/oidc/exchange'))
+  await enter('?embed=1&agentId=chosen&oidc_error=boom', { oidc: true })
+  assert.equal(state.banner, 'boom')
+  assert.equal(state.needLogin, false)
+})
+
+test('内嵌 OIDC 开启：401 自动跳 SSO 带 returnTo，同标签页不重复跳', async () => {
+  const { clearOidcAttempt } = await import('./src/lib/api.js')
+  sessionCells.clear()
+  clearOidcAttempt()
+  const jumps = []
+  location.replace = path => jumps.push(path)
+  await enter('?embed=1&agentId=chosen', { denied: true, oidc: true })
+  const target = '/?embed=1&agentId=chosen'
+  assert.deepEqual(jumps, ['/v1/auth/oidc/login?returnTo=' + encodeURIComponent(target)])
+  assert.equal(sessionStorage.getItem('ap.oidcReturnTo'), target)
+  assert.equal(sessionStorage.getItem('ap.oidcAttempted'), '1')
+  await boot()
+  assert.equal(jumps.length, 1)
 })

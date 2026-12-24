@@ -523,8 +523,8 @@ export function createServer({
           })
           const handle = randomUUID()
           for (const [k, v] of oidcStates) if (v.until <= Date.now()) oidcStates.delete(k)
-          const returnTo = url.searchParams.get('returnTo') || '/'
-          oidcStates.set(handle, { state: built.state, nonce: built.nonce, v: built.codeVerifier, returnTo: returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/', until: Date.now() + 600_000 })
+          const returnTo = oidcModule.safeReturnTo(url.searchParams.get('returnTo'))
+          oidcStates.set(handle, { state: built.state, nonce: built.nonce, v: built.codeVerifier, returnTo, until: Date.now() + 600_000 })
           setCookie(handle, 600)
           res.writeHead(302, { Location: built.url, 'Cache-Control': 'no-store' })
           return res.end()
