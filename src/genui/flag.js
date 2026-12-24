@@ -1,5 +1,5 @@
 /**
- * GenUI 开关与灰度：默认关闭，按 GENUI_ALLOW_USERS 白名单灰度。
+ * GenUI 开关与灰度：配置来自系统设置 genui.enabled / genui.allow_users。
  * 三个地方共用这一个判据（run-service 注册工具 / server 接提交 / 历史 overlay），
  * 分开写必然漂移。
  */
