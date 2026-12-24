@@ -20,16 +20,17 @@ The session observability view SHALL provide switchable flight-recorder, anomaly
 
 #### Scenario: Scan event anomalies
 - **WHEN** the heatmap view is selected
-- **THEN** each run on the currently loaded session page is represented against event types with counts from that run's recorded events
-- **AND** cell shading is normalized against the largest count on the current page, so a deeper cell always means more events than a lighter one
+- **THEN** each loaded run of the current session is represented against event types with counts from that run's recorded events
+- **AND** cell shading is normalized against the largest count among the loaded runs, so a deeper cell always means more events than a lighter one within the same screen
 - **AND** runs with no events show zero counts, failed runs are distinguishable from their status alone, and error-type cells are visually distinct
 - **AND** selecting a run opens its diagnostics
-- **AND** counts are limited to the current page and do not imply full-session event coverage
+- **AND** counts are limited to the loaded runs and do not imply full-session event coverage
 
 #### Scenario: Use the diagnostic workbench
 - **WHEN** the workbench view is selected
 - **THEN** a responsive full-screen modal workbench opens with session metrics, run selection, and the selected run's diagnostics and event timeline
 - **AND** the workbench fills the viewport instead of leaving a browser-default gap around it
+- **AND** the workbench is exposed as a modal dialog to assistive technology, takes focus on open, locks background scrolling, and returns focus to the element that opened it when it closes
 - **AND** the user can close the workbench and return to the same session view
 - **AND** selecting a run does not request diagnostics for unrelated runs
 

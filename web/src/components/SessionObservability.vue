@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '@/lib/api.js'
 import AppIcon from './AppIcon.vue'
 import RunDiagnostics from './RunDiagnostics.vue'
@@ -10,7 +10,8 @@ const metrics = ref(null)
 const open = ref(false), trigger = ref(null), busy = ref(false), failed = ref(false)
 const summary = ref(null), rows = ref([]), eventCounts = ref({}), cursor = ref(null)
 const view = ref('recorder'), previousView = ref('recorder'), expanded = ref(new Set()), filters = ref({}), selectedRunId = ref(null)
-const workbench = ref(null)
+const workbench = ref(null), workbenchTitle = ref(null)
+let workbenchOpener = null, previousOverflow = ''
 
 const eventTypes = {
   tool_call: '工具调用', tool_result: '工具结果', usage: '用量', text_end: '输出结束',
@@ -56,23 +57,43 @@ function setFilter(runId, type) {
   next[runId] = next[runId] === type ? '' : type
   filters.value = next
 }
+const filterCache = new WeakMap()
 function visibleEvents(events, runId) {
+  if (!events) return []
   const type = filters.value[runId]
-  return type ? events.filter(event => event.eventType === type) : events
+  let byType = filterCache.get(events)
+  if (!byType) { byType = new Map(); filterCache.set(events, byType) }
+  if (!byType.has(type)) byType.set(type, type ? events.filter(event => event.eventType === type) : events)
+  return byType.get(type)
 }
 function selectRun(runId) { selectedRunId.value = runId }
-function openWorkbench() {
+function openWorkbench(event) {
   if (!selectedRunId.value) selectedRunId.value = rows.value[0]?.runId || null
   if (view.value !== 'workbench') previousView.value = view.value
   view.value = 'workbench'
-  if (!workbench.value?.open) workbench.value?.showModal()
+  if (workbench.value?.open) return
+  workbenchOpener = event?.currentTarget ?? document.activeElement
+  workbench.value?.showModal()
+  previousOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  workbenchTitle.value?.focus()
 }
-function chooseView(next) {
-  if (next === 'workbench') openWorkbench()
+function chooseView(next, event) {
+  if (next === 'workbench') openWorkbench(event)
   else view.value = next
 }
 function closeWorkbench() { workbench.value?.close() }
-function onDialogClose() { if (view.value === 'workbench') view.value = previousView.value }
+async function onDialogClose() {
+  document.body.style.overflow = previousOverflow
+  const opener = workbenchOpener
+  workbenchOpener = null
+  if (view.value === 'workbench') view.value = previousView.value
+  await nextTick()
+  // 触发元素可能随视图切换被重建（例：从热力矩阵详情按钮打开），此时退回该视图的标签页。
+  const fallback = document.querySelector(`.view-tabs button[data-view="${previousView.value}"]`) || document.querySelector('[data-workbench-open]')
+  ;(opener && document.contains(opener) ? opener : fallback)?.focus?.()
+}
+onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
 </script>
 
 <template>
@@ -85,9 +106,9 @@ function onDialogClose() { if (view.value === 'workbench') view.value = previous
         <div class="metrics"><section class="session-info"><h3>会话信息</h3><dl><div><dt>会话 ID</dt><dd>{{ sessionKey }}</dd></div><div><dt>运行台账覆盖</dt><dd>{{ fmt(summary.covered) }} / {{ fmt(summary.runs) }} 轮</dd></div></dl></section><section><h3>消息</h3><dl><div v-for="[label,key] in [['消息总数','total'],['用户','user'],['助手','assistant'],['工具结果','toolResult'],['工具调用（另计）','toolCalls']]" :key="key"><dt>{{ label }}</dt><dd>{{ fmt(metrics?.counts?.[key]) }}</dd></div></dl></section>
         <section><h3>Token</h3><dl><div v-for="[label,key] in [['累计（含缓存）','total'],['输入','input'],['输出','output'],['缓存读取','cacheRead'],['缓存写入','cacheWrite']]" :key="key"><dt>{{ label }}</dt><dd>{{ fmt(metrics?.[key]) }}</dd></div><div><dt>费用（现价估算）</dt><dd>{{ metrics?.cost == null ? '未定价 / 未采集' : `${metrics.cost.toLocaleString(undefined,{maximumSignificantDigits:8})} ${metrics.currency}` }}</dd></div><div><dt>最近请求上下文</dt><dd>{{ fmt(metrics?.current?.used) }} / {{ fmt(metrics?.current?.window) }}</dd></div></dl></section></div>
 
-        <div class="run-heading"><h3>运行记录 <span>{{ rows.length }} 条已加载</span></h3><button class="ghost-btn" type="button" @click="openWorkbench" :disabled="!rows.length"><AppIcon name="app-window" :size="14" />打开工作台</button></div>
+        <div class="run-heading"><h3>运行记录 <span>{{ rows.length }} 条已加载</span></h3><button class="ghost-btn" type="button" data-workbench-open @click="openWorkbench($event)" :disabled="!rows.length"><AppIcon name="app-window" :size="14" />打开工作台</button></div>
         <div class="view-tabs" role="tablist" aria-label="运行记录视图">
-          <button v-for="item in [['recorder','飞行记录仪'],['heatmap','异常热力矩阵'],['workbench','全屏诊断工作台']]" :key="item[0]" type="button" role="tab" :aria-selected="view === item[0]" :aria-controls="item[0] === 'workbench' ? 'session-workbench' : `panel-${item[0]}`" :class="{ selected: view === item[0] }" @click="chooseView(item[0])">{{ item[1] }}</button>
+          <button v-for="item in [['recorder','飞行记录仪'],['heatmap','异常热力矩阵'],['workbench','全屏诊断工作台']]" :key="item[0]" type="button" role="tab" :aria-selected="view === item[0]" :aria-controls="item[0] === 'workbench' ? 'session-workbench' : `panel-${item[0]}`" :data-view="item[0]" :class="{ selected: view === item[0] }" @click="chooseView(item[0], $event)">{{ item[1] }}</button>
         </div>
 
         <section v-if="view === 'recorder'" id="panel-recorder" class="recorder" role="tabpanel" aria-label="飞行记录仪">
@@ -105,9 +126,9 @@ function onDialogClose() { if (view.value === 'workbench') view.value = previous
         </section>
 
         <section v-else-if="view === 'heatmap'" id="panel-heatmap" class="heatmap" role="tabpanel" aria-label="异常热力矩阵">
-          <p class="view-help">当前已加载运行页的事件计数。颜色深浅按本页最大值归一，越深表示该类型事件越多；点击轮次查看详情。</p>
+          <p class="view-help">当前已加载运行的事件计数。颜色深浅按已加载轮次里的最大事件数归一，越深表示该类型事件越多；点击轮次查看详情。</p>
           <div class="matrix-wrap"><table><thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead><tbody><tr v-for="r in rows" :key="r.runId" :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }" @click="selectRun(r.runId)"><th>#{{ runNumber(r) }}</th><td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td><td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td><td>{{ totalEvents(r) }}</td></tr></tbody></table></div>
-          <button v-if="selectedRunId" class="ghost-btn" type="button" @click="openWorkbench">查看 #{{ runNumber(rows.find(r => r.runId === selectedRunId)) }} 详情</button>
+          <button v-if="selectedRunId" class="ghost-btn" type="button" @click="openWorkbench($event)">查看 #{{ runNumber(rows.find(r => r.runId === selectedRunId)) }} 详情</button>
           <p v-if="!rows.length" class="empty">暂无运行记录</p>
         </section>
         <p v-if="view === 'workbench'" class="view-help">工作台已打开为全屏诊断窗口。</p>
@@ -116,8 +137,8 @@ function onDialogClose() { if (view.value === 'workbench') view.value = previous
     </div>
   </section>
 
-  <dialog id="session-workbench" ref="workbench" class="workbench" aria-labelledby="workbench-title" @close="onDialogClose">
-    <header><div><h2 id="workbench-title">会话运行诊断工作台</h2><p>{{ sessionKey }} · {{ rows.length }} 条运行记录</p></div><button class="icon-btn" type="button" title="关闭工作台" @click="closeWorkbench"><AppIcon name="x" :size="16" /></button></header>
+  <dialog id="session-workbench" ref="workbench" class="workbench" role="dialog" aria-modal="true" aria-labelledby="workbench-title" @close="onDialogClose">
+    <header><div><h2 id="workbench-title" ref="workbenchTitle" tabindex="-1">会话运行诊断工作台</h2><p>{{ sessionKey }} · {{ rows.length }} 条运行记录</p></div><button class="icon-btn" type="button" title="关闭工作台" @click="closeWorkbench"><AppIcon name="x" :size="16" /></button></header>
     <div class="workbench-kpis">
       <div><span>轮次</span><strong>{{ summary?.runs ?? '—' }}</strong></div>
       <div><span>台账覆盖</span><strong>{{ summary?.covered ?? '—' }}</strong></div>
