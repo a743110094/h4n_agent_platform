@@ -24,7 +24,7 @@ const MODULE_META = {
   mail: { label: '邮件服务', description: 'SMTP 发信配置、发件人身份与投递测试', icon: 'mail' },
   artifacts: { label: '作品与市场', description: '作品功能开关、容量上限、分享与市场范围', icon: 'app-window' },
   mcp: { label: 'MCP 连接器', description: '连接器运行时开关与资源边界', icon: 'plug' },
-  features: { label: '功能模块', description: '记忆、项目、智能体、上下文压缩与定时任务', icon: 'puzzle' },
+  features: { label: '功能模块', description: '记忆、项目、智能体、GenUI、上下文压缩与定时任务', icon: 'puzzle' },
   limits: { label: '运行限额', description: '并发、超时、请求体上限与用量展示口径', icon: 'tasks' },
 }
 
@@ -84,6 +84,8 @@ const SETTING_LABELS = {
   'mcp.enabled': 'MCP 功能',
   'mcp.max_servers': '服务器上限',
   'mcp.startup_wait_ms': '连接等待时间',
+  'genui.enabled': 'GenUI 结构化表单',
+  'genui.allow_users': 'GenUI 用户白名单',
   'memory.enabled': '长期记忆',
   'memory.capture': '自动记忆',
   'memory.capture_quiet_ms': '记忆攒批静默时间',
@@ -145,6 +147,7 @@ const SECTION_RULES = {
   ],
   features: [
     { label: '记忆', match: code => code.startsWith('memory.') },
+    { label: 'GenUI 表单', match: code => code.startsWith('genui.') },
     { label: '协作功能', match: code => /^(projects\.|agents\.|sessions\.)/.test(code) },
     { label: '上下文压缩', match: code => code.startsWith('llm.compaction.') },
     { label: '定时任务', match: code => code.startsWith('cron.') },

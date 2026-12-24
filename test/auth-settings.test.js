@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { loadConfig, validate } from '../src/config.js'
 import { createRuntimeConfig } from '../src/settings/runtime-config.js'
 import { createAccountRoutes } from '../src/http/routes/accounts.js'
+import { genuiEnabledFor } from '../src/genui/flag.js'
 import { createMailer } from '../src/mail/mailer.js'
 
 const password = 'auth.password.enabled'
@@ -59,6 +60,79 @@ function database() {
 }
 
 const runtime = (client, env, options = {}) => createRuntimeConfig({ client, defaults: defaults(env), logger: silent, ...options })
+
+test('GenUI 系统设置校验并即时更新运行期快照', async () => {
+  const client = database()
+  const config = runtime(client, { GENUI_ENABLED: '1', GENUI_ALLOW_USERS: 'zhangsan' })
+  await config.loadInitial()
+  assert.equal(config.configSnapshot().genui.enabled, false)
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, [])
+
+  await config.set('genui.enabled', 'true')
+  assert.equal(config.configSnapshot().genui.enabled, true)
+  await config.set('genui.allow_users', 'zhangsan,lisi')
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, ['zhangsan', 'lisi'])
+  assert.deepEqual(config.listForAdmin('features').find(item => item.code === 'genui.allow_users').value, 'zhangsan,lisi')
+  assert.equal(config.listForAdmin('features').find(item => item.code === 'genui.enabled').value, 'true')
+  await assert.rejects(config.set('genui.allow_users', 'zhangsan,not allowed'), /格式无效/)
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, ['zhangsan', 'lisi'])
+  await config.stop()
+})
+
+test('genuiEnabledFor follows saved settings: case-sensitive match, blank items dropped, duplicates kept', async () => {
+  const client = database()
+  const config = runtime(client)
+  await config.loadInitial()
+  const check = username => genuiEnabledFor(config.bind(), username)
+  assert.equal(check('zhangsan'), false, '默认关')
+  await config.set('genui.enabled', 'true')
+  assert.equal(check('zhangsan'), true, '白名单空 = 所有登录用户')
+  await config.set('genui.allow_users', ' zhangsan , , lisi,zhangsan ')
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, ['zhangsan', 'lisi', 'zhangsan'])
+  assert.equal(check('zhangsan'), true)
+  assert.equal(check('lisi'), true)
+  assert.equal(check('Zhangsan'), false, 'username 精确匹配、区分大小写')
+  assert.equal(check('wangwu'), false)
+  assert.equal(check(''), false)
+  await config.set('genui.allow_users', ' , ')
+  assert.deepEqual(config.configSnapshot().genui.allowUsers, [])
+  assert.equal(check('wangwu'), true, '全空白条目等价于空 = 不限')
+  await config.set('genui.enabled', 'false')
+  assert.equal(check('zhangsan'), false)
+  await config.stop()
+})
+
+test('genui switches sync across replicas on refresh and keep last snapshot on failure', async () => {
+  const db = database(), owner = runtime(db), replica = runtime(db)
+  await owner.loadInitial(); await replica.loadInitial()
+  await owner.set('genui.enabled', 'true')
+  await owner.set('genui.allow_users', 'zhangsan')
+  assert.equal(genuiEnabledFor(owner.bind(), 'zhangsan'), true)
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), false, '未刷新的副本仍用旧快照')
+  await replica.refresh()
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), true)
+  await owner.set('genui.enabled', 'false')
+  assert.equal(genuiEnabledFor(owner.bind(), 'zhangsan'), false)
+  db.fail = true
+  await assert.rejects(replica.refresh())
+  assert.equal(genuiEnabledFor(replica.bind(), 'zhangsan'), true, '刷新失败沿用旧快照')
+  assert.equal(replica.status().stale, true)
+  await owner.stop(); await replica.stop()
+})
+
+test('deprecated GENUI_* environment variables warn once and stay inert', () => {
+  const warn = [], original = console.warn
+  console.warn = message => warn.push(message)
+  try {
+    const config = loadConfig({ cwd: '/nonexistent', deferAuthSettings: true, env: {
+      AUTH_MODE: 'password', CONSOLE_USERS: 'admin:local-test-password', LLM_MODE: 'db', SANDBOX_MODE: 'none',
+      DATABASE_URL: 'postgresql://u:p@localhost/ap', GENUI_ENABLED: '1', GENUI_ALLOW_USERS: 'zhangsan',
+    } })
+    assert.equal(config.genui.enabled, false)
+    assert.deepEqual(config.genui.allowUsers, [])
+    assert.equal(warn.filter(line => /GENUI_ENABLED/.test(line)).length, 1)
+  } finally { console.warn = original }
+})
 const setUpOidc = async config => {
   await config.set('auth.oidc.client_id', 'test-client')
   await config.set('auth.oidc.issuer', 'https://idp.example')
@@ -226,7 +300,11 @@ test('settings API authorizes, masks, refreshes and audits without including inp
     readJsonBody: async () => body, sendJson: (_res, status, data) => ({ status, data }),
   })
   const endpoint = '/v1/admin/settings'
-  await assert.rejects(call(endpoint, 'POST', { code: 'platform.name', value: '未授权' }, 'user'), { status: 403 })
+  const genuiBefore = { 'genui.enabled': config.get('genui.enabled'), 'genui.allow_users': config.get('genui.allow_users') }
+  for (const [code, value] of [['genui.enabled', 'true'], ['genui.allow_users', 'zhangsan']]) {
+    await assert.rejects(call(endpoint, 'POST', { code, value }, 'user'), { status: 403 })
+    assert.deepEqual(config.get(code), genuiBefore[code])
+  }
   assert.equal(config.get('platform.name'), 'AgentPod')
   for (const [suffix, method] of [['', 'GET'], ['', 'POST'], ['/refresh', 'POST'], ['/test-email', 'POST']]) {
     await assert.rejects(call(endpoint + suffix, method, {}, 'user'), { status: 403 })
@@ -245,6 +323,12 @@ test('settings API authorizes, masks, refreshes and audits without including inp
   assert.equal(config.get(budget), 2)
   assert.equal((await call(endpoint + '/test-email', 'POST', { to: 'test@example.com' })).status, 200)
   assert.deepEqual(sent, [{ to: 'test@example.com', subject: '中文名 测试邮件', text: '如果你收到了这封邮件，中文名 的 SMTP 配置可用。' }])
-  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email'])
+  db.fail = false
+  assert.equal((await call(endpoint, 'POST', { code: 'genui.enabled', value: 'true' })).status, 200)
+  assert.equal(config.get('genui.enabled'), true)
+  assert.equal((await call(endpoint, 'POST', { code: 'genui.allow_users', value: 'zhangsan' })).status, 200)
+  assert.deepEqual(config.get('genui.allow_users'), ['zhangsan'])
+  assert.equal(genuiEnabledFor(config.bind(), 'zhangsan'), true)
+  assert.deepEqual(events.map(event => event.action), ['admin.settings.write', 'admin.settings.write', 'admin.settings.refresh', 'admin.settings.refresh', 'admin.settings.test_email', 'admin.settings.write', 'admin.settings.write'])
   assert.doesNotMatch(JSON.stringify({ events, response: set.data }), /new-test-password/)
 })
