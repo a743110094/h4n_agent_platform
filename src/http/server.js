@@ -523,7 +523,8 @@ export function createServer({
           })
           const handle = randomUUID()
           for (const [k, v] of oidcStates) if (v.until <= Date.now()) oidcStates.delete(k)
-          oidcStates.set(handle, { state: built.state, nonce: built.nonce, v: built.codeVerifier, until: Date.now() + 600_000 })
+          const returnTo = url.searchParams.get('returnTo') || '/'
+          oidcStates.set(handle, { state: built.state, nonce: built.nonce, v: built.codeVerifier, returnTo: returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/', until: Date.now() + 600_000 })
           setCookie(handle, 600)
           res.writeHead(302, { Location: built.url, 'Cache-Control': 'no-store' })
           return res.end()
@@ -536,14 +537,14 @@ export function createServer({
 
       // 回调：校验 + 换 token + 落账号 + 发一次性 code
       if (req.method === 'GET' && url.pathname === '/v1/auth/oidc/callback') {
-        const fail = (msg) => { res.writeHead(302, { Location: '/?oidc_error=' + encodeURIComponent(msg), 'Cache-Control': 'no-store' }); res.end() }
+        const fail = (msg, returnTo = '/') => { res.writeHead(302, { Location: `${returnTo}${returnTo.includes('?') ? '&' : '?'}oidc_error=` + encodeURIComponent(msg), 'Cache-Control': 'no-store' }); res.end() }
         if (!users) return fail('本部署未启用账号存储，无法用 OIDC 登录')
         const handle = readCookie(cookieName)
         const saved = oidcStates.get(handle)
         oidcStates.delete(handle)
         setCookie('', 0)
-        if (!saved || saved.until <= Date.now() || saved.state !== url.searchParams.get('state')) return fail('登录状态已失效，请重试')
-        if (url.searchParams.get('error')) return fail('IdP 返回错误：' + (url.searchParams.get('error_description') || url.searchParams.get('error')))
+        if (!saved || saved.until <= Date.now() || saved.state !== url.searchParams.get('state')) return fail('登录状态已失效，请重试', saved?.returnTo)
+        if (url.searchParams.get('error')) return fail('IdP 返回错误：' + (url.searchParams.get('error_description') || url.searchParams.get('error')), saved.returnTo)
 
         try {
           const fullUrl = `${config.auth.oidc.redirectUri}?${url.searchParams.toString()}`
@@ -564,11 +565,11 @@ export function createServer({
           const code = issueOidcCode({ token, expiresAt, username: resolved.username, browser })
           setCookie(browser, 60)
           reqLogger.info('OIDC 登录成功', { username: resolved.username })
-          res.writeHead(302, { Location: '/?oidc_code=' + encodeURIComponent(code), 'Cache-Control': 'no-store' })
+          res.writeHead(302, { Location: `${saved.returnTo || '/'}${(saved.returnTo || '/').includes('?') ? '&' : '?'}oidc_code=` + encodeURIComponent(code), 'Cache-Control': 'no-store' })
           return res.end()
         } catch (error) {
           reqLogger.warn('OIDC 回调校验失败', oidcModule.errorLogFields(error))
-          return fail('OIDC 登录校验失败，请重试')
+          return fail('OIDC 登录校验失败，请重试', saved.returnTo)
         }
       }
 

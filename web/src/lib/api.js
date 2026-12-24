@@ -42,13 +42,15 @@ export function startOidcLogin({ automatic = false } = {}) {
     try {
       if (oidcAttempted || sessionStorage.getItem(OIDC_ATTEMPT_KEY)) return false
       sessionStorage.setItem(OIDC_ATTEMPT_KEY, '1')
+      const returnTo = `${location.pathname}${location.search}${location.hash}`
+      location.replace('/v1/auth/oidc/login?returnTo=' + encodeURIComponent(returnTo))
     } catch { return false }
     oidcAttempted = true
   } else {
     markOidcAttempt()
   }
   redirecting = true
-  location[automatic ? 'replace' : 'assign']('/v1/auth/oidc/login')
+  if (!automatic) location.assign('/v1/auth/oidc/login')
   return true
 }
 
