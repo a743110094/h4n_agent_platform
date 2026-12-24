@@ -104,6 +104,7 @@ TBD - created by archiving change add-oidc-sso-login. Update Purpose after archi
 #### Scenario: 生产后台试图打开
 - WHEN 管理员在生产环境把开关设为真
 - THEN 接口返回 400，数据库与运行时配置都不变。
+
 ### Requirement: 统一运行期配置读取
 系统 SHALL 通过单一 `RuntimeConfig` 内存快照读取所有可运行期迁移的配置。认证/注册与限流、邮件参数、作品分享与容量限制、MCP 开关与限制、记忆/项目/Agent/会话标题/压缩/定时任务策略、请求与并发限制、用量展示以及模型重试与兼容参数均 SHALL 使用此入口。业务代码 SHALL NOT 直接访问这些配置对应的环境变量或逐项查询数据库。
 
@@ -159,4 +160,27 @@ TBD - created by archiving change add-oidc-sso-login. Update Purpose after archi
 #### Scenario: 敏感值加密与清除
 - WHEN 管理员设置或清空 SMTP 密码等敏感项
 - THEN 服务加密存储非空密码、只返回掩码；清空后不再使用旧数据库值或环境变量中的密码。
+
+### Requirement: GenUI 运行期开关与灰度
+系统 SHALL 把 GenUI 的总开关与灰度白名单表达为两项系统配置：`genui.enabled`（模块 `features`，布尔，默认关闭）与 `genui.allow_users`（模块 `features`，列表，默认空；空表示所有登录用户可用，否则为 username 白名单，每项仅允许字母、数字、点、下划线、连字符且不超过 64 字符）。两项 SHALL 走统一运行期配置快照读取，SHALL NOT 由环境变量读取；管理员保存后即时生效，无需重启（其他副本经配置轮询同步，最长约 5 秒）。部署启动时若仍设置旧环境变量，SHALL 打印废弃告警且不生效。
+
+#### Scenario: 管理员打开 GenUI
+- WHEN 管理员在系统设置里把 `genui.enabled` 设为开且白名单为空
+- THEN 所有登录用户的后续请求与新一轮运行立即可用 GenUI，无需重启进程。
+
+#### Scenario: 按用户灰度
+- WHEN `genui.enabled` 为开且 `genui.allow_users` 为 `zhangsan,lisi`
+- THEN 仅 `zhangsan` 与 `lisi` 获得 GenUI 能力，其他用户按关闭处理。
+
+#### Scenario: 关闭 GenUI
+- WHEN 管理员把 `genui.enabled` 设为关
+- THEN 后续请求不注册 `render_ui` 工具、不产生 `genui` 帧、提交返回 `genui_disabled`；已落库的历史交互不参与渲染。
+
+#### Scenario: 非法用户名
+- WHEN 管理员在 `genui.allow_users` 写入不符合 username 规则的值
+- THEN 服务端拒绝写入，数据库与运行时配置保持原值。
+
+#### Scenario: 不再读取环境变量
+- WHEN 部署启动时设置了 `GENUI_ENABLED=1` 或 `GENUI_ALLOW_USERS=zhangsan`
+- THEN 配置默认仍为关闭，仅系统设置里的值生效，启动打印废弃告警。
 
