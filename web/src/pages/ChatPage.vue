@@ -4,7 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import WelcomeHero from '@/components/WelcomeHero.vue'
-import { readWelcomeDesign } from '../../../shared/welcome-design.js'
+import { chatWelcomeDesign } from '@/lib/chat-welcome.js'
 import AssistantMessage from '@/modules/chat/components/AssistantMessage.vue'
 import ChatComposer from '@/modules/chat/components/ChatComposer.vue'
 import FilePreview from '@/modules/chat/components/FilePreview.vue'
@@ -32,9 +32,9 @@ function turnKey(turn) {
 }
 
 const starter = ref(null)
-const design = computed(() => readWelcomeDesign(starter.value?.welcomeDesign))
 // Only an unsent conversation uses the selected head. Existing sessions are version-pinned.
 const newEmpty = computed(() => state.pendingNew && !state.loadingSession && !turns.value.length)
+const design = computed(() => chatWelcomeDesign(state, starter.value, newEmpty.value))
 watch([newEmpty, () => state.activeKey, () => state.agentId, () => currentAgent()?.currentVersion],
   async ([empty, , id, version], _, onCleanup) => {
     starter.value = null

@@ -133,6 +133,8 @@ export const state = reactive({
   history: true,
   targetAgentId: null,
   targetStatus: null,
+  // 仅当前内嵌文档有效，不随会话或草稿持久化。
+  portalAgentId: null,
 
   // ── 记忆 ──
   /** 记忆管理页当前标签：personal | project | session */
