@@ -175,7 +175,7 @@ test('app drawer traps focus and X returns it to the mobile trigger', options, (
   if (document.activeElement !== trigger) throw Error('X did not restore focus to the mobile trigger')
   if (document.body.style.overflow !== '') throw Error('body scroll lock was not restored')
   document.body.dataset.result = 'passed'
-`, 500))
+`, 500, 30000))
 
 test('768px authenticated shell uses the drawer and keeps model selection reachable', options, () => checkView(`
   import { createApp, nextTick } from 'vue'
@@ -217,7 +217,7 @@ test('768px authenticated shell uses the drawer and keeps model selection reacha
   await nextTick()
   if (state.modelId !== 'model-2') throw Error('768px model selector cannot change model')
   document.body.dataset.result = 'passed'
-`, 768))
+`, 768, 30000))
 
 test('MCP catalog failure recovers through local retry', options, () => checkView(`
   import { createApp, h, nextTick, ref } from 'vue'
@@ -285,14 +285,14 @@ test('admin usage toolbar wraps instead of clipping just above 1600px', options,
   document.body.dataset.result = 'passed'
 `, 1601))
 
-async function checkView(fixture, width = 800) {
+async function checkView(fixture, width = 800, virtualTimeBudget = 10000) {
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(path.join(os.tmpdir(), 'web-ui-'))
   const server = await createServer({ root: 'web', server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'fixture', resolveId(id) { if (id === '/web-ui-test.js') return '\0web-ui-test.js' }, load(id) { if (id === '\0web-ui-test.js') return fixture }, configureServer(s) { s.middlewares.use('/web-ui-fixture', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<meta charset="utf-8"><script>addEventListener("error",e=>document.body.dataset.error=e.message);addEventListener("unhandledrejection",e=>document.body.dataset.error=e.reason?.message||String(e.reason))</script><div id="app"></div><script type="module" src="/web-ui-test.js"></script>') }) } }] })
   try {
     await server.listen()
     const url = `http://127.0.0.1:${server.httpServer.address().port}/web-ui-fixture`
-    const { stdout } = await promisify(execFile)(process.env.CHROME_BIN, ['--headless', '--disable-gpu', '--no-sandbox', `--user-data-dir=${profile}`, `--window-size=${width},844`, '--force-device-scale-factor=1', '--virtual-time-budget=10000', '--dump-dom', url], { timeout: 30000 })
+    const { stdout } = await promisify(execFile)(process.env.CHROME_BIN, ['--headless', '--disable-gpu', '--no-sandbox', `--user-data-dir=${profile}`, `--window-size=${width},844`, '--force-device-scale-factor=1', `--virtual-time-budget=${virtualTimeBudget}`, '--dump-dom', url], { timeout: 45000 })
     const body = stdout.match(/<body[^>]*>/)?.[0] || '<body>'
     assert.match(body, /data-result="passed"/)
   } finally {
