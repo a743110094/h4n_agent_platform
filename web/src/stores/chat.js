@@ -432,12 +432,12 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
           case 'ask': {
             const checked = checkAskPayload(data)
             if (!checked.ok) {
-              pushBlock(live, { type: 'ask', invalid: true, reason: checked.reason })
+              pushBlock(live, { type: 'ask', invalid: true, status: 'invalidated', reason: checked.reason })
               break
             }
             const lifecycle = checkAskStatus(data)
             if (!lifecycle.ok) {
-              pushBlock(live, { type: 'ask', invalid: true, reason: lifecycle.reason })
+              pushBlock(live, { type: 'ask', invalid: true, status: 'invalidated', reason: lifecycle.reason })
               break
             }
             // 刷新后历史可能已包含这次提问。只允许 pending 前进，不能被旧帧复活。
