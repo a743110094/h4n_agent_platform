@@ -55,9 +55,10 @@ function toggle(question, label) {
     else list.push(label)
   } else {
     selected[question.id] = list.includes(label) && list.length === 1 ? [] : [label]
-    // 选了选项就别再留「其他」文字 —— 两者同时出现模型会不知道听谁的
-    if (other[question.id]) other[question.id] = ''
   }
+  // 选了选项就别再留「其他」文字 —— 两者同时出现模型会不知道听谁的
+  // （单选多选都清；服务端 validateAskAnswers 也按互斥校验兜底）
+  if (other[question.id]) other[question.id] = ''
   delete errors[question.id]
 }
 

@@ -14,7 +14,7 @@ import { toolResultPreview } from '../agent/events.js'
 import { describeStop } from '../stop-reason.js'
 import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '../../shared/genui/fields.js'
 import { parseAskControl } from './ask-transcript.js'
-import { validateAskPayload } from '../../shared/ask/questions.js'
+import { validateAskInteraction } from '../../shared/ask/questions.js'
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
@@ -290,7 +290,7 @@ export function parseTranscript(jsonl = '') {
       const genui = message.details?.genui
       if (genui && validateInteraction(genui).ok) call.genui = genui
       const ask = message.details?.ask
-      if (ask && validateAskPayload(ask).ok) call.ask = ask
+      if (ask && validateAskInteraction(ask).ok) call.ask = ask
     }
   }
 

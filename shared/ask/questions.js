@@ -10,6 +10,8 @@
  *   ask_user_question  选项式提问，贴在输入框上方，让用户在**几个选项**里挑
  */
 
+import { isSensitiveName } from '../genui/fields.js'
+
 /** 载荷版本。改协议形状时 +1，前端遇到不认识的版本直接降级成文字 */
 export const ASK_SCHEMA_VERSION = 1
 
@@ -32,17 +34,6 @@ export const QUESTION_ID_RE = /^[a-z][a-z0-9_]{0,31}$/
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * 敏感词检查：题目 id 与选项文案都不许带凭据名。
- *
- * 复用 GenUI 的那一份判据（同一个仓库、同一条红线）：提问同样会把内容落进
- * transcript，同样不能经它收集密码/令牌/密钥。
- */
-function isSensitiveLabel(value) {
-  const SENSITIVE = /(^key$|pass(word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?id)/i
-  return SENSITIVE.test(value) || /(?:^|_)key(?:_|$)/i.test(value)
 }
 
 /**
@@ -74,7 +65,7 @@ export function validateAskPayload(payload) {
     const id = String(raw.id || '').trim()
     if (!id) errors.push({ path: `${at}.id`, message: 'id 必填' })
     else if (!QUESTION_ID_RE.test(id)) errors.push({ path: `${at}.id`, message: 'id 必须是小写字母开头的字母数字下划线，≤32 字符' })
-    else if (isSensitiveLabel(id)) errors.push({ path: `${at}.id`, message: 'id 不能包含凭据类词（密码/令牌/密钥等）' })
+    else if (isSensitiveName(id)) errors.push({ path: `${at}.id`, message: 'id 不能包含凭据类词（密码/令牌/密钥等）' })
     else if (seenIds.has(id)) errors.push({ path: `${at}.id`, message: `题目 id 重复：${id}` })
     else seenIds.add(id)
 
@@ -102,7 +93,7 @@ export function validateAskPayload(payload) {
         const label = String(option.label || '').trim()
         if (!label) errors.push({ path: `${oat}.label`, message: 'label 必填' })
         else if (label.length > ASK_LIMITS.labelMax) errors.push({ path: `${oat}.label`, message: `label 不能超过 ${ASK_LIMITS.labelMax} 字符` })
-        else if (isSensitiveLabel(label)) errors.push({ path: `${oat}.label`, message: '选项不能涉及凭据（密码/令牌/密钥等）' })
+        else if (isSensitiveName(label)) errors.push({ path: `${oat}.label`, message: '选项不能涉及凭据（密码/令牌/密钥等）' })
         else if (labels.has(label)) errors.push({ path: `${oat}.label`, message: `选项重复：${label}` })
         else labels.add(label)
 
@@ -131,6 +122,42 @@ export function validateAskPayload(payload) {
 
   if (errors.length) return { ok: false, errors }
   return { ok: true, questions: out, errors: [] }
+}
+
+/**
+ * 校验完整的提问交互对象（信封 + 题目）。
+ *
+ * 与 validateAskPayload 的分工：后者只校验 questions（模型的入参就只有
+ * questions，信封是工具自己拼的）；而 SSE 帧、transcript 的 toolResult
+ * details、历史 overlay 里出现的都是**完整交互对象**，走这一个——信封
+ * （版本 / interactionId / 生命周期状态）不合契约同样整体丢弃，绝不让
+ * 半张提问条落到客户端。
+ *
+ * @returns {{ok: boolean, questions?: Array, errors: Array<{path: string, message: string}>}}
+ */
+export function validateAskInteraction(payload) {
+  const errors = []
+  if (!isPlainObject(payload)) {
+    return { ok: false, errors: [{ path: 'payload', message: '提问载荷必须是对象' }] }
+  }
+  if (payload.schemaVersion !== ASK_SCHEMA_VERSION) {
+    errors.push({ path: 'schemaVersion', message: `不支持的提问版本（schemaVersion=${String(payload.schemaVersion)}）` })
+  }
+  if (typeof payload.interactionId !== 'string' || !payload.interactionId) {
+    errors.push({ path: 'interactionId', message: '提问缺少 interactionId' })
+  }
+  if (!ASK_STATUSES.includes(payload.status)) {
+    errors.push({
+      path: 'status',
+      message: payload.status === undefined || payload.status === null || payload.status === ''
+        ? '提问缺少生命周期状态（status）'
+        : `未知的提问状态（status=${String(payload.status)}），已按失效处理`,
+    })
+  }
+  const checked = validateAskPayload(payload)
+  if (!checked.ok) errors.push(...checked.errors)
+  if (errors.length) return { ok: false, errors }
+  return { ok: true, questions: checked.questions, errors: [] }
 }
 
 /**
@@ -172,6 +199,12 @@ export function validateAskAnswers(questions = [], answers) {
     const unknown = selected.filter((item) => !labels.has(item))
     if (unknown.length) {
       fieldErrors[question.id] = `选项不在题目范围内：${unknown.join('、')}`
+      continue
+    }
+    // 「其他」与选项互斥：两者同时出现模型不知道该听谁的（客户端渲染也按互斥保证，
+    // 这里是兜底——拒绝整个提交而不是悄悄丢一边）
+    if (selected.length && other.trim()) {
+      fieldErrors[question.id] = '「其他」与选项互斥，只能填一种'
       continue
     }
     if (question.multiSelect) {

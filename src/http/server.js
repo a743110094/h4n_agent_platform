@@ -1517,8 +1517,19 @@ export function createServer({
        * transcript，模型与刷新后的历史都从这一条还原。
        */
       let prompt = body.prompt || ''
+      /**
+       * 两种结构化交互互斥：同一轮同发时，在**任何消费之前**直接 400。
+       * 原来的顺序是先 acceptGenuiAnswer（pending→submitted 不可逆）再抛错——
+       * 表单答案被吞掉且无法重交。提到最前面后，两个交互此刻都还是 pending，
+       * 用户改掉其中一个重交即可。
+       */
+      const hasGenuiAnswer = body.genuiAnswer !== undefined && body.genuiAnswer !== null
+      const hasAskAnswer = body.askAnswer !== undefined && body.askAnswer !== null
+      if (hasGenuiAnswer && hasAskAnswer) {
+        throw Errors.badRequest('一轮只能提交一种结构化交互', { code: 'invalid_values' })
+      }
       let genuiAccepted = null
-      if (body.genuiAnswer !== undefined && body.genuiAnswer !== null) {
+      if (hasGenuiAnswer) {
         if (attachments.length) throw Errors.badRequest('表单提交或取消不能携带附件', { code: 'invalid_values' })
         if (!genuiEnabledFor(config, subject.username)) {
           throw Errors.badRequest('当前部署未启用 GenUI', { code: 'genui_disabled' })
@@ -1541,8 +1552,7 @@ export function createServer({
        * `{"askAnswer":{...}}` —— 它作为本轮用户消息进入 transcript。
        */
       let askAccepted = null
-      if (body.askAnswer !== undefined && body.askAnswer !== null) {
-        if (genuiAccepted) throw Errors.badRequest('一轮只能提交一种结构化交互', { code: 'invalid_values' })
+      if (hasAskAnswer) {
         if (attachments.length) throw Errors.badRequest('回答或跳过提问不能携带附件', { code: 'invalid_values' })
         if (!genuiEnabledFor(config, subject.username)) {
           throw Errors.badRequest('当前部署未启用主动提问', { code: 'ask_disabled' })

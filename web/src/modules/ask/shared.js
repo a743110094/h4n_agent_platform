@@ -10,6 +10,7 @@ export {
   ASK_LIMITS,
   QUESTION_ID_RE,
   validateAskPayload,
+  validateAskInteraction,
   validateAskAnswers,
   sanitizeAnswersForDisplay,
 } from '../../../../shared/ask/questions.js'
