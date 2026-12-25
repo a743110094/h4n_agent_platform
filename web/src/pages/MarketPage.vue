@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import { formatTime } from '@/lib/format.js'
 import { KIND_META, kindIcon } from '@/modules/artifacts/artifact-view.js'
@@ -161,7 +162,7 @@ function pickAll() {
           <h3>{{ item.title }}</h3>
           <p v-if="item.summary" class="card-summary">{{ item.summary }}</p>
           <p class="card-meta">
-            <span class="by"><AppIcon name="user" :size="11" />{{ item.author }}</span>
+            <span class="by"><UserIdentity :user="item.authorIdentity" fallback="未知用户" small /></span>
             <span class="dot">·</span>{{ item.fileCount }} 个文件
             <span class="views"><AppIcon name="eye" :size="11" />{{ item.views }}</span>
           </p>

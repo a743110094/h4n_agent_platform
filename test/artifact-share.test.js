@@ -57,6 +57,14 @@ async function startServer(dataDir, config = buildConfig(dataDir)) {
   const store = createMemorySessionStore()
   const artifacts = createArtifactStore({ storage: testStorage, config, logger: silentLogger })
   const shares = createShareStore({ storage: testStorage, config, logger: silentLogger, artifacts })
+  const users = {
+    get: async (username) => username === 'u1'
+      ? { username, nickname: '作者小艾', fullName: '艾丽丝', email: 'u1@example.com', phone: '+8613800138000', role: 'user' }
+      : null,
+    getMany: async usernames => usernames.filter(username => username === 'u1').map(username => ({
+      username, nickname: '作者小艾', fullName: '艾丽丝', email: 'u1@example.com', phone: '+8613800138000', role: 'user',
+    })),
+  }
 
   const app = createServer({
     config,
@@ -68,6 +76,7 @@ async function startServer(dataDir, config = buildConfig(dataDir)) {
       listSkills: () => [], abort: () => ({ ok: true }), execute: async () => ({ runId: 'r', durationMs: 1, finalText: '' }),
     },
     store,
+    users,
     artifacts,
     shares,
     scheduler: { enabled: false, runNow: async () => ({ ok: true }) },
@@ -159,6 +168,24 @@ describe('token', () => {
     assert.throws(() => assertShareToken(''), /不合法/)
     assert.throws(() => assertShareToken('a_112233445566778899aabbcc'), /不合法/, '前缀也是形状的一部分')
   })
+})
+
+test('公开分享和市场只返回作者姓名与头像摘要，不暴露账号敏感资料', async () => {
+  const { id, token } = await shared()
+  assert.equal((await api.patch(`/v1/artifacts/${id}/share`, { market: true })).status, 200)
+
+  const share = (await api.anon(`/v1/public/shares/${token}`)).body
+  assert.deepEqual(share.share.authorIdentity, {
+    id: 'u1',
+    displayName: '作者小艾',
+    avatarUrl: '',
+  })
+
+  const market = (await api.anon('/v1/public/market')).body
+  assert.deepEqual(market.items[0].authorIdentity, share.share.authorIdentity)
+  const publicText = JSON.stringify({ share, market })
+  assert.equal(publicText.includes('u1@example.com'), false)
+  assert.equal(publicText.includes('+8613800138000'), false)
 })
 
 describe('生成与撤销', () => {

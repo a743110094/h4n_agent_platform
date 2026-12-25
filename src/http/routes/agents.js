@@ -9,6 +9,7 @@
 import { readWelcomeDesign } from '../../../shared/welcome-design.js'
 import { Errors } from '../../errors.js'
 import { VersionConflictError, validateMcpServerIds } from '../../agents/store.js'
+import { createUserDirectory } from '../../identity/user-directory.js'
 
 const preset = {
   id: '', sourceAgentId: '', author: '平台', name: '通用智能体', domain: '日常办公',
@@ -23,7 +24,24 @@ function marketSummary({ id, sourceAgentId, author, name, domain, tags, descript
     ...(design && { welcomeDesign: design }) }
 }
 
-export function createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger }) {
+const platformIdentity = { id: '', displayName: '平台', avatarUrl: '' }
+
+export function createAgentRoutes({
+  agents, config, users, userDirectory = null, mcp, diagnostics, runService, logger,
+}) {
+  const directory = userDirectory || createUserDirectory({ users, logger })
+
+  async function withAuthorIdentity(cards) {
+    const ids = cards.filter(card => card.id !== '').map(card => card.author)
+    const found = await directory.resolve(ids)
+    return cards.map(card => ({
+      ...card,
+      authorIdentity: card.id === ''
+        ? { ...platformIdentity }
+        : found.get(card.author) || { id: card.author || '', displayName: '未知用户', avatarUrl: '' },
+    }))
+  }
+
   async function optional(label, load, fallback) {
     try { return await load() } catch {
       logger?.warn?.(`Agent card ${label} unavailable`)
@@ -61,10 +79,11 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
         optional('counts', () => diagnostics?.agentUsageCounts(subject.username), null),
       ])
       const cards = [{ ...preset, featured }, ...published.map(marketSummary)]
+      const attributed = await withAuthorIdentity(cards)
       const hot = await optional('ranking', () => diagnostics?.hotMarketIds(cards.map(card => card.id)), null)
       const now = Date.now()
       return sendJson(res, 200, {
-        agents: cards.map(card => ({ ...card, usageCount: usage ? usage.counts.get(card.id) ?? 0 : null,
+        agents: attributed.map(card => ({ ...card, usageCount: usage ? usage.counts.get(card.id) ?? 0 : null,
           hot: hot?.has(card.id) ?? false, isMine: card.id !== '' && card.author === subject.username,
           isNew: card.id !== '' && Number.isFinite(card.createdAt) && card.createdAt <= now && now - card.createdAt <= 14 * 86400000,
         })), usageHistoryPartial: usage?.usageHistoryPartial ?? false,
@@ -90,9 +109,10 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
       const skillNames = skills && new Map(skills.map(({ name, displayName }) => [name, displayName || name]))
       const names = (ids, catalog) => !catalog && ids.length ? null : ids.map(id => catalog.get(id)).filter(name => typeof name === 'string' && name.length)
       const count = id => usage ? usage.counts.get(id) ?? 0 : null
+      const attributed = await withAuthorIdentity(cards.map(card => ({ ...card, author: username })))
       return sendJson(res, 200, {
-        agents: cards.map(({ connectorIds = [], skillIds = [], knowledgeBaseIds = [], ...card }) => ({
-          ...card, author: username, usageCount: count(card.id),
+        agents: attributed.map(({ connectorIds = [], skillIds = [], knowledgeBaseIds = [], ...card }) => ({
+          ...card, usageCount: count(card.id),
           resources: { connectors: names(connectorIds, connectorNames), skills: names(skillIds, skillNames), knowledgeBaseIds },
         })),
         presetUsageCount: count(''), usageHistoryPartial: usage?.usageHistoryPartial ?? false,
@@ -147,7 +167,8 @@ export function createAgentRoutes({ agents, config, users, mcp, diagnostics, run
       if (agentId.startsWith('market_')) {
         const card = (await agents.listMarket()).find(row => row.id === agentId)
         if (!card || (version && Number(version) !== card.currentVersion)) throw Errors.notFound('市场版本不存在')
-        return sendJson(res, 200, { agent: marketSummary(card) })
+        const [attributed] = await withAuthorIdentity([marketSummary(card)])
+        return sendJson(res, 200, { agent: attributed })
       }
       const found = await agents.get({ username: subject.username, agentId, version })
       if (!found) throw Errors.notFound('agent 不存在')

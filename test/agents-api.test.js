@@ -317,7 +317,8 @@ describe('版本与乐观锁', () => {
     assert.deepEqual(card, {
       id: created.body.agent.id, name: '助手', description: 'edited', archived: false,
       createdAt: created.body.agent.createdAt, updatedAt: update.body.agent.updatedAt, currentVersion: 2,
-      domain, tags, taskExample: 'first', connectorCount: 1, author: 'u1', usageCount: null,
+      domain, tags, taskExample: 'first', connectorCount: 1, author: 'u1',
+      authorIdentity: { id: 'u1', displayName: '未知用户', avatarUrl: '' }, usageCount: null,
       resources: { connectors: ['Docs'], skills: [], knowledgeBaseIds: ['private kb'] },
     })
     assert.deepEqual((await api.get('/v1/agents', 'u2')).body.agents, [])

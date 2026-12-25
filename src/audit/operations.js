@@ -31,8 +31,8 @@ import { sanitizeFields } from './sanitize.js'
 import { normalizePage } from './query.js'
 
 /** 对象类型与动作的白名单。与前端契约一一对应，拼错要当场发现 */
-export const OBJECT_TYPES = ['account', 'account_role', 'account_status', 'account_group', 'group_quota']
-export const ACTIONS = ['role_change', 'disable', 'enable', 'group_change', 'quota_change']
+export const OBJECT_TYPES = ['account', 'account_profile', 'account_role', 'account_status', 'account_group', 'group_quota']
+export const ACTIONS = ['profile_change', 'role_change', 'disable', 'enable', 'group_change', 'quota_change']
 
 /** 一列最多多长（与 schema.prisma 的 @db.VarChar 对齐） */
 const WIDTH = { operatorId: 64, operatorName: 128, objectType: 32, objectId: 128, objectName: 255, action: 32, result: 16 }

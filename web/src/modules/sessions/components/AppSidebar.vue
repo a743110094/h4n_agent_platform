@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
 import {
@@ -287,7 +288,7 @@ function onDevUsernameChange(event) {
             title="我的账号 / 修改密码"
             @click="togglePanel('account')"
           >
-            <AppIcon name="user" :size="14" />{{ identityName() }}
+            <UserIdentity :user="state.account" :fallback="identityName()" />
             <span v-if="isAdmin()" class="admin-dot" title="管理员" />
           </button>
           <button type="button" class="icon-btn" title="退出登录" @click="logout">
@@ -295,7 +296,7 @@ function onDevUsernameChange(event) {
           </button>
         </template>
         <span v-else-if="identityName()" class="identity-name">
-          <AppIcon name="user" :size="14" />{{ identityName() }}
+          <UserIdentity :user="state.account" :fallback="identityName()" />
         </span>
         <span v-else />
 

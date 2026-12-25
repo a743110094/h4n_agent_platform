@@ -43,6 +43,18 @@ export const SCHEMA = [
     required: false, secret: false, description: '用哪个 claim 作为显示昵称（留空＝不映射；Keycloak 只填姓名时用 name）',
   },
   {
+    module: 'auth', code: 'auth.oidc.full_name_claim', type: 'string', default: 'name',
+    required: false, secret: false, description: '用哪个 claim 作为姓名（留空＝不映射）',
+  },
+  {
+    module: 'auth', code: 'auth.oidc.phone_claim', type: 'string', default: 'phone_number',
+    required: false, secret: false, description: '用哪个 claim 作为手机号（留空＝不映射）',
+  },
+  {
+    module: 'auth', code: 'auth.oidc.avatar_claim', type: 'string', default: 'picture',
+    required: false, secret: false, description: '用哪个 claim 作为头像地址（留空＝不映射）',
+  },
+  {
     module: 'auth', code: 'auth.oidc.id_claim', type: 'string', default: 'sub',
     required: false, secret: false, description: '用哪个 claim 作为外部用户 ID（默认 sub，留空＝不映射）',
   },
