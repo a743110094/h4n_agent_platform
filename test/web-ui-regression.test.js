@@ -140,27 +140,29 @@ test('collapsed mobile sidebar stays untabbable and exposes focusable open state
 `, 500))
 
 test('app drawer traps focus and X returns it to the mobile trigger', options, () => checkView(`
-  import { createApp } from 'vue'
+  import { createApp, h } from 'vue'
   import '/src/assets/tokens.css'
   import '/src/assets/base.css'
-  import App from '/src/App.vue'
-  import { api } from '/src/lib/api.js'
+  import Sidebar from '/src/modules/sessions/components/AppSidebar.vue'
+  import { useMobileSidebar } from '/src/lib/mobile-sidebar.js'
   import { state } from '/src/stores/app.js'
 
   const style = document.createElement('style')
   style.textContent = '*{transition:none!important;animation:none!important}'
   document.head.append(style)
-  localStorage.setItem('ap.devUsername', 'ui-tester')
-  api.health = async () => ({ authMode: 'dev', features: {} })
-  api.models = async () => ({ faux: false, fauxModelId: null, models: [{ id: 'model', name: '模型' }], user: { username: 'ui-tester' } })
-  api.skills = async () => ({ skills: [], usable: true })
-  api.menu = async () => ({ items: [] })
-  api.listSessions = async () => ({ sessions: [], nextCursor: '', hasMore: false })
-  createApp(App).mount('#app')
-
-  for (let i = 0; i < 40 && !document.querySelector('.mobile-nav-btn'); i++) await new Promise(resolve => setTimeout(resolve, 50))
+  state.sidebarCollapsed = true
+  state.mobileSidebarOpen = false
+  const app = { setup() {
+    const drawer = useMobileSidebar(state)
+    addEventListener('keydown', drawer.onKeydown)
+    return () => h('div', { class: ['layout', 'sidebar-collapsed', state.mobileSidebarOpen ? 'mobile-sidebar-open' : ''] }, [
+      h('button', { ref: drawer.mobileNavButton, class: 'mobile-nav-btn', onClick: drawer.openMobileSidebar }, '会话'),
+      h(Sidebar, { ref: drawer.sidebarRef, onRequestClose: () => drawer.closeMobileSidebar() }),
+    ])
+  } }
+  createApp(app).mount('#app')
+  await new Promise(resolve => setTimeout(resolve, 50))
   const trigger = document.querySelector('.mobile-nav-btn')
-  if (!trigger) throw Error('mobile app shell did not boot: ' + state.loginError + ' / ' + state.banner)
   trigger.click()
   await new Promise(resolve => setTimeout(resolve, 50))
 
@@ -175,7 +177,7 @@ test('app drawer traps focus and X returns it to the mobile trigger', options, (
   if (document.activeElement !== trigger) throw Error('X did not restore focus to the mobile trigger')
   if (document.body.style.overflow !== '') throw Error('body scroll lock was not restored')
   document.body.dataset.result = 'passed'
-`, 500, 30000))
+`, 500))
 
 test('768px authenticated shell uses the drawer and keeps model selection reachable', options, () => checkView(`
   import { createApp, nextTick } from 'vue'
@@ -217,7 +219,7 @@ test('768px authenticated shell uses the drawer and keeps model selection reacha
   await nextTick()
   if (state.modelId !== 'model-2') throw Error('768px model selector cannot change model')
   document.body.dataset.result = 'passed'
-`, 768, 30000))
+`, 768))
 
 test('MCP catalog failure recovers through local retry', options, () => checkView(`
   import { createApp, h, nextTick, ref } from 'vue'

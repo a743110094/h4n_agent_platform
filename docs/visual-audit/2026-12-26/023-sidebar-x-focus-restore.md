@@ -15,4 +15,4 @@ Esc 和遮罩通过外壳统一关闭抽屉并恢复焦点，但侧栏 X 直接�
 
 ## 验证
 
-新增 App 级 Chrome 用例：打开抽屉后点击 X，断言抽屉关闭、`body.style.overflow` 恢复、焦点回到 `.mobile-nav-btn`；同时覆盖 Shift+Tab 焦点不逃逸。
+新增外壳控制器 Chrome 用例，使用与 `App.vue` 相同的 `useMobileSidebar` 和真实 `AppSidebar`：打开抽屉后点击 X，断言抽屉关闭、`body.style.overflow` 恢复、焦点回到 `.mobile-nav-btn`；同时覆盖 Shift+Tab 焦点不逃逸。
