@@ -156,7 +156,7 @@ export function collapseCodemodeTraces(items) {
   let run = []
   const flush = () => {
     if (!run.length) return
-    if (run.some((item) => item.kind === 'tool')) out.push(codemodeTrace(run))
+    if (run.filter((item) => item.kind === 'tool').length > 1) out.push(codemodeTrace(run))
     else out.push(...run)
     run = []
   }
