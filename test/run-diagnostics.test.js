@@ -81,7 +81,14 @@ test('session page counts events per run, limited to the page and its owner', as
   const client = {
     $queryRaw: async () => [{ runs: '3', covered: '2', input: '3', output: '5', cacheRead: '7' }],
     $transaction: async ops => Promise.all(ops),
-    cloudTaskRun: { findMany: async ({ where }) => runs.filter(r => r.username === where.username && r.sessionKey === where.sessionKey).map(r => ({ runId: r.runId, startedAt: r.startedAt, status: r.status, modelId: null })) },
+    cloudTaskRun: {
+      findMany: async ({ where }) => runs.filter(r => r.username === where.username && r.sessionKey === where.sessionKey).map(r => ({ runId: r.runId, startedAt: r.startedAt, status: r.status, modelId: null })),
+      findFirst: async ({ where }) => {
+        const latest = runs.filter(r => r.username === where.username && r.sessionKey === where.sessionKey)
+          .sort((a, b) => b.startedAt - a.startedAt || b.runId.localeCompare(a.runId))[0]
+        return latest ? { runId: latest.runId, startedAt: latest.startedAt, status: latest.status, modelId: null } : null
+      },
+    },
     cloudSessionEntry: { findMany: async () => [] },
     runEvent: { groupBy: async ({ where }) => {
       groupWhere = where
@@ -90,10 +97,11 @@ test('session page counts events per run, limited to the page and its owner', as
       return Object.entries(counts).flatMap(([runId, byType]) => Object.entries(byType).map(([eventType, n]) => ({ runId, eventType, _count: { _all: n } })))
     } },
   }
-  const page = await createRunDiagnostics(client, console).session('alice', 's', new URLSearchParams({ limit: '3' }))
-  assert.deepEqual(page.runs.map(r => r.runId), ['r1', 'r2', 'r3'])
+  const page = await createRunDiagnostics(client, console).session('alice', 's', new URLSearchParams({ limit: '2' }))
+  assert.deepEqual(page.runs.map(r => r.runId), ['r1', 'r2'])
+  assert.equal(page.latestRun.runId, 'r3')
   assert.deepEqual(page.eventCounts, { r1: { tool_call: 2, usage: 1 }, r2: { error: 1 } })
   assert.equal(page.eventCounts.r3, undefined)
-  assert.deepEqual(groupWhere.runId.in, ['r1', 'r2', 'r3'])
+  assert.deepEqual(groupWhere.runId.in, ['r1', 'r2'])
   assert.ok(!JSON.stringify(page.eventCounts).includes('other'))
 })

@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
@@ -18,6 +18,15 @@ const others = computed(() => state.sessions.filter((s) => !s.pinned))
 
 const devMode = computed(() => state.health?.authMode === 'dev')
 const passwordMode = computed(() => state.health?.authMode === 'password')
+const closeButton = ref(null)
+const emit = defineEmits(['request-close'])
+
+defineExpose({ focusInitial: () => closeButton.value?.focus() })
+
+function closeSidebar() {
+  if (window.matchMedia('(max-width: 1008px)').matches) emit('request-close')
+  else state.sidebarCollapsed = true
+}
 
 async function onProjectChange(event) {
   const value = event.target.value
@@ -72,7 +81,14 @@ function onDevUsernameChange(event) {
 </script>
 
 <template>
-  <aside class="sidebar">
+  <aside
+    id="app-sidebar"
+    class="sidebar"
+    tabindex="-1"
+    aria-label="会话列表"
+    :role="state.mobileSidebarOpen ? 'dialog' : null"
+    :aria-modal="state.mobileSidebarOpen ? 'true' : null"
+  >
     <div class="brand">
       <div class="brand-lockup">
         <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
@@ -82,7 +98,14 @@ function onDevUsernameChange(event) {
         只负责**收起**。收起之后整条侧栏（连同这个按钮）都不在了，
         展开的入口在正文区顶栏 —— 见下面样式里那段说明。
       -->
-      <button type="button" class="icon-btn" title="收起会话列表" @click="state.sidebarCollapsed = true">
+      <button
+        ref="closeButton"
+        type="button"
+        class="icon-btn"
+        :title="state.mobileSidebarOpen ? '关闭会话列表' : '收起会话列表'"
+        :aria-label="state.mobileSidebarOpen ? '关闭会话列表' : '收起会话列表'"
+        @click="closeSidebar"
+      >
         <AppIcon name="panel-close" :size="17" />
       </button>
     </div>
@@ -331,6 +354,66 @@ function onDevUsernameChange(event) {
   min-width: calc(var(--sidebar-w) - 16px);
 }
 @media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}
+
+/*
+  移动端把侧栏改成覆盖式抽屉。桌面端保留原来的固定列和手动收起行为；
+  手机上没有理由让 272px 的导航永久吃掉正文宽度。
+*/
+@media (max-width: 1008px) {
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 80;
+    width: min(86vw, 320px);
+    max-width: 320px;
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
+    border-right: 1px solid var(--border);
+    box-shadow: 18px 0 44px -30px rgb(0 0 0 / 0.72);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transform: translateX(-100%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.2s ease, visibility 0.2s ease;
+  }
+  .sidebar > * {
+    min-width: 0;
+  }
+  /* 如果用户先在桌面收起过侧栏，进入手机宽度时仍要允许抽屉展开。 */
+  .layout.sidebar-collapsed .sidebar {
+    width: min(86vw, 320px);
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
+    border-right: 1px solid var(--border);
+  }
+  .layout.sidebar-collapsed .sidebar > * {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .layout.mobile-sidebar-open .sidebar {
+    transform: none;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .layout.mobile-sidebar-open .sidebar > * {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 1008px) and (prefers-reduced-motion: reduce) {
   .sidebar {
     transition: none;
   }

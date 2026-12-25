@@ -9,8 +9,11 @@
  * 三层外壳，从外到内：
  *   访客（分享页 / 未登录的市场页）→ 登录框 → 管理台（整窗口）→ 侧栏 + 正文 + 抽屉
  */
-import { computed, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { installPortalNavigation } from '@/lib/portal-navigation.js'
+import AppIcon from '@/components/AppIcon.vue'
+import { platformName } from '@/lib/platform.js'
+import { useMobileSidebar } from '@/lib/mobile-sidebar.js'
 
 // 页面：与 lib/route.js 里那几条地址一一对应
 import AdminPage from '@/pages/AdminPage.vue'
@@ -77,6 +80,20 @@ const booting = computed(() => authUnknown())
  */
 const visitor = route.name === 'share' || (route.name === 'market' && !hasStoredIdentity())
 const embed = state.embed
+const {
+  sidebarRef, mobileNavButton, openMobileSidebar, closeMobileSidebar, onKeydown: onMobileSidebarKeydown,
+} = useMobileSidebar(state)
+
+// 移动端抽屉只在当前上下文内有效：换会话、切项目、打开抽屉或切换页面后都应收起。
+watch(
+  [() => state.view, () => state.activeKey, () => state.projectId, () => state.panel],
+  () => closeMobileSidebar(),
+)
+
+const desktopViewport = window.matchMedia('(min-width: 1009px)')
+function onViewportModeChange(event) {
+  if (event.matches) closeMobileSidebar(false)
+}
 
 onMounted(() => {
   if (!visitor && !connectorPreview) boot()
@@ -87,9 +104,10 @@ onMounted(() => {
  * 优先级是「关面板 → 停止本轮」—— 面板开着时 Esc 关面板，是所有界面的共同预期。
  */
 function onKeydown(event) {
-  if (event.key !== 'Escape') return
-  // 询问框自己处理 Esc（要兑现那个 Promise），这里不能抢在它前面把面板关掉
+  // 询问框自己处理 Tab/Esc（要兑现那个 Promise），不能抢在它前面操作抽屉。
   if (dialog.open) return
+  if (onMobileSidebarKeydown(event)) return
+  if (event.key !== 'Escape') return
   if (state.wizardOpen) { closeWizard(); return }
   if (state.lightbox) { state.lightbox = ''; return }
   if (state.panel) { state.panel = ''; return }
@@ -111,12 +129,14 @@ function onBeforeUnload() {
 
 let stopPortalNavigation
 onMounted(() => {
+  desktopViewport.addEventListener('change', onViewportModeChange)
   if (visitor || connectorPreview) return
   stopPortalNavigation = installPortalNavigation(state)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
 onBeforeUnmount(() => {
+  desktopViewport.removeEventListener('change', onViewportModeChange)
   stopPortalNavigation?.()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -151,20 +171,47 @@ onBeforeUnmount(() => {
     <AppDialog />
   </div>
 
-  <div v-else class="layout" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, embed }">
-    <AppSidebar v-if="!embed" :inert="connectorPreview" />
-    <!--
-      作品库**替换**主区域而不是盖在上面：它是与对话并列的一个去处，
-      不是对话的一个弹层。会话列表留着，方便从库里跳回某条对话。
-    -->
-    <ArtifactsPage v-if="state.view === 'artifacts'" />
-    <MarketPage v-else-if="state.view === 'market'" />
-    <ConnectorsPage v-else-if="state.view === 'connectors'" :key="`${state.account?.username}:${state.account?.role}`" :standalone-preview="connectorPreview" />
-    <MemoryPage v-else-if="state.view === 'memory'" />
-    <CronPage v-else-if="state.view === 'cron'" />
-    <SkillsPage v-else-if="state.view === 'skills'" />
-    <AgentsPage v-else-if="state.view === 'agents'" />
-    <ChatPage v-else />
+  <div v-else class="layout" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-sidebar-open': state.mobileSidebarOpen, embed }">
+    <button
+      v-if="!embed && state.mobileSidebarOpen"
+      type="button"
+      class="nav-backdrop"
+      tabindex="-1"
+      aria-label="关闭会话列表"
+      @click="closeMobileSidebar()"
+    />
+    <AppSidebar v-if="!embed" ref="sidebarRef" :inert="connectorPreview" @request-close="closeMobileSidebar()" />
+
+    <div class="workspace" :inert="state.mobileSidebarOpen">
+      <header v-if="!embed" class="mobile-bar">
+        <button
+          ref="mobileNavButton"
+          type="button"
+          class="mobile-nav-btn"
+          aria-label="打开会话列表"
+          aria-controls="app-sidebar"
+          :aria-expanded="state.mobileSidebarOpen"
+          @click="openMobileSidebar"
+        >
+          <AppIcon name="panel-open" :size="17" />
+          <span>会话</span>
+        </button>
+        <span class="mobile-platform">{{ platformName }}</span>
+      </header>
+
+      <!--
+        作品库**替换**主区域而不是盖在上面：它是与对话并列的一个去处，
+        不是对话的一个弹层。会话列表留着，方便从库里跳回某条对话。
+      -->
+      <ArtifactsPage v-if="state.view === 'artifacts'" />
+      <MarketPage v-else-if="state.view === 'market'" />
+      <ConnectorsPage v-else-if="state.view === 'connectors'" :key="`${state.account?.username}:${state.account?.role}`" :standalone-preview="connectorPreview" />
+      <MemoryPage v-else-if="state.view === 'memory'" />
+      <CronPage v-else-if="state.view === 'cron'" />
+      <SkillsPage v-else-if="state.view === 'skills'" />
+      <AgentsPage v-else-if="state.view === 'agents'" />
+      <ChatPage v-else />
+    </div>
 
     <ProjectPanel v-if="!embed && state.panel === 'project'" />
     <AccountPanel v-else-if="!embed && state.panel === 'account'" />
@@ -192,5 +239,71 @@ onBeforeUnmount(() => {
   height: 100dvh;
   overflow: hidden;
   background: var(--background);
+}
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.workspace > main {
+  flex: 1;
+  min-height: 0;
+}
+
+.mobile-bar,
+.nav-backdrop {
+  display: none;
+}
+
+@media (max-width: 1008px) {
+  .mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 calc(46px + env(safe-area-inset-top));
+    min-width: 0;
+    padding:
+      env(safe-area-inset-top)
+      max(10px, env(safe-area-inset-right))
+      0
+      max(10px, env(safe-area-inset-left));
+    border-bottom: 1px solid var(--border);
+    background: var(--background);
+  }
+  .mobile-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mobile-platform {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 75;
+    padding: 0;
+    border: 0;
+    background: rgb(0 0 0 / 0.48);
+  }
 }
 </style>

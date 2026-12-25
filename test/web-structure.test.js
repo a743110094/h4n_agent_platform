@@ -86,4 +86,19 @@ describe('前端目录约定', () => {
       'pages/SkillsPage.vue',
     ])
   })
+
+  test('移动抽屉源码保留模态语义、焦点循环和背景滚动锁契约', async () => {
+    const app = await readFile(path.join(SRC, 'App.vue'), 'utf8')
+    const sidebar = await readFile(path.join(SRC, 'modules/sessions/components/AppSidebar.vue'), 'utf8')
+    const drawer = await readFile(path.join(SRC, 'lib/mobile-sidebar.js'), 'utf8')
+    assert.match(drawer, /trapMobileSidebarFocus/)
+    assert.match(drawer, /mobileNavButton\.value\?\.focus\(\)/)
+    assert.match(drawer, /document\.body\.style\.overflow = 'hidden'/)
+    assert.match(app, /useMobileSidebar\(state\)/)
+    assert.match(app, /tabindex="-1"/)
+    assert.match(sidebar, /:role="state\.mobileSidebarOpen \? 'dialog' : null"/)
+    assert.match(sidebar, /:aria-modal="state\.mobileSidebarOpen \? 'true' : null"/)
+    assert.match(sidebar, /defineExpose\(\{ focusInitial:/)
+    assert.match(sidebar, /\.layout\.mobile-sidebar-open \.sidebar > \*/)
+  })
 })

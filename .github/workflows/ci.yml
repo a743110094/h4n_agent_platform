@@ -78,6 +78,14 @@ jobs:
       # 测试碰"的规矩，而这条规矩没人看得见，下次照样踩。
       - run: npm ci --prefix web
 
+      # 真实浏览器用例在本地没有 CHROME_BIN 时会 skip；CI runner 自带 Chrome，
+      # 这里显式找到它，避免响应式和焦点回归又被静默跳过。
+      - name: 定位浏览器
+        run: |
+          BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          test -n "$BIN"
+          echo "CHROME_BIN=$BIN" >> "$GITHUB_ENV"
+
       # 隔离契约的静态校验。它排在测试**之前**：这条一旦破了，
       # 下面那些用例即使全绿也说明不了什么（见 scripts/check-isolation-rules.js）。
       - name: 隔离契约自检
