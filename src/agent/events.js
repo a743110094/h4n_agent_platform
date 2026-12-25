@@ -7,10 +7,11 @@
  */
 import { describeStop } from '../stop-reason.js'
 import { validateInteraction } from '../../shared/genui/fields.js'
+import { validateAskInteraction } from '../../shared/ask/questions.js'
 
 export const CLIENT_EVENTS = [
   'run_start', 'model', 'thinking', 'text', 'text_end', 'tool_call', 'tool_result',
-  'genui', 'retry', 'compaction', 'usage', 'final', 'error',
+  'genui', 'ask', 'retry', 'compaction', 'usage', 'final', 'error',
 ]
 
 function assistantParts(message, type, field = 'text') {
@@ -237,6 +238,12 @@ export function toClientFrames(event, emit, chunkers = null) {
        */
       const genui = event.result?.details?.genui
       if (genui && validateInteraction(genui).ok) emit('genui', genui)
+      /**
+       * 主动提问：与 GenUI 同一套规矩 —— 载荷只从 details 取，形状不合契约直接丢弃。
+       * 提问条贴在输入框上方，与消息流里的表单卡片不是一回事，帧类型也分开。
+       */
+      const ask = event.result?.details?.ask
+      if (ask && validateAskInteraction(ask).ok) emit('ask', ask)
       return emit('tool_result', {
         toolCallId: event.toolCallId,
         toolName: event.toolName,

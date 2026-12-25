@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import WelcomeHero from '@/components/WelcomeHero.vue'
 import { chatWelcomeDesign } from '@/lib/chat-welcome.js'
 import AssistantMessage from '@/modules/chat/components/AssistantMessage.vue'
+import AskQuestionPanel from '@/modules/ask/AskQuestionPanel.vue'
 import ChatComposer from '@/modules/chat/components/ChatComposer.vue'
 import FilePreview from '@/modules/chat/components/FilePreview.vue'
 import UserMessage from '@/modules/chat/components/UserMessage.vue'
@@ -23,6 +24,28 @@ const previewFile = ref(null)
 const copiedDebug = ref(false)
 
 const turns = computed(() => (state.live ? [...state.turns, state.live] : state.turns))
+
+/**
+ * 待回答的提问：**贴在输入框正上方**的那一条。
+ *
+ * 取最近一个**仍在 pending** 的提问块。模型一次只等一个答案，但刷新/重连后
+ * 可能留下一条已提交/已跳过的提问块盖住更早还没答的——已处理的不该挡路，
+ * 继续往前找还在 pending 的。
+ *
+ * 运行中（state.live）不展示：那一轮还在跑，提问条只是模型刚问出来、
+ * 还没等用户答 —— 让它跟转圈动画抢位置只会让人以为卡住了。
+ */
+const pendingAsk = computed(() => {
+  if (state.live) return null
+  for (let i = state.turns.length - 1; i >= 0; i -= 1) {
+    const blocks = state.turns[i]?.blocks || []
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const block = blocks[j]
+      if (block?.type === 'ask' && block.status === 'pending') return block
+    }
+  }
+  return null
+})
 
 // 超窗卡回滚会在头部补轮次；历史不一定有 runId，按轮对象保留组件和草稿。
 const turnKeys = new WeakMap()
@@ -287,7 +310,16 @@ function usePrompt(prompt) {
     <div v-if="targetUnavailable()" class="banner" role="alert">
       {{ targetUnavailable() }}
     </div>
-    <ChatComposer v-else @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+    <!--
+      提问条贴在输入框**正上方**：提问的语义是「我现在卡住了，你选一个」，
+      它是下一步的入口，放在这儿用户答完直接继续说话，视线不用来回跳。
+      提问条与输入框**同时存在**（答完接着打字，不用在两条之间切）；
+      只有 banner（会话目标不可用）显示时，两者都不渲染。
+    -->
+    <template v-else>
+      <AskQuestionPanel v-if="pendingAsk" :block="pendingAsk" />
+      <ChatComposer @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+    </template>
 
     <FilePreview v-if="previewFile" :file="previewFile" @close="previewFile = null" />
   </main>

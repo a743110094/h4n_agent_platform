@@ -19,6 +19,9 @@ import { FAUX_API } from '../credentials/broker.js'
 import { buildApTools } from '../tools/index.js'
 import { genuiEnabledFor } from '../genui/flag.js'
 import { encodeGenuiControl } from '../sessions/transcript.js'
+import { encodeAskControl } from '../sessions/ask-transcript.js'
+import { validateAskAnswers } from '../../shared/ask/questions.js'
+import { askUserQuestionSystemPrompt } from '../genui/ask-prompt.js'
 import { validateValues } from '../../shared/genui/fields.js'
 import { genuiSystemPrompt } from '../genui/prompt.js'
 import { resolveSkillUiSchema } from '../genui/skills.js'
@@ -36,6 +39,7 @@ export const GENUI_HTTP_STATUS = {
   schema_changed: 409,
   forbidden: 403,
   genui_disabled: 400,
+  ask_disabled: 400,
   skill_unavailable: 409,
   run_busy: 429,
 }
@@ -287,11 +291,12 @@ export function createRunService({
    * 置为 invalidated，因为旧表单已经对不上当前技能定义）：
    *   1. 开关（关掉后 genuiAnswer 明确拒绝，不做任何事）
    *   2. 交互存在且属于这个 username + sessionKey（跨用户/跨会话 404 语义）
-   *   3. 尚未消费（pending）—— 已提交/已取消 → interaction_consumed
-   *   4. kind=skill-params：重查当前技能状态（最终合并 + 启用 + agent 白名单），
+   *   3. kind 隔离：ask-question 记录走 askAnswer 通道，这里拒绝（防止用表单协议消费提问）
+   *   4. 尚未消费（pending）—— 已提交/已取消 → interaction_consumed
+   *   5. kind=skill-params：重查当前技能状态（最终合并 + 启用 + agent 白名单），
    *      技能消失/停用 → skill_unavailable；schema 或技能内容 hash 变了 → schema_changed
-   *   5. 提交：按**存储的** fields 校验 values（不套用新 schema）；失败 → invalid_values（可修复）
-   *   6. 原子消费（map.update 行锁，并发最多一次）
+   *   6. 提交：按**存储的** fields 校验 values（不套用新 schema）；失败 → invalid_values（可修复）
+   *   7. 原子消费（map.update 行锁，并发最多一次）
    */
   async function resolveGenuiAnswer({ username, sessionKey, answer, logger: runLogger }) {
     if (!genuiEnabledFor(config, username) || !genuiStore) {
@@ -303,6 +308,11 @@ export function createRunService({
     const record = await genuiStore.get({ username, interactionId })
     if (!record) throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
     if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该交互不属于这个会话')
+    // 提问（kind=ask-question）与表单共用存储，但校验形状不同：跨协议提交会在
+    // 这里被拒掉，而不是被 validateValues(undefined, …) 的「空校验通过」放过去
+    if (record.kind === 'ask-question') {
+      throw new GenuiRejection('invalid_values', '该交互是主动提问，不能用 genuiAnswer 提交')
+    }
     if (record.status !== 'pending') {
       if (record.reservedUntil) throw new GenuiRejection('run_busy', '表单状态未确认，请稍后刷新会话', { status: 409 })
       throw new GenuiRejection('interaction_consumed', `该表单已${record.status === 'cancelled' ? '取消' : '提交'}，不能重复操作`, { status: 409 })
@@ -372,6 +382,80 @@ export function createRunService({
       ? { interactionId, cancelled: true }
       : { interactionId, values: consumed.record.values }
     return { promptText: encodeGenuiControl(control), record: consumed.record }
+  }
+
+  /**
+   * 解析并消费一条 askAnswer（回答或跳过），返回要交给模型的本轮用户消息。
+   *
+   * 校验顺序与 GenUI 同构，只是载荷换成 questions/answers：
+   *   1. 开关（关掉后明确拒绝，不做任何事）
+   *   2. 提问存在且属于这个 username + sessionKey（跨用户 404 语义）
+   *   3. kind 隔离：只有 ask-question 记录能走本通道（防止用提问协议消费表单）
+   *   4. 尚未消费（pending）
+   *   5. 答案按**存储的** questions 校验（不套用新 schema）
+   *   6. 准入 + 配额
+   *   7. 原子消费（并发最多一次）
+   */
+  async function resolveAskAnswer({ username, sessionKey, answer }) {
+    if (!genuiEnabledFor(config, username) || !genuiStore) {
+      throw new GenuiRejection('ask_disabled', '当前部署未启用主动提问')
+    }
+    const interactionId = answer?.interactionId
+    if (typeof interactionId !== 'string') throw new GenuiRejection('invalid_values', 'interactionId 必须是字符串')
+    if (!interactionId) throw new GenuiRejection('interaction_not_found', '缺少 interactionId')
+    const record = await genuiStore.get({ username, interactionId })
+    if (!record) throw new GenuiRejection('interaction_not_found', '提问不存在或不属于你')
+    if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该提问不属于这个会话')
+    // 与 resolveGenuiAnswer 对称：表单类记录（clarification / skill-params /
+    // artifact-config）不能用 askAnswer 作答或取消
+    if (record.kind !== 'ask-question') {
+      throw new GenuiRejection('invalid_values', '该交互不是主动提问，不能用 askAnswer 作答')
+    }
+    if (record.status !== 'pending') {
+      if (record.reservedUntil) throw new GenuiRejection('run_busy', '提问状态未确认，请稍后刷新会话', { status: 409 })
+      throw new GenuiRejection('interaction_consumed', `该提问已${record.status === 'cancelled' ? '跳过' : '回答'}，不能重复操作`, { status: 409 })
+    }
+
+    const cancelled = answer?.cancelled === true
+    if (cancelled && answer?.answers !== undefined) {
+      throw new GenuiRejection('invalid_values', '跳过时不能同时提交答案')
+    }
+
+    let answers
+    if (!cancelled) {
+      const checked = validateAskAnswers(record.questions || [], answer?.answers)
+      if (!checked.ok) {
+        throw new GenuiRejection('invalid_values', '提交的回答不符合题目要求', { fieldErrors: checked.fieldErrors })
+      }
+      answers = checked.answers
+    }
+
+    assertRunAdmission(username)
+    if (quota?.enabled) {
+      try {
+        await quota.assert(username)
+      } catch (error) {
+        if (error.status !== 429) throw error
+        throw new GenuiRejection('run_busy', error.message)
+      }
+    }
+
+    const consumed = await genuiStore.consume({
+      username, interactionId, sessionKey,
+      reservedUntil: Date.now() + ((config.runtime?.configSnapshot() ?? config).limits.runTimeoutMs || 600000),
+      action: cancelled ? 'cancel' : 'submit',
+      ...(cancelled ? {} : { values: answers }),
+    })
+    if (!consumed.ok) {
+      if (consumed.code === 'interaction_not_found') throw new GenuiRejection('interaction_not_found', '提问不存在或不属于你')
+      if (consumed.code === 'run_busy') throw new GenuiRejection('run_busy', '提问状态未确认，请稍后刷新会话', { status: 409 })
+      throw new GenuiRejection('interaction_consumed', '该提问已被处理，不能重复操作')
+    }
+
+    const control = cancelled
+      ? { interactionId, cancelled: true }
+      : { interactionId, answers: consumed.record.values }
+    return { promptText: encodeAskControl(control), record: consumed.record }
   }
 
   /**
@@ -451,6 +535,43 @@ export function createRunService({
      * 这里仅指 HTTP 层的回滚；启动后、保存前的失败由 execute 自行退回。
      */
     async releaseGenuiAnswer({ subject, sessionKey = 'main', interactionId, consumedBy }) {
+      return genuiStore.revertConsumption({ username: subject.username, interactionId, sessionKey, consumedBy })
+    },
+
+    /**
+     * 接受一条提问的回答/跳过（HTTP 层在开 SSE 之前调它，校验失败回正经的 4xx）。
+     *
+     * 语义与 acceptGenuiAnswer 完全一致：成功返回 `{prompt, interactionId, consumedBy}`，
+     * prompt 是要交给 execute 的本轮用户消息（`{"askAnswer":{...}}`）。
+     */
+    async acceptAskAnswer({ subject, sessionKey = 'main', answer }) {
+      const { username } = subject
+      const runLogger = logger.child({ username, sessionKey, op: 'ask' })
+      try {
+        const resolved = await resolveAskAnswer({ username, sessionKey, answer, logger: runLogger })
+        return {
+          prompt: resolved.promptText,
+          interactionId: answer?.interactionId,
+          status: resolved.record.status,
+          consumedBy: resolved.record.consumedBy,
+        }
+      } catch (error) {
+        if (error instanceof GenuiRejection) {
+          throw new AppError(error.message, {
+            code: error.code,
+            status: error.httpStatus,
+            details: {
+              code: error.code,
+              ...(Object.keys(error.fieldErrors || {}).length ? { fieldErrors: error.fieldErrors } : {}),
+            },
+          })
+        }
+        throw error
+      }
+    },
+
+    /** 提交后在跑起来之前被拒（准入失败）时把提问退回 pending，允许重试 */
+    async releaseAskAnswer({ subject, sessionKey = 'main', interactionId, consumedBy }) {
       return genuiStore.revertConsumption({ username: subject.username, interactionId, sessionKey, consumedBy })
     },
 
@@ -659,6 +780,18 @@ export function createRunService({
           ? genuiConfig
           : { enabled: false }
 
+        /**
+         * 主动提问：与 GenUI 共用同一个灰度开关，但**定时任务不注册** ——
+         * 定时任务触发时没有人坐在输入框前（source=cron 是服务端自己造的 subject），
+         * 提了也只会被永远 pending 掉。
+         */
+        const askOn = genuiOn && subject.source !== 'cron'
+        const askConfig = {
+          enabled: askOn,
+          store: genuiStore,
+          onCreated: genuiConfig.onCreated,
+        }
+
         // 移植过来的 AP 工具：闭包里绑本 run 的上下文，凭据取不出来（见 src/tools/context.js）
         const { tools: apTools, skipped, hooks: toolHooks } = buildApTools({
           runId,
@@ -674,10 +807,13 @@ export function createRunService({
           // 作品挂在会话下，所以 sessionKey 必须一路带到工具上下文里
           sessionKey,
           genui: toolGenui,
+          ask: askConfig,
           config: {
             browserCookieDomains: config.sandbox?.browserCookieDomains || ['.xiaocaicai.com'],
             // 作品确认闸门也作用于 artifact 工具（genui 关掉时 undefined）
             genui: toolGenui,
+            // 主动提问工具的开关与 store（同一个 store，见 src/genui/store.js）
+            ask: askConfig,
             imageCapable: (model.input || []).includes('image'),
             // 预览 iframe 允许的外部源。工具描述要照着它告诉模型"能不能用 CDN"，
             // 说错了模型会产出一个在预览里必然白屏的页面
@@ -765,9 +901,14 @@ export function createRunService({
           skillLibsDir: config.skills.libsDir,
           skills: runSkills,
           agentPrompt: context.agent?.systemPrompt ? agentSystemPrompt(context.agent) : undefined,
-          contextPrompts: runTools.some(tool => tool.name === 'render_ui')
-            ? [...context.prompts, genuiSystemPrompt({ skills: runSkills.length > 0, artifacts: runTools.some(tool => tool.name === 'artifact') })]
-            : context.prompts,
+          contextPrompts: [
+            ...context.prompts,
+            ...(runTools.some(tool => tool.name === 'render_ui')
+              ? [genuiSystemPrompt({ skills: runSkills.length > 0, artifacts: runTools.some(tool => tool.name === 'artifact') })]
+              : []),
+            // 主动提问的说明段：只有这一轮真的注册了这个工具才注入
+            ...(runTools.some(tool => tool.name === 'ask_user_question') ? [askUserQuestionSystemPrompt()] : []),
+          ],
           workspace,
           /**
            * 一轮结束后要不要驻留沙盒（见 docs/SANDBOX-LIFECYCLE.md）。

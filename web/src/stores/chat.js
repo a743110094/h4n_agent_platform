@@ -18,7 +18,9 @@ import { resumeOffset } from '../lib/resume-offset.js'
 
 import { api, streamChat, resumeRun, ApiError } from '../lib/api.js'
 import { checkGenuiStatus, checkInteraction } from '../modules/genui/guard.js'
+import { checkAskStatus, checkAskPayload } from '../modules/ask/guard.js'
 import { sanitizeValuesForDisplay } from '../modules/genui/shared.js'
+import { sanitizeAnswersForDisplay as sanitizeAskAnswersForDisplay } from '../modules/ask/shared.js'
 import { formatTurnStats } from '../lib/format.js'
 import { toWire } from '../modules/chat/attachments.js'
 import { composeElementPrompt } from '../modules/artifacts/artifact-view.js'
@@ -420,6 +422,39 @@ async function driveRun({ start, runId = '', from = 0, isRejection = null }) {
             pushBlock(live, { ...data, type: 'genui' })
             break
           }
+          /**
+           * 提问（ask_user_question）。与 genui 帧走同一条路径（新发起与断线重连共用），
+           * 只把数据落到块上 —— 重放/重连永远不会自动提交。
+           *
+           * 提问条本身**不渲染在消息流里**（它贴在输入框上方，见 ChatPage.vue），
+           * 这里的块只是这次提问的载体：状态、题目、提交结果都挂在它身上。
+           */
+          case 'ask': {
+            const checked = checkAskPayload(data)
+            if (!checked.ok) {
+              pushBlock(live, { type: 'ask', invalid: true, status: 'invalidated', reason: checked.reason })
+              break
+            }
+            const lifecycle = checkAskStatus(data)
+            if (!lifecycle.ok) {
+              pushBlock(live, { type: 'ask', invalid: true, status: 'invalidated', reason: lifecycle.reason })
+              break
+            }
+            // 刷新后历史可能已包含这次提问。只允许 pending 前进，不能被旧帧复活。
+            if (runId) {
+              let prior
+              for (const turn of state.turns) {
+                prior = turn.blocks?.find((block) => block.type === 'ask' && block.interactionId === data.interactionId)
+                if (prior) break
+              }
+              if (prior) {
+                if (prior.status === 'pending' && !lifecycle.interactive) Object.assign(prior, data)
+                break
+              }
+            }
+            pushBlock(live, { ...data, type: 'ask' })
+            break
+          }
           default:
             break
         }
@@ -667,6 +702,107 @@ export function submitGenuiAnswer(block, values) {
 /** 取消表单（结构化控制项 `{interactionId, cancelled:true}`，随 transcript 回放） */
 export function cancelGenuiInteraction(block) {
   return answerGenui(block, { interactionId: block?.interactionId, cancelled: true })
+}
+
+/**
+ * 回答一次提问：`askAnswer` 走 `/v1/chat/stream`。
+ *
+ * 与表单提交的差别只在载荷（answers 而不是 values）与错误分类：
+ *   invalid_values  可修复 —— 按题目 id 返回 fieldErrors，提问条保持可编辑
+ *   其余            转只读失效（已被回答/跳过/不存在/无权）
+ *
+ * 成功后把这次提问置为 submitted；不往界面里塞一条"用户消息"（服务端 transcript
+ * 里的控制项由 toTurns 识别，不渲染成自然语言气泡）。
+ */
+async function answerAsk(block, answer) {
+  if (!block || block.status !== 'pending') {
+    return { ok: false, code: 'interaction_consumed', message: '该提问已处理，不能重复操作' }
+  }
+  if (state.live) {
+    return { ok: false, code: 'busy', message: '当前有一轮对话正在进行，请稍后再试' }
+  }
+  const owner = captureOwner()
+  const stillMine = () => isOwnerCurrent(owner) && block.status === 'pending'
+  const retry = () => ({ ok: false, code: 'busy', message: state.banner || '请确认会话与模型后重试' })
+  if (activeSend?.stillMine()) return retry()
+  const ticket = { owner, stillMine }
+  activeSend = ticket
+  let chosen
+  try {
+    chosen = await resolveModelForAction({ isCurrent: stillMine })
+    if (!chosen.ok || !stillMine() || activeSend !== ticket || state.live) return retry()
+  } finally {
+    if (activeSend === ticket) activeSend = null
+  }
+  const identity = currentModelIdentity()
+  if (!identity) return retry()
+  const key = owner.activeKey
+  const rejection = await driveRun({
+    start: (onFrame, signal) => streamChat(
+      {
+        prompt: '',
+        sessionKey: key,
+        identity,
+        model: chosen.modelId,
+        projectId: owner.projectId,
+        agentId: owner.agentId,
+        embed: state.embed,
+        askAnswer: answer,
+        signal,
+      },
+      onFrame,
+    ),
+    isRejection: (error) => error instanceof ApiError && error.status >= 400 && error.status < 500 && !error.redirecting,
+  })
+
+  if (rejection?.uncertain) {
+    if (!isOwnerCurrent(owner)) return retry()
+    const detail = await api.getSession(key).catch(() => null)
+    const saved = detail?.messages?.flatMap(m => m.toolCalls || []).find(c => c.ask?.interactionId === answer.interactionId)?.ask
+    if (!isOwnerCurrent(owner)) return retry()
+    if (!saved && (rejection.outcome === 'executed' || rejection.outcome === 'unconfirmed')) {
+      block.status = answer.cancelled ? 'cancelled' : 'submitted'
+      return { ok: false, code: 'rejected', message: '请刷新会话确认执行结果' }
+    }
+    if (saved && saved.status !== 'pending') {
+      Object.assign(block, { status: saved.status, submittedAnswers: saved.submittedAnswers, cancelled: saved.cancelled })
+      if (saved.unconfirmed) return { ok: false, code: 'busy', message: '提问状态未确认，请稍后刷新会话' }
+      return { ok: true }
+    }
+    return { ok: false, code: 'busy', message: saved ? '未收到确认，请重试' : '结果未知，请检查网络后刷新确认' }
+  }
+  if (rejection) {
+    const code = rejection.details?.code || rejection.code || ''
+    const fieldErrors = rejection.details?.fieldErrors || {}
+    if (rejection.status === 429 || code === 'busy' || code === 'run_busy' || code === 'run_not_started' ||
+        (rejection.status === 400 && !rejection.details?.code)) {
+      return { ok: false, code: 'busy', message: rejection.message }
+    }
+    if (code === 'invalid_values') {
+      return { ok: false, code, fieldErrors, message: rejection.message }
+    }
+    block.status = 'invalidated'
+    block.invalidReason = rejection.message || '提问已失效'
+    return { ok: false, code: code || 'rejected', message: rejection.message }
+  }
+
+  if (answer.cancelled) {
+    block.status = 'cancelled'
+  } else {
+    block.status = 'submitted'
+    block.submittedAnswers = sanitizeAskAnswersForDisplay(block.questions || [], answer.answers || {})
+  }
+  return { ok: true }
+}
+
+/** 提交提问的回答（answers 按题目 id 组织） */
+export function submitAskAnswer(block, answers) {
+  return answerAsk(block, { interactionId: block?.interactionId, answers: answers || {} })
+}
+
+/** 跳过这次提问（结构化控制项 `{interactionId, cancelled:true}`） */
+export function cancelAskQuestion(block) {
+  return answerAsk(block, { interactionId: block?.interactionId, cancelled: true })
 }
 
 export async function stop() {

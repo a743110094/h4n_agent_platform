@@ -13,6 +13,8 @@
 import { toolResultPreview } from '../agent/events.js'
 import { describeStop } from '../stop-reason.js'
 import { validateInteraction, sanitizeValuesForDisplay, GENUI_STATUSES } from '../../shared/genui/fields.js'
+import { parseAskControl } from './ask-transcript.js'
+import { validateAskInteraction } from '../../shared/ask/questions.js'
 
 /** 一次最多回多少条消息。够看完一段完整对话，又不至于把几百轮的历史一次性灌进浏览器 */
 const MAX_MESSAGES = 400
@@ -147,6 +149,7 @@ export function parseTranscript(jsonl = '') {
   let sessionId = ''
   let checkpoint
   let controlId
+  let controlKind = ''
 
   for (const line of String(jsonl || '').split('\n')) {
     const trimmed = line.trim()
@@ -162,6 +165,12 @@ export function parseTranscript(jsonl = '') {
 
     if (entry.type === 'custom' && entry.customType === 'ap.genuiAnswer') {
       controlId = entry.data?.interactionId
+      controlKind = 'genui'
+      continue
+    }
+    if (entry.type === 'custom' && entry.customType === 'ap.askAnswer') {
+      controlId = entry.data?.interactionId
+      controlKind = 'ask'
       continue
     }
     if (entry.type === 'custom' && entry.customType === 'ap.runCheckpoint') {
@@ -201,9 +210,14 @@ export function parseTranscript(jsonl = '') {
 
     if (message.role === 'user') {
       const { text, images } = readUserContent(message.content)
-      const control = controlId && parseGenuiControl(text)
+      const control = controlId
+        ? (controlKind === 'ask' ? parseAskControl(text) : parseGenuiControl(text))
+        : null
       const marked = control && control.answer.interactionId === controlId
+      // 种类要在清空**之前**留一份：下面拼消息时还要用它决定挂 askAnswer 还是 genuiAnswer
+      const kind = controlKind
       controlId = undefined
+      controlKind = ''
       if (!text.trim() && !images) continue
       /**
        * GenUI 的提交/取消以**结构化控制项**进入用户消息（JSON 编码）。
@@ -217,7 +231,7 @@ export function parseTranscript(jsonl = '') {
           text: control.summary,
           images,
           timestamp,
-          genuiAnswer: control.answer,
+          ...(kind === 'ask' ? { askAnswer: control.answer } : { genuiAnswer: control.answer }),
         })
         continue
       }
@@ -275,6 +289,8 @@ export function parseTranscript(jsonl = '') {
        */
       const genui = message.details?.genui
       if (genui && validateInteraction(genui).ok) call.genui = genui
+      const ask = message.details?.ask
+      if (ask && validateAskInteraction(ask).ok) call.ask = ask
     }
   }
 
@@ -288,6 +304,7 @@ export function parseTranscript(jsonl = '') {
 }
 
 export { MAX_MESSAGES }
+export { parseAskControl, encodeAskControl, collectAskInteractions, applyAskStatus } from './ask-transcript.js'
 
 /**
  * 给每一轮算「耗时 + 工具调用次数」，挂在该轮**最后一条** assistant 消息上。

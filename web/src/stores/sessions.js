@@ -59,6 +59,11 @@ export function toTurns(messages = []) {
        * 不渲染成用户气泡。
        */
       if (message.genuiAnswer) continue
+      /**
+       * 提问的回答/跳过同样是控制项，不是用户说的话 —— 不渲染成用户气泡。
+       * 提问条本体贴在输入框上方（见 ChatPage.vue），这里只负责不把它当气泡。
+       */
+      if (message.askAnswer) continue
       // 文本附件是拼进 prompt 正文发出去的，这里把它折回 chip ——
       // 否则刷新之后同一条消息会从"两个附件"变成一堵几千字的墙
       // 两层都要折回来：选中的元素、以及拼进正文的文本附件。
@@ -117,6 +122,11 @@ export function toTurns(messages = []) {
        * GenUICard 守卫降级为只读（不会回落成可提交）。
        */
       if (call.genui) turn.blocks.push({ type: 'genui', ...call.genui })
+      /**
+       * 提问挂在发起它的 toolCall 上（与实时 ask 帧同一形状）。
+       * 状态原样透传：只有明确 status==='pending' 才可交互。
+       */
+      if (call.ask) turn.blocks.push({ type: 'ask', ...call.ask })
     }
     if (message.error) turn.error = message.error
     if (message.warning) turn.warning = message.warning
