@@ -20,3 +20,13 @@
 - [x] 4.1 Run `npm run lint`, the relevant Node tests, and `npm run web:build`.
 - [x] 4.2 Verify 390×844 shell routes, 768×900 shell/admin pages, and 1440×900 admin usage/menu/form/dialog/observability states in both themes.
 - [x] 4.3 Recheck the original audit evidence and update the audit README with fixed/resolved status before PR.
+
+## 5. PR review follow-up
+- [x] 5.1 Add modal semantics, focus trap, focus restoration, background scroll lock, and hidden-drawer focus isolation for the mobile sidebar.
+- [x] 5.2 Reflow the 390px chat header so every session action remains reachable without clipping.
+- [x] 5.3 Keep agent-creation failures inside the dialog and prevent closing or editing while a submission is running.
+- [x] 5.4 Raise the admin wrapping breakpoint and verify 1601px/1721px layouts.
+- [x] 5.5 Return an exact session `latestRun`, clarify event-filter scope, and complete keyboard semantics in observability.
+- [x] 5.6 Make the sidebar usable in short viewports and respect mobile safe-area insets.
+- [x] 5.7 Add repeatable Chrome regressions and configure CI to set `CHROME_BIN`.
+- [x] 5.8 Add local MCP catalog retry handling.

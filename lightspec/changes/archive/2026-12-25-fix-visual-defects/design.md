@@ -34,8 +34,9 @@ The eight remaining findings are frontend presentation defects. No endpoint, per
 
 ## Verification strategy
 
-- Add or extend focused frontend tests for responsive shell state, dialog markup, switch layout assumptions, and trace grouping regressions.
+- Add or extend focused frontend tests for responsive shell state, dialog markup, switch layout assumptions, mobile focus behavior, narrow chat chrome, admin breakpoints, and trace grouping regressions.
 - Run `npm run lint`, the relevant Node test suite, and a production web build.
+- Set `CHROME_BIN` in CI so browser-backed regressions do not silently skip.
 - Capture a viewport/theme matrix:
   - 390×844: chat, agents, artifacts, connectors, memory, cron, skills.
   - 768×900: shell pages and admin usage.

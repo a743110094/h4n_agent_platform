@@ -108,10 +108,11 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
           after = { OR: [{ startedAt: { gt: time } }, { startedAt: time, runId: { gt: id } }] }
         } catch { throw Errors.badRequest('Invalid session cursor') }
       }
-      const [summary, rows, entries] = await client.$transaction([
+      const [summary, rows, entries, latestRun] = await client.$transaction([
         client.$queryRaw`SELECT count(*)::text AS runs, count(u.run_id)::text AS covered, coalesce(sum(u.input_tokens),0)::text AS input, coalesce(sum(u.output_tokens),0)::text AS output, coalesce(sum(u.cache_read_tokens),0)::text AS "cacheRead" FROM ap_cloud_task_run r LEFT JOIN ap_usage u ON u.run_id=r.run_id AND u.username=r.username WHERE r.username=${username} AND r.session_key=${sessionKey}`,
         client.cloudTaskRun.findMany({ where: { username, sessionKey, ...after }, orderBy: [{ startedAt: 'asc' }, { runId: 'asc' }], take: limit + 1, select: { runId: true, startedAt: true, status: true, modelId: true } }),
         client.cloudSessionEntry.findMany({ where: { username, sessionKey }, orderBy: { seq: 'asc' }, select: { payload: true } }),
+        client.cloudTaskRun.findFirst({ where: { username, sessionKey }, orderBy: [{ startedAt: 'desc' }, { runId: 'desc' }], select: { runId: true, startedAt: true, status: true, modelId: true } }),
       ], { isolationLevel: 'RepeatableRead' })
       const runs = rows.slice(0, limit), last = runs.at(-1)
       const eventCounts = {}
@@ -123,7 +124,7 @@ export function createRunDiagnostics(client, logger, modelStore, currency) {
         })
         for (const row of grouped) (eventCounts[row.runId] ??= {})[row.eventType] = row._count._all
       }
-      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), typeof currency === 'function' ? currency() : currency), runs, eventCounts, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
+      return { ok: true, summary: summary[0], metrics: sessionMetrics(entries, await modelStore?.metricModels(), typeof currency === 'function' ? currency() : currency), runs, latestRun, eventCounts, nextCursor: rows.length > limit ? JSON.stringify([last.startedAt, last.runId]) : null }
     },
     async page(runId, username, params) {
       const cursor = params.get('afterSeq') ?? params.get('cursor'), limit = Number(params.get('limit') ?? 50)

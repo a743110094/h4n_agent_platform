@@ -10,9 +10,10 @@ const servers = ref([])
 const failed = ref(false)
 const loading = ref(false)
 
-onMounted(async () => {
+async function loadCatalog() {
   if (!state.features.mcp) return
   loading.value = true
+  failed.value = false
   try {
     const catalog = await api.getMcpCatalog()
     servers.value = Array.isArray(catalog) ? catalog : catalog.servers
@@ -21,7 +22,9 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(loadCatalog)
 </script>
 
 <template>
@@ -33,7 +36,10 @@ onMounted(async () => {
     </div>
 
     <p v-if="loading" class="status" aria-live="polite">正在读取连接器目录…</p>
-    <p v-else-if="failed" class="status error" role="alert">无法读取连接器目录。</p>
+    <div v-else-if="failed" class="status error" role="alert">
+      <span>无法读取连接器目录。</span>
+      <button type="button" class="retry" @click="loadCatalog">重试</button>
+    </div>
     <p v-else-if="!state.features.mcp" class="status">此部署未启用连接器目录。</p>
     <p v-else-if="!servers.length" class="status">当前没有可用的连接器。</p>
 
@@ -110,9 +116,23 @@ legend {
   line-height: 1.55;
 }
 .status.error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   color: var(--destructive);
   border-color: color-mix(in srgb, var(--destructive) 35%, var(--border));
   background: color-mix(in srgb, var(--destructive) 7%, transparent);
+}
+.retry {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
 }
 .options {
   display: grid;

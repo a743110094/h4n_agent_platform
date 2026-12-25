@@ -534,7 +534,24 @@ function usePrompt(prompt) {
 
 @media (max-width: 760px) {
   .thread-head {
-    padding: 0 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'title observe'
+      'actions actions';
+    height: auto;
+    min-height: var(--head-h);
+    padding: 8px 12px;
+    row-gap: 8px;
+  }
+  /* 移动端外壳顶栏已经有唯一入口，避免会话标题旁再出现一个重复按钮。 */
+  .thread-head > .icon-btn { display: none; }
+  .thread-title { grid-area: title; }
+  .thread-head :deep(.summary-toggle) { grid-area: observe; }
+  .thread-actions {
+    grid-area: actions;
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
   /* 窄屏先砍这两个：模型名和调试按钮都是"知道要用才会用"的东西，
      而标题和清空是每次都要看到的 */

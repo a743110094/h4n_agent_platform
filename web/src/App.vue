@@ -9,7 +9,7 @@
  * 三层外壳，从外到内：
  *   访客（分享页 / 未登录的市场页）→ 登录框 → 管理台（整窗口）→ 侧栏 + 正文 + 抽屉
  */
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { installPortalNavigation } from '@/lib/portal-navigation.js'
 import AppIcon from '@/components/AppIcon.vue'
 import { platformName } from '@/lib/platform.js'
@@ -79,16 +79,71 @@ const booting = computed(() => authUnknown())
  */
 const visitor = route.name === 'share' || (route.name === 'market' && !hasStoredIdentity())
 const embed = state.embed
+const sidebarRef = ref(null)
+const mobileNavButton = ref(null)
+let mobilePreviousOverflow = null
 
 // 移动端抽屉只在当前上下文内有效：换会话、切项目、打开抽屉或切换页面后都应收起。
 watch(
   [() => state.view, () => state.activeKey, () => state.projectId, () => state.panel],
-  () => { state.mobileSidebarOpen = false },
+  async () => {
+    if (!state.mobileSidebarOpen) return
+    state.mobileSidebarOpen = false
+    await nextTick()
+    mobileNavButton.value?.focus()
+  },
 )
+
+// 覆盖层打开时锁住背景滚动，关闭后恢复原来的 inline 值。
+watch(() => state.mobileSidebarOpen, (open) => {
+  if (open) {
+    if (mobilePreviousOverflow === null) mobilePreviousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  } else if (mobilePreviousOverflow !== null) {
+    document.body.style.overflow = mobilePreviousOverflow
+    mobilePreviousOverflow = null
+  }
+})
+
+async function openMobileSidebar() {
+  state.mobileSidebarOpen = true
+  await nextTick()
+  sidebarRef.value?.focusInitial()
+}
+
+async function closeMobileSidebar(restoreFocus = true) {
+  if (!state.mobileSidebarOpen) return
+  state.mobileSidebarOpen = false
+  if (!restoreFocus) return
+  await nextTick()
+  mobileNavButton.value?.focus()
+}
+
+function trapMobileSidebarFocus(event) {
+  const root = sidebarRef.value?.$el
+  if (!root) return
+  const selector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+  const focusable = [...root.querySelectorAll(selector)].filter(node =>
+    node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden',
+  )
+  if (!focusable.length) {
+    event.preventDefault()
+    sidebarRef.value?.focusInitial()
+    return
+  }
+  const first = focusable[0], last = focusable.at(-1)
+  if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
 
 const desktopViewport = window.matchMedia('(min-width: 761px)')
 function onViewportModeChange(event) {
-  if (event.matches) state.mobileSidebarOpen = false
+  if (event.matches) closeMobileSidebar(false)
 }
 
 onMounted(() => {
@@ -100,10 +155,14 @@ onMounted(() => {
  * 优先级是「关面板 → 停止本轮」—— 面板开着时 Esc 关面板，是所有界面的共同预期。
  */
 function onKeydown(event) {
-  if (event.key !== 'Escape') return
-  // 询问框自己处理 Esc（要兑现那个 Promise），这里不能抢在它前面把面板关掉
+  // 询问框自己处理 Tab/Esc（要兑现那个 Promise），不能抢在它前面操作抽屉。
   if (dialog.open) return
-  if (state.mobileSidebarOpen) { state.mobileSidebarOpen = false; return }
+  if (event.key === 'Tab' && state.mobileSidebarOpen) {
+    trapMobileSidebarFocus(event)
+    return
+  }
+  if (event.key !== 'Escape') return
+  if (state.mobileSidebarOpen) { closeMobileSidebar(); return }
   if (state.wizardOpen) { closeWizard(); return }
   if (state.lightbox) { state.lightbox = ''; return }
   if (state.panel) { state.panel = ''; return }
@@ -132,6 +191,7 @@ onMounted(() => {
   window.addEventListener('beforeunload', onBeforeUnload)
 })
 onBeforeUnmount(() => {
+  if (mobilePreviousOverflow !== null) document.body.style.overflow = mobilePreviousOverflow
   desktopViewport.removeEventListener('change', onViewportModeChange)
   stopPortalNavigation?.()
   window.removeEventListener('keydown', onKeydown)
@@ -172,20 +232,22 @@ onBeforeUnmount(() => {
       v-if="!embed && state.mobileSidebarOpen"
       type="button"
       class="nav-backdrop"
+      tabindex="-1"
       aria-label="关闭会话列表"
-      @click="state.mobileSidebarOpen = false"
+      @click="closeMobileSidebar()"
     />
-    <AppSidebar v-if="!embed" :inert="connectorPreview" />
+    <AppSidebar v-if="!embed" ref="sidebarRef" :inert="connectorPreview" />
 
     <div class="workspace" :inert="state.mobileSidebarOpen">
       <header v-if="!embed" class="mobile-bar">
         <button
+          ref="mobileNavButton"
           type="button"
           class="mobile-nav-btn"
           aria-label="打开会话列表"
           aria-controls="app-sidebar"
           :aria-expanded="state.mobileSidebarOpen"
-          @click="state.mobileSidebarOpen = true"
+          @click="openMobileSidebar"
         >
           <AppIcon name="panel-open" :size="17" />
           <span>会话</span>
@@ -258,9 +320,13 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     gap: 10px;
-    flex: 0 0 46px;
+    flex: 0 0 calc(46px + env(safe-area-inset-top));
     min-width: 0;
-    padding: 0 10px;
+    padding:
+      env(safe-area-inset-top)
+      max(10px, env(safe-area-inset-right))
+      0
+      max(10px, env(safe-area-inset-left));
     border-bottom: 1px solid var(--border);
     background: var(--background);
   }

@@ -19,6 +19,7 @@ test('session refresh, partial coverage, stable pagination and owner/session iso
     ] })
     const first = await get(owner, 'first', { limit: 2 }), next = await get(owner, 'first', { limit: 2, cursor: first.nextCursor })
     assert.deepEqual(first.summary, { runs: '3', covered: '2', input: '6', output: '10', cacheRead: '14' }); assert.deepEqual(next.summary, first.summary)
+    assert.equal(first.latestRun.runId, `${prefix}-2`)
     assert.deepEqual(first.eventCounts[`${prefix}-0`], { tool_call: 1, tool_result: 1 })
     assert.deepEqual(first.eventCounts[`${prefix}-1`] || {}, {})
     assert.deepEqual(next.eventCounts[`${prefix}-2`], { error: 1 })

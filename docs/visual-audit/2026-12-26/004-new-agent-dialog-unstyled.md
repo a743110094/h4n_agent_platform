@@ -15,6 +15,8 @@
 
 复测：桌面弹窗宽 `560px`，移动端宽 `370px`；`390px` 下弹窗位于视口内且无横向溢出。
 
+PR 复审补充了弹窗内错误反馈、busy 状态关闭保护和 MCP 目录局部重试，详见 [012](./012-agent-create-error-hidden.md)、[013](./013-agent-dialog-busy-close.md)、[020](./020-mcp-catalog-retry.md)。
+
 ## 复现步骤
 
 1. 打开 `/agents`。

@@ -43,15 +43,30 @@
 | 007 | 已修复 | 低 | 作品 → 新建作品 | 6 个作品类型排成 5+1，代码类型孤立在第二行 | [007-artifact-type-grid-orphan.md](./007-artifact-type-grid-orphan.md) |
 | 008 | 已修复 | 低 | 定时任务 | 同一句说明在 hero 和搜索栏下方重复出现 | [008-cron-duplicate-guidance.md](./008-cron-duplicate-guidance.md) |
 | 009 | 已修复 | 低 | 对话 → 会话观测 | 指标区信息密度过高、层级弱，未采集状态重复且难以扫读 | [009-session-observability-density.md](./009-session-observability-density.md) |
+| 010 | 已修复 | 高 | 移动端应用外壳 | 抽屉缺少焦点循环、焦点恢复、模态语义和背景滚动锁 | [010-mobile-drawer-accessibility.md](./010-mobile-drawer-accessibility.md) |
+| 011 | 已修复 | 高 | 对话 → 390px 顶栏 | 会话操作横向溢出，标题被压到 0px | [011-chat-mobile-header-overflow.md](./011-chat-mobile-header-overflow.md) |
+| 012 | 已修复 | 高 | 智能体应用 → 新建弹窗 | 创建失败只在聊天页显示 banner，弹窗内没有错误反馈 | [012-agent-create-error-hidden.md](./012-agent-create-error-hidden.md) |
+| 013 | 已修复 | 中 | 智能体应用 → 新建弹窗 | 提交中仍可通过 X、遮罩或 Esc 关闭并继续请求 | [013-agent-dialog-busy-close.md](./013-agent-dialog-busy-close.md) |
+| 014 | 已修复 | 中 | 管理台 → Token 用量 | 1601px 刚过断点后顶栏再次裁切 | [014-admin-toolbar-1601-breakpoint.md](./014-admin-toolbar-1601-breakpoint.md) |
+| 015 | 已修复 | 中 | 对话 → 会话观测 | 超过 50 次运行时 KPI 的“最近运行”可能取到旧记录 | [015-observability-latest-run.md](./015-observability-latest-run.md) |
+| 016 | 已修复 | 中 | 对话 → 会话观测 | 事件筛选空状态未说明只搜索已加载事件 | [016-event-filter-scope-copy.md](./016-event-filter-scope-copy.md) |
+| 017 | 已修复 | 中 | 对话 → 会话观测 | 视图标签和热力矩阵缺少完整键盘操作 | [017-observability-keyboard.md](./017-observability-keyboard.md) |
+| 018 | 已修复 | 中 | 移动端应用外壳 | 短视口和安全区下侧栏底部入口可能不可达 | [018-mobile-sidebar-short-viewport.md](./018-mobile-sidebar-short-viewport.md) |
+| 019 | 已修复 | 中 | 测试 / CI | 关键视觉与焦点交互缺少可重复的浏览器回归 | [019-browser-regression-ci.md](./019-browser-regression-ci.md) |
+| 020 | 已修复 | 低 | 智能体应用 → 连接器选择 | MCP 目录读取失败后只能关闭弹窗重开 | [020-mcp-catalog-retry.md](./020-mcp-catalog-retry.md) |
 
 ## 修复与回归结果
 
-- 所有 9 项审查发现均已关闭；其中 006 由 `origin/develop` PR #68 修复，其余 8 项由本变更修复。
+- 原始审查 9 项与 PR 复审新增 11 项均已关闭；其中 006 由 `origin/develop` PR #68 修复，其余项目由本变更修复。
 - 移动端 `390 × 844`：登录后 7 个主路由及管理台抽样均无横向溢出；会话抽屉可打开、遮罩可见，切换路由后自动关闭。
+- 移动端抽屉：打开后焦点进入关闭按钮，Tab 循环限制在侧栏内，Esc 或切换路由后焦点回到触发按钮；390×400 短视口底部菜单仍可达。
 - 平板 `768 × 900`：管理台顶栏按两行/三行自然换行，导航、搜索、筛选和操作互不遮挡。
-- 桌面 `1440 × 900`：管理台导航宽度 `1180px`，`scrollWidth == clientWidth`；菜单说明高度 `36.8px`；智能体弹窗宽 `560px`；会话观测 KPI 为 4 列。
+- 桌面 `1440 × 900` 与 `1601px`：管理台导航 `scrollWidth == clientWidth`，1601px 顶栏正常分层；1721px 单行布局无裁切。
+- 对话顶栏：390px 内容区下标题宽约 `261px`，操作区换行后无裁切。
+- 智能体弹窗：创建失败在弹窗内显示 `role="alert"`，提交中禁止关闭和重复提交。
+- 会话观测：独立 `latestRun` 保证 KPI 准确；标签支持方向键，热力矩阵行支持 Enter/Space。
 - 深浅主题：管理台、智能体弹窗、会话观测均完成复测，主题令牌和对比度正常。
-- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；后端协调测试 85 通过、1 跳过（未配置真实 PostgreSQL 集成测试）、0 失败。
+- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；新增 4 个 UI 浏览器回归并在 CI 自动定位 Chrome，避免浏览器用例静默跳过。
 
 ## 已确认无阻断问题的重点状态
 

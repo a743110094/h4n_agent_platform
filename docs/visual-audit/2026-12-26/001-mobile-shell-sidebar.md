@@ -16,6 +16,8 @@
 
 复测：`workspace = 390px`，抽屉打开后 `sidebar = 320px`，点击“生态连接器”后抽屉自动关闭且正文恢复可交互。
 
+PR 复审补充修复了焦点循环、焦点恢复、模态语义、背景滚动锁和短视口可达性，详见 [010](./010-mobile-drawer-accessibility.md) 与 [018](./018-mobile-sidebar-short-viewport.md)。
+
 ## 复现步骤
 
 1. 使用管理员账号登录。

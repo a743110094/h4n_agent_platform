@@ -9,6 +9,7 @@ const props = defineProps({ sessionKey: { type: String, required: true } })
 const metrics = ref(null)
 const open = ref(false), trigger = ref(null), busy = ref(false), failed = ref(false)
 const summary = ref(null), rows = ref([]), eventCounts = ref({}), cursor = ref(null)
+const latestRun = ref(null)
 const view = ref('recorder'), previousView = ref('recorder'), expanded = ref(new Set()), filters = ref({}), selectedRunId = ref(null)
 const workbench = ref(null), workbenchTitle = ref(null)
 let workbenchOpener = null, previousOverflow = ''
@@ -25,8 +26,6 @@ const compact = n => n == null ? '—' : fmt(n)
 const runNumber = run => run ? rows.value.findIndex(row => row.runId === run.runId) + 1 : '—'
 const totalEvents = run => Object.values(eventCounts.value[run.runId] || {}).reduce((sum, count) => sum + count, 0)
 const countOf = (runId, type) => eventCounts.value[runId]?.[type] || 0
-const latestRun = computed(() => rows.value.at(-1) || null)
-const latestRunLabel = computed(() => cursor.value ? '最近已加载' : '最近运行')
 const hasObservedMetrics = computed(() => {
   const current = metrics.value
   return Boolean(current) && (
@@ -55,6 +54,7 @@ async function load(more = false) {
     summary.value = page.summary
     cursor.value = page.nextCursor
     rows.value = more ? [...rows.value, ...(page.runs || [])] : (page.runs || [])
+    if (!more || !latestRun.value) latestRun.value = page.latestRun || (page.runs || []).at(-1) || null
     eventCounts.value = more ? { ...eventCounts.value, ...(page.eventCounts || {}) } : (page.eventCounts || {})
   } catch { failed.value = true } finally { busy.value = false }
 }
@@ -92,6 +92,22 @@ function openWorkbench(event) {
 function chooseView(next, event) {
   if (next === 'workbench') openWorkbench(event)
   else view.value = next
+}
+const viewOrder = ['recorder', 'heatmap', 'workbench']
+async function onViewTabKeydown(event, current) {
+  let index = viewOrder.indexOf(current)
+  if (event.key === 'ArrowRight') index = (index + 1) % viewOrder.length
+  else if (event.key === 'ArrowLeft') index = (index - 1 + viewOrder.length) % viewOrder.length
+  else if (event.key === 'Home') index = 0
+  else if (event.key === 'End') index = viewOrder.length - 1
+  else return
+  event.preventDefault()
+  const next = viewOrder[index]
+  chooseView(next, event)
+  if (next !== 'workbench') {
+    await nextTick()
+    document.querySelector(`[data-view="${next}"]`)?.focus()
+  }
 }
 function closeWorkbench() { workbench.value?.close() }
 async function onDialogClose() {
@@ -152,7 +168,7 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
             <small>缓存写入 {{ compact(metrics?.cacheWrite) }}</small>
           </article>
           <article class="kpi">
-            <span class="kpi-label">{{ latestRunLabel }}</span>
+            <span class="kpi-label">最近运行</span>
             <strong class="kpi-value" :class="runTone(latestRun)">{{ latestRun ? statusOf(latestRun.status) : '暂无运行' }}</strong>
             <small>{{ latestRun ? formatTime(latestRun.startedAt) : '还没有运行记录' }}</small>
           </article>
@@ -207,17 +223,19 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
             <AppIcon name="app-window" :size="14" />打开工作台
           </button>
         </div>
-        <div class="view-tabs" role="tablist" aria-label="运行记录视图">
+        <div class="view-tabs" role="tablist" aria-label="运行记录视图" aria-orientation="horizontal">
           <button
             v-for="item in [['recorder', '飞行记录仪'], ['heatmap', '异常热力矩阵'], ['workbench', '全屏诊断工作台']]"
             :key="item[0]"
             type="button"
             role="tab"
             :aria-selected="view === item[0]"
+            :tabindex="view === item[0] ? 0 : -1"
             :aria-controls="item[0] === 'workbench' ? 'session-workbench' : `panel-${item[0]}`"
             :data-view="item[0]"
             :class="{ selected: view === item[0] }"
             @click="chooseView(item[0], $event)"
+            @keydown="onViewTabKeydown($event, item[0])"
           >{{ item[1] }}</button>
         </div>
 
@@ -255,7 +273,7 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
                       <code v-if="event.details && Object.keys(event.details).length">{{ JSON.stringify(event.details) }}</code>
                     </li>
                   </ol>
-                  <p v-else class="empty">暂无匹配事件</p>
+                  <p v-else class="empty">当前已加载事件中无匹配</p>
                 </template>
               </RunDiagnostics>
             </div>
@@ -267,7 +285,16 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
               <table>
                 <thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead>
                 <tbody>
-                  <tr v-for="r in rows" :key="r.runId" :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }" @click="selectRun(r.runId)">
+                  <tr
+                    v-for="r in rows"
+                    :key="r.runId"
+                    :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }"
+                    tabindex="0"
+                    :aria-selected="selectedRunId === r.runId"
+                    @click="selectRun(r.runId)"
+                    @keydown.enter.prevent="selectRun(r.runId)"
+                    @keydown.space.prevent="selectRun(r.runId)"
+                  >
                     <th>第 {{ runNumber(r) }} 轮</th>
                     <td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td>
                     <td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td>
@@ -564,6 +591,7 @@ p[role="alert"] { color: var(--destructive); }
 .empty { margin: 8px 0; }
 
 .matrix-wrap { overflow: auto; }
+.matrix-wrap tr:focus-visible { outline: 2px solid var(--brand-accent); outline-offset: -2px; }
 .heatmap table {
   width: 100%;
   min-width: 720px;

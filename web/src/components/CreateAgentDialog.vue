@@ -9,32 +9,42 @@ const dialog = ref(null)
 const name = ref('')
 const ids = ref([])
 const busy = ref(false)
+const error = ref('')
 const opened = ref(false)
 
 async function open() {
   opened.value = true
   name.value = ''
   ids.value = []
+  error.value = ''
   await nextTick()
   if (dialog.value && !dialog.value.open) dialog.value.showModal()
 }
 
 function close() {
+  if (busy.value) return
   dialog.value?.close()
 }
 
 function onBackdropClick(event) {
-  if (event.target === dialog.value) close()
+  if (!busy.value && event.target === dialog.value) close()
+}
+
+function onCancel(event) {
+  event.preventDefault()
+  if (!busy.value) close()
 }
 
 async function submit() {
+  if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    const agent = await createAgent(name.value, ids.value)
-    if (agent) {
+    const result = await createAgent(name.value, ids.value)
+    if (result.ok) {
       dialog.value.close()
-      emit('created', agent)
-    }
+      emit('created', result.agent)
+    } else error.value = result.error
   } finally {
     busy.value = false
   }
@@ -51,6 +61,7 @@ defineExpose({ open })
     aria-describedby="create-agent-description"
     @close="opened = false"
     @click="onBackdropClick"
+    @cancel="onCancel"
   >
     <form v-if="opened" :aria-busy="busy" @submit.prevent="submit">
       <header>
@@ -59,7 +70,7 @@ defineExpose({ open })
           <h2 id="create-agent-title">新建智能体应用</h2>
           <p id="create-agent-description">为智能体命名，并按需绑定连接器。</p>
         </div>
-        <button type="button" class="icon-btn close-btn" aria-label="关闭新建智能体应用" @click="close">
+        <button type="button" class="icon-btn close-btn" aria-label="关闭新建智能体应用" :disabled="busy" @click="close">
           <AppIcon name="x" :size="17" />
         </button>
       </header>
@@ -72,10 +83,12 @@ defineExpose({ open })
             type="text"
             required
             autofocus
+            :disabled="busy"
             placeholder="例如：数据分析助手"
           >
         </label>
-        <McpBindings v-model="ids" />
+        <McpBindings v-model="ids" :disabled="busy" />
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       </div>
 
       <footer>
@@ -188,6 +201,16 @@ header p {
   border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border));
   outline: 2px solid color-mix(in srgb, var(--brand-accent) 32%, transparent);
   outline-offset: 1px;
+}
+.form-error {
+  margin: -4px 0 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  color: var(--destructive);
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 footer {
   display: flex;

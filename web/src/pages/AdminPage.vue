@@ -2187,9 +2187,11 @@ function partialNote(row) {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
   flex: 0 0 auto;
-  height: var(--head-h);
-  padding: 0 20px;
+  min-height: var(--head-h);
+  padding: 8px 20px;
+  row-gap: 8px;
   border-bottom: 1px solid var(--border);
 }
 .ad-head h1 {
@@ -2214,6 +2216,7 @@ function partialNote(row) {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
   min-width: 0;
   margin-left: auto;
 }
@@ -3128,16 +3131,12 @@ function partialNote(row) {
 
 /*
   1440px 也容纳不下管理台的全部导航、统计和用量筛选。
-  到 1600px 就允许拆成两层：第一层保留返回/标题/主导航，第二层放
+  到 1720px 就允许拆成两层：第一层保留返回/标题/主导航，第二层放
   当前页统计、搜索、范围切换和操作。不要再把文字压成逐字竖排。
 */
-@media (max-width: 1600px) {
+@media (max-width: 1720px) {
   .ad-head {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: var(--head-h);
-    padding: 8px 16px;
-    row-gap: 8px;
+    padding-inline: 16px;
   }
   .tabs {
     flex: 1 1 auto;

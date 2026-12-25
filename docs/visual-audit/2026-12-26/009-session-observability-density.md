@@ -16,6 +16,8 @@
 
 复测：桌面 KPI 为 4 列，移动端为 2 列；`390px` 下面板 `358px` 宽且无横向溢出。
 
+PR 复审补充了精确 `latestRun`、筛选范围文案和完整键盘语义，详见 [015](./015-observability-latest-run.md)、[016](./016-event-filter-scope-copy.md)、[017](./017-observability-keyboard.md)。
+
 ## 复现步骤
 
 1. 打开任意对话。

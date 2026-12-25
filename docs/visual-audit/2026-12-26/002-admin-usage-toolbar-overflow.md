@@ -15,6 +15,8 @@
 
 复测：`1440px` 顶栏高 `88.5px`，`nav.scrollWidth == nav.clientWidth == 1180`；`768px` 顶栏分层后 `nav.scrollWidth == nav.clientWidth == 736`，页面无横向溢出。
 
+PR 复审进一步把分层断点提高到 `1720px`，并补测 `1601px` 与 `1721px`，详见 [014](./014-admin-toolbar-1601-breakpoint.md)。
+
 ## 复现步骤
 
 1. 以管理员身份打开 `/admin/usage`。
