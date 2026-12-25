@@ -8,7 +8,8 @@ function portalPath(href, origin) {
 }
 
 // 只在当前内嵌文档保存握手结果。父窗口能接收的链接必须与它自己的来源一致。
-export function installPortalNavigation({ embed, targetAgentId }, win = window) {
+export function installPortalNavigation(state, win = window) {
+  const { embed, targetAgentId } = state
   if (!embed || !targetAgentId || win.parent === win) return
   const parent = win.parent
   let origin = ''
@@ -16,7 +17,9 @@ export function installPortalNavigation({ embed, targetAgentId }, win = window) 
   function onReady(event) {
     if (!event.isTrusted || event.source !== parent || event.data?.type !== 'emxee.portal.ready.v1') return
     // MessageEvent.origin 是浏览器序列化后的源。排除不透明来源和非 HTTPS 页面。
-    if (event.origin.startsWith('https://')) origin = event.origin
+    if (!event.origin.startsWith('https://')) return
+    origin = event.origin
+    state.portalAgentId = targetAgentId
   }
 
   function onClick(event) {
@@ -35,6 +38,7 @@ export function installPortalNavigation({ embed, targetAgentId }, win = window) 
   win.addEventListener('message', onReady)
   win.document.addEventListener('click', onClick)
   return () => {
+    if (state.portalAgentId === targetAgentId) state.portalAgentId = null
     win.removeEventListener('message', onReady)
     win.document.removeEventListener('click', onClick)
   }
