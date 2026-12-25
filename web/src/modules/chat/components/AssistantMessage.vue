@@ -39,6 +39,14 @@ async function copy() {
   copied.value = await copyToClipboard(text)
   setTimeout(() => { copied.value = false }, 1500)
 }
+
+function traceStatus(trace) {
+  const status = []
+  if (trace.runningCount) status.push('执行中')
+  if (trace.failedCount) status.push(`${trace.failedCount} 次失败`)
+  if (trace.abortedCount) status.push(`${trace.abortedCount} 次未完成`)
+  return status.length ? status.join(' · ') : '完成'
+}
 </script>
 
 <template>
@@ -70,6 +78,35 @@ async function copy() {
 
         <!-- 提问条本体在输入框上方，消息流里只留一行只读摘要 -->
         <AskNote v-else-if="item.kind === 'ask'" :block="item.block" />
+
+        <details
+          v-else-if="item.kind === 'trace'"
+          class="codemode-trace"
+          :class="{ 'has-error': item.failedCount, 'is-running': item.runningCount }"
+        >
+          <summary class="trace-head">
+            <AppIcon name="chevron-right" :size="13" class="trace-caret" />
+            <AppIcon name="terminal" :size="14" class="trace-icon" />
+            <span class="trace-title">代码执行 {{ item.toolCount }} 次</span>
+            <span class="trace-status" role="status" aria-live="polite">{{ traceStatus(item) }}</span>
+          </summary>
+          <div class="trace-body">
+            <template v-for="child in item.items" :key="child.key">
+              <div v-if="child.kind === 'thinking'" class="thinking">
+                <button type="button" class="thinking-head" @click="toggleThinking(child.key)">
+                  <AppIcon :name="thinkingOpen.has(child.key) ? 'chevron-down' : 'chevron-right'" :size="13" />
+                  思考过程
+                </button>
+                <div v-if="thinkingOpen.has(child.key)" class="thinking-text">{{ child.block.text }}</div>
+              </div>
+              <ToolCard
+                v-else-if="child.kind === 'tool'"
+                :block="child.block"
+                @preview="(url) => emit('preview', url)"
+              />
+            </template>
+          </div>
+        </details>
 
         <ToolCard
           v-else-if="item.kind === 'tool'"
@@ -220,6 +257,74 @@ async function copy() {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.codemode-trace {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--secondary) 42%, var(--background));
+  overflow: hidden;
+}
+.codemode-trace.has-error {
+  border-color: color-mix(in srgb, var(--destructive) 40%, var(--border));
+}
+.codemode-trace.is-running {
+  border-color: color-mix(in srgb, var(--brand-accent) 40%, var(--border));
+}
+.trace-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  cursor: pointer;
+  list-style: none;
+}
+.trace-head::-webkit-details-marker {
+  display: none;
+}
+.trace-head::marker {
+  content: '';
+}
+.trace-head:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.trace-caret {
+  flex: 0 0 auto;
+  transition: transform 0.12s ease;
+}
+.codemode-trace[open] .trace-caret {
+  transform: rotate(90deg);
+}
+.trace-icon,
+.trace-status {
+  flex: 0 0 auto;
+}
+.trace-status {
+  white-space: nowrap;
+}
+.trace-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.codemode-trace.has-error .trace-status {
+  color: var(--destructive);
+}
+.trace-body {
+  max-height: 360px;
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--border);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace-caret {
+    transition: none;
+  }
 }
 
 .waiting {
