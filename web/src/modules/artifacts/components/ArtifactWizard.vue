@@ -175,7 +175,7 @@ header h2 {
 
 .kinds {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 .kind {
@@ -302,6 +302,9 @@ footer {
     height: 100%;
     border: 0;
     border-radius: 0;
+  }
+  .kinds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

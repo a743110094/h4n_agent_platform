@@ -394,6 +394,8 @@ export const state = reactive({
 
   // ── 界面开关 ──
   sidebarCollapsed: false,
+  /** 移动端覆盖式会话抽屉是否打开；桌面端不使用这个状态。 */
+  mobileSidebarOpen: false,
   panel: '', // '' | 'project' | 'debug' | 'artifact' | 'account'
   debugText: '',
   debugNote: '',
