@@ -62,7 +62,14 @@ TARGET_REF="${REF:-$REMOTE/$BRANCH}"
 TARGET="$(git rev-parse --verify "${TARGET_REF}^{commit}")"
 CURRENT="$(git rev-parse HEAD)"
 
-if [ "$TARGET" = "$CURRENT" ] && [ "$FORCE" -eq 0 ]; then
+running_revision() {
+  local container
+  container="$(dc ps -q agent)" || return 1
+  [ -n "$container" ] || return 1
+  sudo docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container"
+}
+
+if [ "$TARGET" = "$CURRENT" ] && [ "$FORCE" -eq 0 ] && [ "$(running_revision)" = "$TARGET" ]; then
   log "已经是最新（${CURRENT:0:8}），无事可做"
   exit 0
 fi
@@ -87,9 +94,16 @@ health_ok() {
   return 1
 }
 
+# Bash disables errexit inside functions used as if conditions.
 build_and_up() {
-  dc build
-  dc up -d --remove-orphans
+  local revision="$1"
+  dc build --build-arg "AGENTPOD_REVISION=$revision" || return 1
+  dc up -d --remove-orphans || return 1
+  health_ok || return 1
+  [ "$(running_revision)" = "$revision" ] || {
+    log "运行版本与目标提交不一致"
+    return 1
+  }
 }
 
 checkout() {
@@ -101,7 +115,7 @@ checkout() {
 
 checkout "$TARGET"
 
-if build_and_up && health_ok; then
+if build_and_up "$TARGET"; then
   log "部署成功：$(git rev-parse --short HEAD)"
   dc ps --format '{{.Name}}\t{{.Status}}' | tee -a "$LOG_FILE"
   # 每次重建都会留下一层旧镜像，不清的话磁盘是单调增长的
@@ -111,12 +125,12 @@ if build_and_up && health_ok; then
 fi
 
 # ── 回滚 ───────────────────────────────────────────────────────────────
-log "!! 新版本没能通过健康检查，回滚到 ${PREVIOUS:0:8}"
+log "!! 新版本构建、启动或验收失败，回滚到 ${PREVIOUS:0:8}"
 checkout "$PREVIOUS"
-if build_and_up && health_ok; then
+if build_and_up "$PREVIOUS"; then
   log "已回滚到 ${PREVIOUS:0:8}，服务恢复。请查 deploy.log 与 \`docker compose logs agent\`"
 else
-  log "!! 回滚之后仍然不健康 —— 需要人工介入。docker compose logs --tail=100"
+  log "!! 回滚版本未通过验收 —— 需要人工介入。docker compose logs --tail=100"
 fi
 log "───── 部署失败 ─────"
 exit 1

@@ -1,4 +1,6 @@
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Errors } from '../errors.js'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createCodemodeExtension, createMcpExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent'
@@ -42,14 +44,66 @@ export function toMcpEntries(mcpServers, allowedUrls, logger) {
   }
 }
 
+// Match the resolved session identity, including the published alias of the original agent.
+export function isMcpOnlyAgent(config, id) {
+  return Boolean(id && config?.onlyAgentIds?.some(value =>
+    value.replace(/^market_/, '') === id.replace(/^market_/, '')))
+}
+
+function directOnly(entry) {
+  const direct = mode => mode === 'hidden' ? 'hidden' : 'direct'
+  const { config } = entry
+  config.exposure = direct(config.exposure)
+  if (config.toolExposure) {
+    config.toolExposure = Object.fromEntries(Object.entries(config.toolExposure).map(([name, mode]) => [name, direct(mode)]))
+  }
+}
+
+// bindExtensions starts discovery in the background. Do not send the prompt
+// until each bound connector has an active, directly callable tool.
+export async function waitForMcpTools(session, servers, timeoutMs = 10000) {
+  const { mcpNamespace } = await import(transportModule.href)
+  const required = Object.keys(servers ?? {}).map(mcpNamespace)
+  const deadline = Date.now() + timeoutMs
+  while (required.length) {
+    const tools = session.getAllTools()
+    if (tools.some(tool => !required.includes(tool.namespace?.name))) {
+      throw Errors.forbidden('业务助手工具范围不匹配')
+    }
+    const active = new Set(session.getActiveToolNames())
+    if (required.every(name => tools.some(tool => tool.namespace?.name === name && active.has(tool.name)))) return
+    const left = deadline - Date.now()
+    if (left <= 0) break
+    await delay(Math.min(left, 25))
+  }
+  throw Errors.upstream('业务工具尚未就绪，请稍后重试')
+}
+
 const unavailableOAuthStore = {
   load: () => undefined,
   save() { throw new Error('MCP OAuth unavailable') },
   withRefreshLock: fn => fn(),
 }
 
-export async function buildMcpExtensions({ mcpServers, allowedUrls, oauth, username, agentDir, startupWaitMs, logger }) {
+export async function fetchMcpResponse(url, init, logger, runId) {
+  const response = await fetch(url, { ...init, redirect: 'error' })
+  if (!response.ok) {
+    const requestId = response.headers.get('x-request-id')
+    if (/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(requestId ?? '')) {
+      logger?.warn?.('MCP request failed', { runId, status: response.status, mcpRequestId: requestId })
+    }
+  }
+  return response
+}
+
+export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {
   const servers = toMcpEntries(mcpServers, allowedUrls, logger)
+  if (mcpOnly) {
+    if (!servers.length || servers.length !== Object.keys(mcpServers).length) {
+      throw Errors.upstream('业务工具暂不可用，请稍后重试')
+    }
+    for (const server of servers) directOnly(server)
+  }
   if (!servers.length) return []
   const { StreamableHttpTransport } = await import(transportModule.href)
   const endpoints = new Map(servers.map(s => [s.name, s.config]))
@@ -69,12 +123,28 @@ export async function buildMcpExtensions({ mcpServers, allowedUrls, oauth, usern
         authProvider: oauth?.provider({ username, server: name, serverUrl: approved.url, onChallenge(challenge) { oauth.challenges.set(`${username}:${name}`, challenge) } }),
         fetch(url, init) {
           if (String(url) !== approved.url) throw new Error('Unapproved MCP request')
-          return fetch(url, { ...init, redirect: 'error' })
+          return fetchMcpResponse(url, init, logger, runId)
         },
       })
     },
     ...(Number.isFinite(startupWaitMs) ? { startupWaitMs } : {}),
   })
   const headlessMcp = pi => mcp({ ...pi, registerCommand() {} }) // no /mcp login or config mutation
+  if (mcpOnly) {
+    // Exclude resource readers and indirect execution extensions. Preserve
+    // re-registration as hidden when a connector withdraws a previously offered tool.
+    return [pi => {
+      const registered = new Set()
+      return headlessMcp({
+        ...pi,
+        registerTool(tool) {
+          if (!tool.namespace?.name?.startsWith('mcp__')) return
+          if (tool.exposure === 'hidden' && !registered.has(tool.name)) return
+          registered.add(tool.name)
+          pi.registerTool(tool)
+        },
+      })
+    }]
+  }
   return [headlessMcp, createCodemodeExtension({ mode: 'on', models: false }), createToolSearchExtension()]
 }

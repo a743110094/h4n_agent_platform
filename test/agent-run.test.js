@@ -121,15 +121,18 @@ describe('agent profile 接进这一轮', () => {
   let runService
   let catalogReads
   let diagnosticStarts
+  let restrictedIds
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'ap-agent-run-'))
     const skillDir = await makeSkills(root)
+    restrictedIds = []
     const config = {
       dataDir: root,
       memory: { enabled: false, capture: false },
       projects: { enabled: false },
       agents: { enabled: true },
+      mcp: { enabled: true, onlyAgentIds: restrictedIds },
       cron: { enabled: false },
       limits: { maxConcurrentRuns: 8, maxRunsPerUser: 2, runTimeoutMs: 30000 },
       skills: { dirs: [skillDir], libsDir: '' },
@@ -164,6 +167,16 @@ describe('agent profile 接进这一轮', () => {
     sessionKey: 'main',
     prompt: '你好',
     ...overrides,
+  })
+
+  test('restricted market runs stop when their bound catalog cannot be loaded', async () => {
+    const draft = await agents.create({ username: 'author', name: 'Restricted', systemPrompt: 'Run safely', mcpServerIds: ['docs'] })
+    const { id } = await agents.publish({ username: 'author', agentId: draft.id, version: 1 })
+    restrictedIds.push(draft.id)
+    const captured = captureSystemPrompt()
+    await assert.rejects(run({ agentId: id }), { status: 502 })
+    assert.deepEqual(catalogReads, [{ username: 'zhangsan', ids: ['docs'] }])
+    assert.equal(captured.systemPrompt, '')
   })
 
   test('market runs bind only the caller and reject replaced or withdrawn sessions before model access', async () => {
