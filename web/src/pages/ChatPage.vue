@@ -22,6 +22,7 @@ import { formatTokens } from '@/lib/format.js'
 const scroller = ref(null)
 const previewFile = ref(null)
 const copiedDebug = ref(false)
+const showScrollBottom = ref(false)
 
 const turns = computed(() => (state.live ? [...state.turns, state.live] : state.turns))
 
@@ -89,9 +90,25 @@ function pinnedToBottom() {
   return node.scrollHeight - node.scrollTop - node.clientHeight < 80
 }
 
-function scrollToBottom() {
+function updateScrollButton() {
   const node = scroller.value
-  if (node) node.scrollTop = node.scrollHeight
+  if (!node || !turns.value.length) {
+    showScrollBottom.value = false
+    return
+  }
+  const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+  showScrollBottom.value = distance > 180
+}
+
+function scrollToBottom(smooth = false) {
+  const node = scroller.value
+  if (!node) return
+  if (smooth && typeof node.scrollTo === 'function') {
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+  } else {
+    node.scrollTop = node.scrollHeight
+  }
+  showScrollBottom.value = false
 }
 
 /**
@@ -103,12 +120,15 @@ watch(
   () => [turns.value.length, state.live?.blocks.length, JSON.stringify(state.live?.blocks.map((b) => b.text?.length ?? b.status))],
   () => {
     const pinned = pinnedToBottom()
-    nextTick(() => { if (pinned) scrollToBottom() })
+    nextTick(() => {
+      if (pinned) scrollToBottom()
+      else updateScrollButton()
+    })
   },
 )
 // 换会话就直接落到底：那是"回到上次聊到哪儿"的位置
-watch(() => state.activeKey, () => nextTick(scrollToBottom))
-watch(() => state.loadingSession, (loading) => { if (!loading) nextTick(scrollToBottom) })
+watch(() => state.activeKey, () => nextTick(() => scrollToBottom()))
+watch(() => state.loadingSession, (loading) => { if (!loading) nextTick(() => scrollToBottom()) })
 
 /* ═══════════════ 顶栏动作 ═══════════════ */
 
@@ -162,7 +182,7 @@ function usePrompt(prompt) {
 </script>
 
 <template>
-  <main class="thread">
+  <main class="thread" :class="{ 'is-embed': state.embed }">
     <header v-if="!state.embed" class="thread-head">
       <button
         v-if="state.sidebarCollapsed"
@@ -250,7 +270,7 @@ function usePrompt(prompt) {
       </button>
     </div>
 
-    <div ref="scroller" class="messages">
+    <div ref="scroller" class="messages" @scroll.passive="updateScrollButton">
       <div v-if="state.loadingSession" class="loading-hint">
         <span class="spinner" />正在载入这条会话…
       </div>
@@ -274,7 +294,10 @@ function usePrompt(prompt) {
             class="hero-card"
             @click="usePrompt(sample.prompt)"
           >
-            <span class="hero-card-head"><AppIcon :name="sample.icon" :size="15" />{{ sample.title }}</span>
+            <span class="hero-card-head">
+              <span class="hero-card-icon" aria-hidden="true"><AppIcon :name="sample.icon" :size="14" /></span>
+              {{ sample.title }}
+            </span>
             <span class="hero-card-body">{{ sample.prompt }}</span>
           </button>
         </div>
@@ -307,19 +330,32 @@ function usePrompt(prompt) {
       </div>
     </div>
 
-    <div v-if="targetUnavailable()" class="banner" role="alert">
-      {{ targetUnavailable() }}
+    <div class="thread-dock">
+      <button
+        v-if="showScrollBottom"
+        type="button"
+        class="scroll-bottom-btn"
+        title="回到底部"
+        @click="scrollToBottom(true)"
+      >
+        <AppIcon name="chevron-down" :size="14" />
+        回到底部
+      </button>
+
+      <div v-if="targetUnavailable()" class="banner" role="alert">
+        {{ targetUnavailable() }}
+      </div>
+      <!--
+        提问条贴在输入框**正上方**：提问的语义是「我现在卡住了，你选一个」，
+        它是下一步的入口，放在这儿用户答完直接继续说话，视线不用来回跳。
+        提问条与输入框**同时存在**（答完接着打字，不用在两条之间切）；
+        只有 banner（会话目标不可用）显示时，两者都不渲染。
+      -->
+      <template v-else>
+        <AskQuestionPanel v-if="pendingAsk" :block="pendingAsk" />
+        <ChatComposer @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+      </template>
     </div>
-    <!--
-      提问条贴在输入框**正上方**：提问的语义是「我现在卡住了，你选一个」，
-      它是下一步的入口，放在这儿用户答完直接继续说话，视线不用来回跳。
-      提问条与输入框**同时存在**（答完接着打字，不用在两条之间切）；
-      只有 banner（会话目标不可用）显示时，两者都不渲染。
-    -->
-    <template v-else>
-      <AskQuestionPanel v-if="pendingAsk" :block="pendingAsk" />
-      <ChatComposer @preview="state.lightbox = $event" @open-file="previewFile = $event" />
-    </template>
 
     <FilePreview v-if="previewFile" :file="previewFile" @close="previewFile = null" />
   </main>
@@ -327,11 +363,12 @@ function usePrompt(prompt) {
 
 <style scoped>
 .thread {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
-  background: var(--background);
+  background: var(--surface-canvas);
   container-type: inline-size;
 }
 
@@ -345,6 +382,8 @@ function usePrompt(prompt) {
   height: var(--head-h);
   padding: 0 16px;
   border-bottom: 1px solid var(--border);
+  background: var(--surface-elevated);
+  backdrop-filter: blur(12px);
 }
 .thread-title {
   flex: 1;
@@ -353,6 +392,7 @@ function usePrompt(prompt) {
   overflow: hidden;
   font-size: 14.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -373,15 +413,18 @@ function usePrompt(prompt) {
   padding: 6px 24px 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--surface-card);
   color: var(--muted-foreground);
   font-size: 13px;
   cursor: pointer;
   appearance: none;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
 }
-.select-wrap select:hover {
-  background: var(--secondary);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .select-wrap select:hover {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
 }
 .select-caret {
   position: absolute;
@@ -393,6 +436,7 @@ function usePrompt(prompt) {
 /* 面板开着时按钮保持高亮，否则看不出这个抽屉是谁打开的 */
 .ghost-btn.on {
   border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--border));
+  background: var(--brand-soft);
   color: var(--brand-accent);
 }
 
@@ -403,7 +447,7 @@ function usePrompt(prompt) {
   flex: 0 0 auto;
   padding: 9px 14px;
   border-bottom: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
-  background: color-mix(in srgb, var(--warning) 12%, var(--background));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface-card));
   color: var(--warning);
   font-size: 13px;
 }
@@ -415,15 +459,62 @@ function usePrompt(prompt) {
 .messages {
   flex: 1;
   min-height: 0;
-  padding: 20px 0 8px;
+  padding: 18px 0 14px;
   overflow-y: auto;
   overflow-x: hidden;
   /* 流式追加内容时不要让浏览器把滚动"锚"回原位，我们自己管跟随 */
   overflow-anchor: none;
 }
 .messages-inner {
-  width: min(var(--content-w), calc(100% - 32px));
+  width: min(var(--content-w), calc(100% - 28px));
   margin: 0 auto;
+}
+
+.thread-dock {
+  position: relative;
+  flex: 0 0 auto;
+  padding-top: 6px;
+  background: linear-gradient(
+    to top,
+    var(--surface-canvas) 78%,
+    color-mix(in srgb, var(--surface-canvas) 0%, transparent)
+  );
+}
+
+.scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  top: -36px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(10px);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .scroll-bottom-btn:hover {
+    border-color: color-mix(in srgb, var(--brand-accent) 42%, var(--border));
+    background: var(--surface-card);
+    color: var(--brand-accent);
+  }
+}
+.scroll-bottom-btn:active {
+  transform: translateX(-50%) scale(0.96);
 }
 
 /**
@@ -464,38 +555,44 @@ function usePrompt(prompt) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: min(var(--content-w), calc(100% - 32px));
+  width: min(var(--content-w), calc(100% - 28px));
   margin: 0 auto;
-  padding: clamp(32px, 12vh, 120px) 0 24px;
+  padding: clamp(28px, 10vh, 100px) 0 20px;
   text-align: center;
+}
+.thread.is-embed .hero {
+  padding: clamp(16px, 5vh, 40px) 0 14px;
 }
 .hero-logo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 16px;
-  border-radius: 16px;
-  background: var(--brand-accent);
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  border-radius: 17px;
+  background: var(--brand-gradient);
   color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 12px 26px -8px color-mix(in srgb, var(--brand-accent) 52%, transparent);
 }
 .hero h2 {
   margin: 0 0 8px;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 .hero p {
-  margin: 0 0 26px;
-  max-width: 460px;
+  margin: 0 0 22px;
+  max-width: 440px;
   color: var(--muted-foreground);
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.62;
 }
 .hero-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 10px;
   width: 100%;
 }
@@ -505,30 +602,52 @@ function usePrompt(prompt) {
   gap: 6px;
   padding: 13px 14px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: transparent;
+  border-radius: 14px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-out),
+    transform 150ms var(--ease-out);
 }
-.hero-card:hover {
-  background: var(--secondary);
-  border-color: color-mix(in srgb, var(--brand-accent) 32%, var(--border));
+@media (hover: hover) and (pointer: fine) {
+  .hero-card:hover {
+    border-color: color-mix(in srgb, var(--brand-accent) 40%, var(--border));
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+  }
+}
+.hero-card:active {
+  transform: scale(0.985);
 }
 .hero-card-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--foreground);
   font-size: 13.5px;
   font-weight: 600;
+}
+.hero-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand-accent);
 }
 .hero-card-body {
   display: -webkit-box;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 1.56;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
@@ -557,6 +676,17 @@ function usePrompt(prompt) {
   .thread-actions .select-wrap {
     flex: 1 1 150px;
     max-width: 190px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-bottom-btn,
+  .hero-card {
+    transition: none;
+  }
+  .hero-card:hover,
+  .hero-card:active {
+    transform: none;
   }
 }
 </style>

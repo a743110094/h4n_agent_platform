@@ -32,6 +32,12 @@ const contextInfo = computed(() => {
   return [`作品「${context.meta.title}」`, context.pick.selector].filter(Boolean).join(' · ')
 })
 
+const placeholder = computed(() => {
+  if (state.composerContext) return '说说这一处要怎么改 —— 只有选中的那个元素会被改动'
+  if (state.embed) return '输入问题、单号或粘贴截图（Enter 发送，/ 调出指令）'
+  return '给智能助手发消息 —— Enter 发送，Shift+Enter 换行，输入 / 看可用指令，也可以直接把文件拖进来'
+})
+
 /* ═══════════════ 高度自适应 ═══════════════ */
 
 function resize() {
@@ -87,18 +93,40 @@ const SLASH_COMMANDS = [
   { key: '/压缩', hint: '压缩上下文（会话太长时腾出空间）', action: compactCurrentSession },
 ]
 
+const slashManual = ref(false)
+const slashOpen = ref(true)
+
 const slashItems = computed(() => {
+  if (slashManual.value) {
+    return SLASH_COMMANDS.filter((command) => !state.embed || !command.panel)
+  }
   const value = state.draft
   // 只在输入框**以 / 开头**时弹：正文中间的斜杠（路径、日期）不该触发
   if (!value.startsWith('/') || value.includes('\n')) return []
   const filter = value.trim()
   return SLASH_COMMANDS.filter((command) => (!state.embed || !command.panel) && command.key.includes(filter))
 })
-const slashOpen = ref(true)
 
-watch(() => state.draft, () => { slashOpen.value = true })
+watch(() => state.draft, () => {
+  slashManual.value = false
+  slashOpen.value = true
+})
+
+function triggerSlashMenu() {
+  if (slashOpen.value && slashItems.value.length) {
+    slashManual.value = false
+    slashOpen.value = false
+    return
+  }
+  slashManual.value = true
+  slashOpen.value = true
+  nextTick(() => {
+    textarea.value?.focus()
+  })
+}
 
 function applySlash(command) {
+  slashManual.value = false
   slashOpen.value = false
   if (command.panel) {
     state.draft = ''
@@ -217,6 +245,7 @@ function onKeydown(event) {
     return
   }
   if (event.key === 'Escape' && slashOpen.value && slashItems.value.length) {
+    slashManual.value = false
     slashOpen.value = false
     // 这里不 stopPropagation 之外还得挡住全局那层：否则一个 Esc 会顺手把面板也关了
     event.stopPropagation()
@@ -281,9 +310,7 @@ function onInput() {
         v-model="state.draft"
         rows="1"
         class="composer-input"
-        :placeholder="state.composerContext
-          ? '说说这一处要怎么改 —— 只有选中的那个元素会被改动'
-          : '给智能助手发消息 —— Enter 发送，Shift+Enter 换行，输入 / 看可用指令，也可以直接把文件拖进来'"
+        :placeholder="placeholder"
         @input="onInput"
         @keydown="onKeydown"
         @paste="onPaste"
@@ -300,7 +327,15 @@ function onInput() {
             :title="state.attachments.length >= MAX_FILES ? `最多 ${MAX_FILES} 个附件` : '添加附件（也可以拖进来或直接粘贴）'"
             @click="fileInput?.click()"
           >
-            <AppIcon name="paperclip" :size="17" />
+            <AppIcon name="paperclip" :size="16" />
+          </button>
+          <button
+            type="button"
+            class="slash-trigger"
+            title="调出快捷指令（/）"
+            @click="triggerSlashMenu"
+          >
+            <span>/</span>指令
           </button>
           <span v-if="busy" class="composer-note"><span class="spinner" />正在读取附件…</span>
           <!-- 输入框下面这行「当前在哪个项目里」。没有它，项目指令是隐形生效的 -->
@@ -317,9 +352,9 @@ function onInput() {
           <span v-if="state.compacting" class="composer-note">
             <span class="spinner" />正在压缩上下文…
           </span>
-          <span v-else-if="running" class="composer-note">正在执行，可随时停止（Esc）</span>
+          <span v-else-if="running" class="composer-note">执行中 · Esc 停止</span>
           <button v-if="running" type="button" class="stop-btn" title="停止" @click="stop">
-            <AppIcon name="stop" :size="14" filled />
+            <AppIcon name="stop" :size="13" filled />
           </button>
           <button
             v-else
@@ -329,7 +364,7 @@ function onInput() {
             title="发送（Enter）"
             @click="send"
           >
-            <AppIcon name="arrow-up" :size="17" />
+            <AppIcon name="arrow-up" :size="16" />
           </button>
         </div>
       </div>
@@ -347,22 +382,21 @@ function onInput() {
 
 <style scoped>
 .composer-wrap {
-  width: min(var(--content-w), calc(100% - 32px));
-  margin: 0 auto 18px;
+  width: min(var(--content-w), calc(100% - 28px));
+  margin: 0 auto 14px;
 }
 .composer {
   position: relative;
-  padding: 12px;
+  padding: 11px 12px 10px;
   border: 1px solid var(--border);
-  border-radius: 24px;
-  background: var(--background);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--foreground) 8%, transparent),
-    0 12px 28px color-mix(in srgb, var(--foreground) 7%, transparent);
-  transition: border-color 0.12s ease;
+  border-radius: 20px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-composer);
+  transition: border-color 150ms var(--ease-out), box-shadow 180ms var(--ease-out);
 }
 .composer:focus-within {
-  border-color: color-mix(in srgb, var(--brand-accent) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--brand-accent) 48%, var(--border));
+  box-shadow: var(--shadow-composer-focus);
 }
 .composer.dragging {
   border-color: var(--brand-accent);
@@ -370,16 +404,16 @@ function onInput() {
 
 .composer-input {
   width: 100%;
-  min-height: 46px;
+  min-height: 40px;
   max-height: 200px;
-  padding: 3px 4px 8px;
+  padding: 2px 4px 8px;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 15px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.54;
   overflow-y: hidden;
   resize: none;
 }
@@ -391,20 +425,57 @@ function onInput() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  padding-top: 2px;
 }
 .composer-left,
 .composer-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
+
+.slash-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+.slash-trigger span {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--brand-accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .slash-trigger:hover {
+    border-color: color-mix(in srgb, var(--brand-accent) 36%, var(--border));
+    background: var(--brand-soft);
+    color: var(--brand-accent);
+  }
+}
+.slash-trigger:active {
+  transform: scale(0.95);
+}
+
 .composer-note,
 .composer-scope {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
@@ -427,43 +498,65 @@ function onInput() {
   height: 34px;
   border: 0;
   border-radius: 50%;
-  background: var(--foreground);
-  color: var(--background);
+  background: var(--brand-gradient);
+  color: #ffffff;
+  box-shadow: 0 6px 14px -4px color-mix(in srgb, var(--brand-accent) 55%, transparent);
   cursor: pointer;
-  transition: opacity 0.12s ease;
+  transition:
+    transform 120ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    opacity 140ms var(--ease-out);
 }
-.send-btn:hover:not(:disabled) {
-  opacity: 0.88;
+@media (hover: hover) and (pointer: fine) {
+  .send-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 18px -4px color-mix(in srgb, var(--brand-accent) 68%, transparent);
+  }
+}
+.send-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 .send-btn:disabled {
-  opacity: 0.3;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  box-shadow: none;
+  opacity: 0.55;
   cursor: not-allowed;
 }
+
 .stop-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 34px;
   height: 34px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--destructive) 36%, var(--border));
   border-radius: 50%;
-  background: var(--background);
-  color: var(--foreground);
+  background: color-mix(in srgb, var(--destructive) 10%, var(--surface-card));
+  color: var(--destructive);
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out), transform 100ms var(--ease-out);
 }
-.stop-btn:hover {
-  background: var(--secondary);
+@media (hover: hover) and (pointer: fine) {
+  .stop-btn:hover {
+    background: color-mix(in srgb, var(--destructive) 18%, var(--surface-card));
+  }
+}
+.stop-btn:active {
+  transform: scale(0.93);
 }
 
 .slash-menu {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   margin-bottom: 8px;
   padding: 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
-  box-shadow: 0 10px 26px color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-radius: 13px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-composer);
+  transform-origin: bottom left;
 }
 .slash-item {
   display: flex;
@@ -471,10 +564,11 @@ function onInput() {
   gap: 10px;
   padding: 7px 9px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms var(--ease-out);
 }
 .slash-item:hover,
 .slash-item:first-child {
@@ -482,8 +576,12 @@ function onInput() {
 }
 .slash-key {
   flex: 0 0 auto;
-  color: var(--foreground);
-  font-size: 13px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand-accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
   font-weight: 600;
 }
 .slash-hint {
@@ -505,8 +603,8 @@ function onInput() {
   justify-content: center;
   gap: 9px;
   border: 1.5px dashed var(--brand-accent);
-  border-radius: 24px;
-  background: color-mix(in srgb, var(--background) 88%, var(--brand-accent));
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--surface-card) 90%, var(--brand-accent));
   color: var(--brand-accent);
   font-size: 13.5px;
   font-weight: 500;
@@ -516,5 +614,21 @@ function onInput() {
 
 .file-input {
   display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .slash-trigger,
+  .send-btn,
+  .stop-btn,
+  .slash-item {
+    transition: none;
+  }
+  .send-btn:hover,
+  .send-btn:active,
+  .stop-btn:active,
+  .slash-trigger:active {
+    transform: none;
+  }
 }
 </style>

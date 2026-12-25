@@ -54,15 +54,16 @@ function traceStatus(trace) {
     <div class="assistant-head">
       <span class="assistant-avatar"><AppIcon name="sparkle" :size="12" filled /></span>
       <span class="assistant-name">智能助手</span>
+      <span v-if="!props.turn.done" class="assistant-live-dot" aria-hidden="true" />
       <span v-if="props.turn.meta" class="assistant-stats">{{ props.turn.meta }}</span>
     </div>
 
     <div class="assistant-body">
       <template v-for="item in items" :key="item.key">
-        <div v-if="item.kind === 'thinking'" class="thinking">
+        <div v-if="item.kind === 'thinking'" class="thinking" :class="{ open: thinkingOpen.has(item.key) }">
           <button type="button" class="thinking-head" @click="toggleThinking(item.key)">
-            <AppIcon :name="thinkingOpen.has(item.key) ? 'chevron-down' : 'chevron-right'" :size="13" />
-            思考过程
+            <AppIcon name="chevron-right" :size="13" class="thinking-caret" />
+            <span>思考过程</span>
           </button>
           <div v-if="thinkingOpen.has(item.key)" class="thinking-text">{{ item.block.text }}</div>
         </div>
@@ -126,13 +127,17 @@ function traceStatus(trace) {
       -->
       <div v-if="!props.turn.done && props.turn.reconnecting" class="waiting">
         <span class="spinner" />
-        连接已断开，正在重连（第 {{ props.turn.reconnecting.attempt }}/{{ props.turn.reconnecting.max }} 次）…
-        <span class="hint">这一轮仍在服务端继续，接回来就能看到</span>
+        <span>
+          连接已断开，正在重连（第 {{ props.turn.reconnecting.attempt }}/{{ props.turn.reconnecting.max }} 次）…
+          <span class="hint">这一轮仍在服务端继续，接回来就能看到</span>
+        </span>
       </div>
       <div v-else-if="!props.turn.done && props.turn.retry" class="waiting">
         <span class="spinner" />
-        模型调用失败，{{ Math.round(props.turn.retry.delayMs / 1000) }} 秒后重试（第
-        {{ props.turn.retry.attempt }}/{{ props.turn.retry.maxAttempts }} 次）…
+        <span>
+          模型调用失败，{{ Math.round(props.turn.retry.delayMs / 1000) }} 秒后重试（第
+          {{ props.turn.retry.attempt }}/{{ props.turn.retry.maxAttempts }} 次）…
+        </span>
       </div>
       <!--
         正在压缩上下文。排在"正在思考"之前，因为这段等待有具体的原因，
@@ -143,20 +148,22 @@ function traceStatus(trace) {
       -->
       <div v-else-if="!props.turn.done && props.turn.compacting" class="waiting">
         <span class="spinner" />
-        <template v-if="props.turn.compacting.reason === 'overflow'">
-          上下文已经满了，正在压缩后重试…
-          <span class="hint">这条会话很长了，开一条新的会更快</span>
-        </template>
-        <template v-else>
-          正在压缩上下文（把前面的对话折成摘要）…
-          <span class="hint">要另外调一次模型，可能要十几秒</span>
-        </template>
+        <span>
+          <template v-if="props.turn.compacting.reason === 'overflow'">
+            上下文已经满了，正在压缩后重试…
+            <span class="hint">这条会话很长了，开一条新的会更快</span>
+          </template>
+          <template v-else>
+            正在压缩上下文（把前面的对话折成摘要）…
+            <span class="hint">要另外调一次模型，可能要十几秒</span>
+          </template>
+        </span>
       </div>
       <div v-else-if="!props.turn.done && !props.turn.blocks.length" class="waiting">
-        <span class="spinner" />正在思考…
+        <span class="spinner" /><span>正在思考…</span>
       </div>
       <div v-else-if="!props.turn.done && !hasText" class="waiting">
-        <span class="spinner" />正在生成回复…
+        <span class="spinner" /><span>正在生成回复…</span>
       </div>
 
       <div v-if="props.turn.retriedCount" class="retry-note">
@@ -183,7 +190,13 @@ function traceStatus(trace) {
     </div>
 
     <div class="message-meta">
-      <button type="button" class="msg-copy" :title="copied ? '已复制' : '复制回复'" @click="copy">
+      <button
+        type="button"
+        class="msg-copy"
+        :class="{ copied }"
+        :title="copied ? '已复制' : '复制回复'"
+        @click="copy"
+      >
         <AppIcon :name="copied ? 'check' : 'copy'" :size="13" />
       </button>
       <span v-if="props.turn.timestamp" class="message-time">{{ formatClock(props.turn.timestamp) }}</span>
@@ -194,30 +207,49 @@ function traceStatus(trace) {
 <style scoped>
 .message-row {
   position: relative;
-  padding-bottom: 20px;
+  padding-bottom: 24px;
 }
 
 .assistant-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 6px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .assistant-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  border-radius: 6px;
-  background: var(--brand-accent);
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: 7px;
+  background: var(--brand-gradient);
   color: #fff;
+  box-shadow: 0 3px 8px -2px color-mix(in srgb, var(--brand-accent) 48%, transparent);
 }
 .assistant-name {
   color: var(--foreground);
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.assistant-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  animation: livePulse 1.4s ease-in-out infinite;
+}
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
 }
 .assistant-stats {
   color: var(--muted-foreground);
@@ -231,29 +263,46 @@ function traceStatus(trace) {
 }
 
 .thinking {
-  margin: 8px 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
+  margin: 8px 0 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid color-mix(in srgb, var(--brand-accent) 42%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-card) 86%, var(--secondary));
 }
 .thinking-head {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  width: 100%;
   padding: 2px 0;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   font-size: 12.5px;
   font-weight: 600;
+  text-align: left;
   cursor: pointer;
+  transition: color 140ms var(--ease-out);
 }
-.thinking-head:hover {
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .thinking-head:hover {
+    color: var(--foreground);
+  }
+}
+.thinking-caret {
+  flex: 0 0 auto;
+  transition: transform 160ms var(--ease-out);
+}
+.thinking.open .thinking-caret {
+  transform: rotate(90deg);
 }
 .thinking-text {
-  margin-top: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 12.8px;
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
@@ -328,16 +377,23 @@ function traceStatus(trace) {
 }
 
 .waiting {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 0;
+  margin-top: 4px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 /* 重连提示里那句"这一轮仍在服务端继续" —— 比主句轻一档，它是安慰不是状态 */
 .waiting .hint {
-  opacity: 0.7;
+  margin-left: 4px;
+  opacity: 0.78;
   font-size: 12px;
 }
 .retry-note {
@@ -351,17 +407,20 @@ function traceStatus(trace) {
   align-items: flex-start;
   gap: 8px;
   margin-top: 10px;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   font-size: 13px;
   line-height: 1.6;
 }
 .notice.warn {
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 26%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface-card));
   color: var(--warning);
 }
 .notice.error {
-  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  border-color: color-mix(in srgb, var(--destructive) 28%, transparent);
+  background: color-mix(in srgb, var(--destructive) 10%, var(--surface-card));
   color: var(--destructive);
 }
 .notice em {
@@ -380,12 +439,12 @@ function traceStatus(trace) {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 18px;
+  height: 20px;
   color: var(--muted-foreground);
   font-size: 11px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease;
+  transition: opacity 140ms var(--ease-out);
 }
 .message-row:hover .message-meta,
 .message-meta:focus-within {
@@ -399,7 +458,12 @@ function traceStatus(trace) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .message-meta {
+  .assistant-live-dot {
+    animation: none;
+  }
+  .message-meta,
+  .thinking-caret,
+  .msg-copy {
     transition: none;
   }
 }
@@ -419,9 +483,18 @@ function traceStatus(trace) {
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
 }
-.msg-copy:hover {
-  background: var(--secondary);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .msg-copy:hover {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+}
+.msg-copy:active {
+  transform: scale(0.92);
+}
+.msg-copy.copied {
+  color: var(--success);
 }
 </style>

@@ -36,7 +36,13 @@ async function copy() {
         <div v-if="props.turn.images" class="image-note">（含 {{ props.turn.images }} 张图片）</div>
       </div>
       <div class="message-meta">
-        <button type="button" class="msg-copy" :title="copied ? '已复制' : '复制'" @click="copy">
+        <button
+          type="button"
+          class="msg-copy"
+          :class="{ copied }"
+          :title="copied ? '已复制' : '复制'"
+          @click="copy"
+        >
           <AppIcon :name="copied ? 'check' : 'copy'" :size="13" />
         </button>
         <span v-if="props.turn.timestamp" class="message-time">{{ formatClock(props.turn.timestamp) }}</span>
@@ -50,7 +56,7 @@ async function copy() {
   position: relative;
   /* 底部这条通道是给悬停时才出现的时间/复制留的：它出现时不会把下面的内容顶开，
      消失时也不会留一块空洞。同时它就是消息之间的呼吸感。 */
-  padding-bottom: 20px;
+  padding-bottom: 22px;
 }
 .user-row {
   display: flex;
@@ -61,21 +67,35 @@ async function copy() {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: min(76%, 640px);
+  max-width: min(80%, 640px);
 }
 .user-bubble {
   padding: 10px 14px;
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--secondary) 76%, var(--background));
-  color: var(--foreground);
-  font-size: 15px;
-  line-height: 1.55;
+  border-radius: 18px 18px 5px 18px;
+  background: var(--brand-gradient);
+  color: #ffffff;
+  font-size: 14.5px;
+  line-height: 1.58;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 6px 16px -6px color-mix(in srgb, var(--brand-accent) 46%, transparent);
+}
+.user-bubble :deep(.file-chip) {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.92);
+}
+.user-bubble :deep(.file-chip .chip-name),
+.user-bubble :deep(.file-chip small),
+.user-bubble :deep(.file-chip .chip-icon) {
+  color: #ffffff;
 }
 .user-element {
   margin-bottom: 8px;
-  /* 气泡是主色底，chip 自己那层浅色底在上面会糊成一片，压深一点 */
-  background: color-mix(in srgb, var(--background) 22%, transparent);
-  border-color: color-mix(in srgb, var(--background) 35%, transparent);
+  /* 气泡是主色底，chip 自己那层浅色底在上面会糊成一片，压成通透浅白 */
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
 }
 
 .user-text {
@@ -85,14 +105,14 @@ async function copy() {
 }
 .image-note {
   margin-top: 6px;
-  color: var(--muted-foreground);
+  color: rgba(255, 255, 255, 0.84);
   font-size: 12px;
 }
 
 .message-meta {
   position: absolute;
   right: 2px;
-  bottom: -18px;
+  bottom: -19px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -103,7 +123,7 @@ async function copy() {
   /* 用 pointer-events 而不是 visibility 关掉交互：按钮仍然可以被键盘聚焦，
      :focus-within 会把整条footer显示出来 —— 这是键盘用户唯一的入口 */
   pointer-events: none;
-  transition: opacity 0.12s ease;
+  transition: opacity 140ms var(--ease-out);
 }
 .message-row:hover .message-meta,
 .message-meta:focus-within {
@@ -118,7 +138,8 @@ async function copy() {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .message-meta {
+  .message-meta,
+  .msg-copy {
     transition: none;
   }
 }
@@ -138,9 +159,18 @@ async function copy() {
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
 }
-.msg-copy:hover {
-  background: var(--secondary);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .msg-copy:hover {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+}
+.msg-copy:active {
+  transform: scale(0.92);
+}
+.msg-copy.copied {
+  color: var(--success);
 }
 </style>

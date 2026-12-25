@@ -51,7 +51,7 @@ const opened = computed(() => state.artifactDetail?.meta?.id === props.card.id &
 
     <span class="art-open">
       {{ props.card.pending ? '生成中' : opened ? '查看中' : '打开' }}
-      <AppIcon v-if="!props.card.pending" name="chevron-right" :size="14" />
+      <AppIcon v-if="!props.card.pending" name="chevron-right" :size="14" class="art-arrow" />
     </span>
   </button>
 </template>
@@ -63,20 +63,35 @@ const opened = computed(() => state.artifactDetail?.meta?.id === props.card.id &
   gap: 11px;
   width: 100%;
   margin: 10px 0;
-  padding: 12px 13px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--secondary) 42%, var(--background));
+  border-radius: 14px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition:
+    border-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-out),
+    transform 150ms var(--ease-out);
 }
-.artifact-card:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--border));
-  background: color-mix(in srgb, var(--brand-accent) 6%, var(--background));
+@media (hover: hover) and (pointer: fine) {
+  .artifact-card:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--brand-accent) 44%, var(--border));
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+  }
+  .artifact-card:hover:not(:disabled) .art-arrow {
+    transform: translateX(2px);
+    color: var(--brand-accent);
+  }
+}
+.artifact-card:active:not(:disabled) {
+  transform: scale(0.985);
 }
 .artifact-card.opened {
   border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--brand-accent) 5%, var(--surface-card));
 }
 .artifact-card.pending {
   cursor: default;
@@ -89,8 +104,8 @@ const opened = computed(() => state.artifactDetail?.meta?.id === props.card.id &
   width: 34px;
   height: 34px;
   flex: 0 0 34px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
+  border-radius: 10px;
+  background: var(--brand-soft);
   color: var(--brand-accent);
 }
 
@@ -121,5 +136,20 @@ const opened = computed(() => state.artifactDetail?.meta?.id === props.card.id &
   flex: 0 0 auto;
   color: var(--muted-foreground);
   font-size: 12px;
+  font-weight: 500;
+}
+.art-arrow {
+  transition: transform 160ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artifact-card,
+  .art-arrow {
+    transition: none;
+  }
+  .artifact-card:hover,
+  .artifact-card:active {
+    transform: none;
+  }
 }
 </style>

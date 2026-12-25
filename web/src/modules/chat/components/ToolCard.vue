@@ -25,14 +25,18 @@ const argsText = computed(() => {
 </script>
 
 <template>
-  <div class="tool-card" :class="`is-${props.block.status}`">
+  <div class="tool-card" :class="[`is-${props.block.status}`, { open }]">
     <button type="button" class="tool-head" @click="open = !open">
-      <span class="spinner" v-if="running" />
-      <AppIcon v-else :name="icon" :size="14" class="tool-icon" />
+      <span class="tool-badge" aria-hidden="true">
+        <span class="spinner" v-if="running" />
+        <AppIcon v-else :name="icon" :size="13" class="tool-icon" />
+      </span>
       <span class="tool-name">{{ label }}</span>
-      <span class="tool-brief">{{ brief }}</span>
-      <span class="tool-status">{{ TOOL_STATUS_TEXT[props.block.status] || '' }}</span>
-      <AppIcon :name="open ? 'chevron-down' : 'chevron-right'" :size="14" class="tool-caret" />
+      <span v-if="brief" class="tool-brief">{{ brief }}</span>
+      <span v-if="TOOL_STATUS_TEXT[props.block.status]" class="tool-status">
+        {{ TOOL_STATUS_TEXT[props.block.status] }}
+      </span>
+      <AppIcon name="chevron-right" :size="14" class="tool-caret" />
     </button>
 
     <div v-if="open" class="tool-body">
@@ -72,14 +76,16 @@ const argsText = computed(() => {
   margin: 8px 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--secondary) 42%, var(--background));
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
+  transition: border-color 150ms var(--ease-out);
 }
 .tool-card.is-error {
-  border-color: color-mix(in srgb, var(--destructive) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--destructive) 36%, var(--border));
 }
 .tool-card.is-running {
-  border-color: color-mix(in srgb, var(--brand-accent) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--brand-accent) 42%, var(--border));
 }
 
 .tool-head {
@@ -87,24 +93,46 @@ const argsText = computed(() => {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
 }
-.tool-head:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .tool-head:hover {
+    background: color-mix(in srgb, var(--secondary) 65%, transparent);
+  }
+}
+.tool-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: 7px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.tool-card.is-running .tool-badge {
+  background: var(--brand-soft);
+  color: var(--brand-accent);
+}
+.tool-card.is-error .tool-badge {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
 }
 .tool-icon {
-  color: var(--muted-foreground);
+  color: inherit;
 }
 .tool-name {
   flex: 0 0 auto;
   color: var(--foreground);
-  font-weight: 500;
+  font-weight: 600;
 }
 .tool-brief {
   flex: 1 1 auto;
@@ -117,22 +145,42 @@ const argsText = computed(() => {
 }
 .tool-status {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+}
+.tool-card.is-running .tool-status {
+  background: var(--brand-soft);
+  color: var(--brand-accent);
+}
+.tool-card.is-done .tool-status {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
 }
 .tool-card.is-error .tool-status {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
   color: var(--destructive);
 }
 .tool-card.is-aborted .tool-status {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
   color: var(--warning);
 }
 .tool-caret {
   flex: 0 0 auto;
   color: var(--muted-foreground);
+  transition: transform 160ms var(--ease-out);
+}
+.tool-card.open .tool-caret {
+  transform: rotate(90deg);
 }
 
 .tool-body {
   padding: 2px 10px 10px;
   border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 72%, var(--surface-card));
 }
 .tool-body h4 {
   margin: 10px 0 5px;
@@ -147,7 +195,7 @@ const argsText = computed(() => {
   padding: 9px 10px;
   max-height: 340px;
   border-radius: var(--radius-sm);
-  background: var(--background);
+  background: var(--surface-card);
   border: 1px solid var(--border);
   color: var(--foreground);
   font-family: var(--font-mono);
@@ -176,5 +224,13 @@ const argsText = computed(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   cursor: zoom-in;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-card,
+  .tool-head,
+  .tool-caret {
+    transition: none;
+  }
 }
 </style>
