@@ -91,6 +91,9 @@ COPY --from=build /build/package.json ./
 COPY --from=build /build/shared/ ./shared/
 COPY --from=build /build/src/ ./src/
 COPY --from=build /build/web/dist/ ./web/dist/
+
+ARG AGENTPOD_REVISION=unknown
+LABEL org.opencontainers.image.revision=$AGENTPOD_REVISION
 # Prisma schema、迁移与 config：运行时 entrypoint 靠 `prisma migrate deploy` 建/升级表
 COPY --from=build /build/prisma/ ./prisma/
 COPY --from=build /build/prisma.config.ts ./
