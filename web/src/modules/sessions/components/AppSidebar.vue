@@ -19,6 +19,11 @@ const others = computed(() => state.sessions.filter((s) => !s.pinned))
 const devMode = computed(() => state.health?.authMode === 'dev')
 const passwordMode = computed(() => state.health?.authMode === 'password')
 
+function closeSidebar() {
+  if (window.matchMedia('(max-width: 760px)').matches) state.mobileSidebarOpen = false
+  else state.sidebarCollapsed = true
+}
+
 async function onProjectChange(event) {
   const value = event.target.value
   if (value === '__new__') {
@@ -72,7 +77,7 @@ function onDevUsernameChange(event) {
 </script>
 
 <template>
-  <aside class="sidebar">
+  <aside id="app-sidebar" class="sidebar">
     <div class="brand">
       <div class="brand-lockup">
         <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
@@ -82,7 +87,13 @@ function onDevUsernameChange(event) {
         只负责**收起**。收起之后整条侧栏（连同这个按钮）都不在了，
         展开的入口在正文区顶栏 —— 见下面样式里那段说明。
       -->
-      <button type="button" class="icon-btn" title="收起会话列表" @click="state.sidebarCollapsed = true">
+      <button
+        type="button"
+        class="icon-btn"
+        :title="state.mobileSidebarOpen ? '关闭会话列表' : '收起会话列表'"
+        :aria-label="state.mobileSidebarOpen ? '关闭会话列表' : '收起会话列表'"
+        @click="closeSidebar"
+      >
         <AppIcon name="panel-close" :size="17" />
       </button>
     </div>
@@ -331,6 +342,51 @@ function onDevUsernameChange(event) {
   min-width: calc(var(--sidebar-w) - 16px);
 }
 @media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}
+
+/*
+  移动端把侧栏改成覆盖式抽屉。桌面端保留原来的固定列和手动收起行为；
+  手机上没有理由让 272px 的导航永久吃掉正文宽度。
+*/
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 80;
+    width: min(86vw, 320px);
+    max-width: 320px;
+    padding: 10px 8px;
+    border-right: 1px solid var(--border);
+    box-shadow: 18px 0 44px -30px rgb(0 0 0 / 0.72);
+    transform: translateX(-100%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.2s ease, visibility 0.2s ease;
+  }
+  .sidebar > * {
+    min-width: 0;
+  }
+  /* 如果用户先在桌面收起过侧栏，进入手机宽度时仍要允许抽屉展开。 */
+  .layout.sidebar-collapsed .sidebar {
+    width: min(86vw, 320px);
+    padding: 10px 8px;
+    border-right: 1px solid var(--border);
+  }
+  .layout.sidebar-collapsed .sidebar > * {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .layout.mobile-sidebar-open .sidebar {
+    transform: none;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
   .sidebar {
     transition: none;
   }

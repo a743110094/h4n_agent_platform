@@ -731,6 +731,7 @@ function partialNote(row) {
         <button type="button" :class="{ on: state.adminTab === 'menu' }" @click="setAdminTab('menu')">菜单</button>
       </nav>
 
+      <div class="head-tools">
       <!--
         表头这几个数一律用**服务端回的全局数**，不是 `xxx.length`。
         分页之后数组长度的含义是"当前加载了几条" —— 每点一次「加载更多」
@@ -822,6 +823,7 @@ function partialNote(row) {
         <button v-else-if="state.adminTab === 'groups'" type="button" class="primary-btn" @click="startCreateGroup">
           <AppIcon name="plus" :size="14" />新建分组
         </button>
+      </div>
       </div>
     </header>
 
@@ -2208,10 +2210,18 @@ function partialNote(row) {
   font-size: 12px;
   white-space: nowrap;
 }
+.head-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-left: auto;
+}
 .head-right {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-left: auto;
 }
 .back {
@@ -2383,6 +2393,13 @@ function partialNote(row) {
   color: var(--foreground);
   cursor: pointer;
 }
+.create label.switch {
+  flex: 0 0 auto;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
 .switch input {
   width: 14px;
   height: 14px;
@@ -2433,11 +2450,14 @@ function partialNote(row) {
   gap: 8px;
 }
 .hint {
-  flex: 1;
+  flex: 0 0 auto;
   margin: 0;
   color: var(--muted-foreground);
   font-size: 11.5px;
   line-height: 1.6;
+}
+.create-foot > .hint {
+  flex: 1;
 }
 
 /*
@@ -3106,12 +3126,52 @@ function partialNote(row) {
   margin-top: 14px;
 }
 
-@media (max-width: 1280px) {
-  .ad-head { flex-wrap: wrap; height: auto; padding: 10px 16px; }
-  .tabs { order: 1; width: 100%; }
-  .head-right { max-width: 100%; flex-wrap: wrap; }
+/*
+  1440px 也容纳不下管理台的全部导航、统计和用量筛选。
+  到 1600px 就允许拆成两层：第一层保留返回/标题/主导航，第二层放
+  当前页统计、搜索、范围切换和操作。不要再把文字压成逐字竖排。
+*/
+@media (max-width: 1600px) {
+  .ad-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding: 8px 16px;
+    row-gap: 8px;
+  }
+  .tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .head-tools {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    margin-left: 0;
+  }
+  .head-count {
+    margin-right: auto;
+  }
+}
+@media (max-width: 1100px) {
+  .tabs {
+    order: 2;
+    width: 100%;
+    flex-basis: 100%;
+  }
+  .head-tools {
+    order: 3;
+  }
 }
 @media (max-width: 860px) {
+  .head-tools { align-items: stretch; }
+  .head-count { flex: 1 0 100%; margin-right: 0; }
+  .head-right {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+  .head-right .search { flex: 1 1 100%; }
+  .head-right .ranges { flex: 0 0 auto; }
   .ad-body { padding: 16px; }
   .acts {
     flex-wrap: wrap;

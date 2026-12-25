@@ -1,0 +1,22 @@
+## 1. Coordination and contract baseline
+- [x] 1.1 Confirm the affected admin usage, session observability, and run-diagnostics API response shapes with the backend owner; document any actual contract gap before changing backend code.
+- [x] 1.2 Confirm `assistant-tool-trace` remains covered by the existing collapsed `codemode` tests and is excluded from remaining implementation except for regression verification.
+
+## 2. Frontend implementation
+- [x] 2.1 Add the responsive authenticated shell and off-canvas sidebar behavior, including a visible drawer trigger and close-on-navigation behavior.
+- [x] 2.2 Reflow the admin usage header into a non-overlapping two-row layout and verify the navigation fallback.
+- [x] 2.3 Scope the `.hint` flex behavior so admin usage and menu notes no longer stretch into blank regions.
+- [x] 2.4 Restyle the new-agent dialog and MCP binding block with the shared design tokens and dialog shell.
+- [x] 2.5 Fix switch/checkbox alignment in admin model and group creation forms.
+- [x] 2.6 Balance the artifact-type selector to eliminate the 5+1 orphan layout.
+- [x] 2.7 Remove duplicate guidance from the cron empty state.
+- [x] 2.8 Reorganize session observability into scannable primary metrics, secondary technical fields, and a clear empty state.
+
+## 3. Backend coordination
+- [x] 3.1 Add or update focused API regression tests only if the contract review finds a real data-shape gap.
+- [x] 3.2 Run the backend tests covering admin usage, session observability, and run diagnostics against the coordinated frontend.
+
+## 4. Verification and release readiness
+- [x] 4.1 Run `npm run lint`, the relevant Node tests, and `npm run web:build`.
+- [x] 4.2 Verify 390×844 shell routes, 768×900 shell/admin pages, and 1440×900 admin usage/menu/form/dialog/observability states in both themes.
+- [x] 4.3 Recheck the original audit evidence and update the audit README with fixed/resolved status before PR.

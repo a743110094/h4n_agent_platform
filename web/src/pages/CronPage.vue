@@ -23,6 +23,7 @@ import { describeSchedule, formatDateTime, formatTime } from '@/lib/format.js'
 const FIRE_STATUS_TEXT = {
   ok: '成功', error: '失败', needs_reauth: '缺登录态', disabled: '已自动停用',
 }
+const CRON_GUIDANCE = '到点后系统会自动叫醒助手执行。也可以直接在对话里说「以后每周一帮我…」。'
 
 const query = ref('')
 const createDialog = ref(null)
@@ -31,6 +32,7 @@ const form = ref(emptyForm())
 
 const custom = computed(() => form.value.preset === 'custom')
 const enabledCount = computed(() => state.crons.filter((cron) => cron.enabled).length)
+const cronNotice = computed(() => state.cronNote === CRON_GUIDANCE ? '' : state.cronNote)
 const shown = computed(() => {
   const term = query.value.trim().toLowerCase()
   if (!term) return state.crons
@@ -114,7 +116,7 @@ onMounted(() => refreshCrons())
           <div class="overview-copy">
             <span class="overview-kicker"><AppIcon name="clock" :size="13" /> SCHEDULE</span>
             <h1>定时任务</h1>
-            <p>到点后系统会自动叫醒助手执行。也可以直接在对话里说「以后每周一帮我…」。</p>
+            <p>{{ CRON_GUIDANCE }}</p>
           </div>
           <div class="overview-count">
             <strong>{{ enabledCount }}</strong>
@@ -141,7 +143,7 @@ onMounted(() => refreshCrons())
           </button>
         </div>
 
-        <p v-if="state.cronNote" class="note" :class="{ warn: state.cronNoteWarn }" role="status">{{ state.cronNote }}</p>
+        <p v-if="cronNotice" class="note" :class="{ warn: state.cronNoteWarn }" role="status">{{ cronNotice }}</p>
 
         <ul v-if="shown.length" class="cron-list">
           <li v-for="cron in shown" :key="cron.id" class="cron-card" :class="{ off: !cron.enabled }">
