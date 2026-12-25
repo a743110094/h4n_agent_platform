@@ -32,6 +32,7 @@ import { createAgentRoutes } from './routes/agents.js'
 import { migrate } from './routes/migrations.js'
 import { createCronRoutes } from './routes/crons.js'
 import { applyGenuiStatus, collectGenuiInteractions, parseTranscript } from '../sessions/transcript.js'
+import { applyAskStatus, collectAskInteractions } from '../sessions/ask-transcript.js'
 import { describeCredential } from '../tools/context.js'
 import { resolveTraceId } from '../trace.js'
 import { genuiEnabledFor } from '../genui/flag.js'
@@ -265,6 +266,22 @@ export function createServer({
     applyGenuiStatus(messages, byId)
     if (!genuiEnabledFor(config, username)) {
       for (const card of cards) if (card.status === 'pending') card.status = 'invalidated'
+    }
+  }
+
+  /**
+   * 主动提问的生命周期 overlay：与 GenUI 同一套语义（持久化记录为准，
+   * 开关关掉时 pending 一律转 invalidated）。
+   */
+  async function refreshAsk(messages, username) {
+    const items = collectAskInteractions(messages)
+    if (!items.length) return
+    const records = await Promise.all(items.map(({ interactionId }) =>
+      genuiStore?.get({ username, interactionId }).catch(() => null)))
+    const byId = new Map(records.filter(Boolean).map((record) => [record.interactionId, record]))
+    applyAskStatus(messages, byId)
+    if (!genuiEnabledFor(config, username)) {
+      for (const item of items) if (item.status === 'pending') item.status = 'invalidated'
     }
   }
 
@@ -1269,6 +1286,7 @@ export function createServer({
          * 纯展示：这里绝不触发任何动作，也不消费 pending 交互。
          */
         await refreshGenui(messages, subject.username)
+        await refreshAsk(messages, subject.username)
         return sendJson(res, 200, {
           sessionKey,
           sessionId: row.sessionId || sessionId,
@@ -1514,14 +1532,46 @@ export function createServer({
         prompt = genuiAccepted.prompt
       }
 
+      /**
+       * 主动提问的回答/跳过：`askAnswer: {interactionId, answers}` 或
+       * `{interactionId, cancelled:true}`。
+       *
+       * 与 genuiAnswer 同一个位置、同一种语义：**开 SSE 之前**完成校验与一次性消费，
+       * 校验失败回正经的 4xx（code + fieldErrors），消费成功后的 prompt 是
+       * `{"askAnswer":{...}}` —— 它作为本轮用户消息进入 transcript。
+       */
+      let askAccepted = null
+      if (body.askAnswer !== undefined && body.askAnswer !== null) {
+        if (genuiAccepted) throw Errors.badRequest('一轮只能提交一种结构化交互', { code: 'invalid_values' })
+        if (attachments.length) throw Errors.badRequest('回答或跳过提问不能携带附件', { code: 'invalid_values' })
+        if (!genuiEnabledFor(config, subject.username)) {
+          throw Errors.badRequest('当前部署未启用主动提问', { code: 'ask_disabled' })
+        }
+        if (typeof body.askAnswer !== 'object' || Array.isArray(body.askAnswer)) {
+          throw Errors.badRequest('askAnswer 必须是对象', { code: 'invalid_values' })
+        }
+        askAccepted = await runService.acceptAskAnswer({
+          subject, sessionKey, answer: body.askAnswer,
+        })
+        prompt = askAccepted.prompt
+      }
+
       // 只带附件、一个字都不写是合理的一轮（"看看这份日志"）；genuiAnswer 自带 prompt
       if (!prompt && !attachments.length) throw Errors.badRequest('prompt 不能为空')
 
       // 表单等准入成功再写 200，否则抢槽失败无法返回可重试的 HTTP 429。
-      let stream = genuiAccepted ? null : openSse(res)
+      // 结构化交互（表单提交/提问回答）发起的那一轮也**先不写 200**：
+      // 抢槽失败时才能把交互退回 pending 并回一个可重试的 HTTP 429/503。
+      let stream = (genuiAccepted || askAccepted) ? null : openSse(res)
       try {
         await runService.execute({
-          genuiSource: genuiAccepted && { interactionId: genuiAccepted.interactionId, consumedBy: genuiAccepted.consumedBy },
+          // 这一轮由哪一次结构化交互发起：表单提交或提问回答。
+          // control 决定 transcript 里写哪一种控制项标记（ap.genuiAnswer / ap.askAnswer）。
+          genuiSource: (askAccepted || genuiAccepted) && {
+            interactionId: (askAccepted || genuiAccepted).interactionId,
+            consumedBy: (askAccepted || genuiAccepted).consumedBy,
+            control: askAccepted ? 'ask' : 'genui',
+          },
           artifactCancelled: genuiAccepted?.artifactCancelled,
           traceId,
           requestId,
@@ -1562,7 +1612,9 @@ export function createServer({
         const appError = toAppError(error)
         reqLogger.debug('对话流以错误结束', { code: appError.code })
         if (!stream) {
-          const rollback = await runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted }).catch(error => {
+          const rollback = await (askAccepted
+            ? runService.releaseAskAnswer({ subject, sessionKey, ...askAccepted })
+            : runService.releaseGenuiAnswer({ subject, sessionKey, ...genuiAccepted })).catch(error => {
             reqLogger.warn('退回表单失败', { message: error.message })
             throw new AppError('表单状态未确认，请稍后刷新会话', { status: 503, code: 'rollback_failed', retryable: true })
           })
@@ -1661,13 +1713,22 @@ export function createServer({
       // 查状态期间新帧仍由 pending 队列接收；不要修改 registry 内的原始帧。
       if (!subscription.truncated) {
         const toolCalls = []
+        const askCalls = []
         for (const [i, frame] of subscription.replay.entries()) {
-          if (frame.type !== 'genui') continue
-          const genui = { ...frame.data }
-          subscription.replay[i] = { ...frame, data: genui }
-          toolCalls.push({ genui })
+          if (frame.type === 'genui') {
+            const genui = { ...frame.data }
+            subscription.replay[i] = { ...frame, data: genui }
+            toolCalls.push({ genui })
+            continue
+          }
+          if (frame.type === 'ask') {
+            const ask = { ...frame.data }
+            subscription.replay[i] = { ...frame, data: ask }
+            askCalls.push({ ask })
+          }
         }
         if (toolCalls.length) await refreshGenui([{ toolCalls }], subject.username)
+        if (askCalls.length) await refreshAsk([{ toolCalls: askCalls }], subject.username)
       }
       stream.current = openSse(res)
 

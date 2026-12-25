@@ -17,6 +17,7 @@ import { memoryPlugin } from './memory.js'
 import { cronPlugin } from './cron.js'
 import { artifactPlugin } from './artifact.js'
 import { genuiPlugin } from './genui.js'
+import { askUserQuestionPlugin } from './ask-user-question.js'
 
 /**
  * 已完成迁移的插件，以及各自的启用条件。
@@ -40,6 +41,8 @@ const PLUGIN_REGISTRY = [
   { plugin: artifactPlugin, requires: ['artifacts'] }, // 要 ARTIFACTS_ENABLED + DATA_DIR
   // GenUI：按系统设置 genui.enabled + genui.allow_users 灰度（run-service 判定）
   { plugin: genuiPlugin, requires: ['genui'] },
+  // 主动提问：与 GenUI 共用同一个灰度开关（同一个「结构化交互」能力位）
+  { plugin: askUserQuestionPlugin, requires: ['ask'] },
 ]
 
 function describeMissing(requires, capabilities) {
@@ -53,6 +56,7 @@ export function buildApTools({
   runId, username, credential, logger, config = {}, sandboxSession = null, workspace = null,
   memory = null, crons = null, artifacts = null, projectId = '', sessionKey = '',
   genui = null,
+  ask = null,
 }) {
   const ctx = createToolContext({
     runId,
@@ -77,6 +81,7 @@ export function buildApTools({
     cron: ctx.crons.available,
     artifacts: ctx.artifacts.available,
     genui: Boolean(genui?.enabled),
+    ask: Boolean(ask?.enabled),
   }
 
   const enabled = []
@@ -90,8 +95,13 @@ export function buildApTools({
     enabled.push(entry.plugin)
   }
 
-  // 工具的 config 上下文：genui 工具需要 store / 已启用技能清单（按本轮最终合并过滤后的）
-  const toolConfig = config.genui !== undefined || genui ? { ...config, genui } : config
+  // 工具的 config 上下文：genui 工具需要 store / 已启用技能清单（按本轮最终合并过滤后的），
+  // ask 工具需要自己的 store（同一份 genui store，见 src/genui/store.js）
+  const toolConfig = {
+    ...config,
+    ...(config.genui !== undefined || genui ? { genui } : {}),
+    ...(ask ? { ask } : {}),
+  }
   const { tools, hooks } = loadPlugins(enabled, { ctx, config: toolConfig })
 
   if (skipped.length) {

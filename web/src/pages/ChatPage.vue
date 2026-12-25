@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import WelcomeHero from '@/components/WelcomeHero.vue'
 import { chatWelcomeDesign } from '@/lib/chat-welcome.js'
 import AssistantMessage from '@/modules/chat/components/AssistantMessage.vue'
+import AskQuestionPanel from '@/modules/ask/AskQuestionPanel.vue'
 import ChatComposer from '@/modules/chat/components/ChatComposer.vue'
 import FilePreview from '@/modules/chat/components/FilePreview.vue'
 import UserMessage from '@/modules/chat/components/UserMessage.vue'
@@ -23,6 +24,28 @@ const previewFile = ref(null)
 const copiedDebug = ref(false)
 
 const turns = computed(() => (state.live ? [...state.turns, state.live] : state.turns))
+
+/**
+ * 待回答的提问：**贴在输入框正上方**的那一条。
+ *
+ * 取最近一次提问（不管它是 pending 还是已回答）—— 只有它是 pending 时才展示。
+ * 往前翻更早的提问没有意义：模型一次只等一个答案。
+ *
+ * 运行中（state.live）不展示：那一轮还在跑，提问条只是模型刚问出来、
+ * 还没等用户答 —— 让它跟转圈动画抢位置只会让人以为卡住了。
+ */
+const pendingAsk = computed(() => {
+  if (state.live) return null
+  for (let i = state.turns.length - 1; i >= 0; i -= 1) {
+    const blocks = state.turns[i]?.blocks || []
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const block = blocks[j]
+      if (block?.type !== 'ask') continue
+      return block.status === 'pending' ? block : null
+    }
+  }
+  return null
+})
 
 // 超窗卡回滚会在头部补轮次；历史不一定有 runId，按轮对象保留组件和草稿。
 const turnKeys = new WeakMap()
@@ -287,6 +310,12 @@ function usePrompt(prompt) {
     <div v-if="targetUnavailable()" class="banner" role="alert">
       {{ targetUnavailable() }}
     </div>
+    <!--
+      提问条贴在输入框**正上方**：提问的语义是「我现在卡住了，你选一个」，
+      它是下一步的入口，放在这儿用户答完直接继续说话，视线不用来回跳。
+    -->
+    <AskQuestionPanel v-if="pendingAsk && !targetUnavailable()" :block="pendingAsk" />
+
     <ChatComposer v-else @preview="state.lightbox = $event" @open-file="previewFile = $event" />
 
     <FilePreview v-if="previewFile" :file="previewFile" @close="previewFile = null" />
