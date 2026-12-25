@@ -136,7 +136,7 @@ test('admin usage toolbar wraps instead of clipping just above 1600px', options,
   state.adminUsageLoading = false
   state.adminUsageLoadingMore = false
   createApp(AdminPage).mount('#app')
-  await nextTick(); await nextTick(); await new Promise(resolve => setTimeout(resolve, 50))
+  await nextTick(); await nextTick()
 
   const head = document.querySelector('.ad-head')
   const nav = document.querySelector('.tabs')
