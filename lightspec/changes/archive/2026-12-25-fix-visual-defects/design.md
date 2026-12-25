@@ -35,6 +35,8 @@ The eight remaining findings are frontend presentation defects. No endpoint, per
 ## Verification strategy
 
 - Add or extend focused frontend tests for responsive shell state, dialog markup, switch layout assumptions, mobile focus behavior, narrow chat chrome, admin breakpoints, and trace grouping regressions.
+- Browser fixtures must wait on observable DOM/state conditions rather than fixed delays, disable HMR, use isolated cache directories, and bind a unique strict port so parallel Chrome regressions cannot race.
+- Body scroll ownership must be explicit: a component may restore overflow only when it acquired the lock.
 - Run `npm run lint`, the relevant Node test suite, and a production web build.
 - Set `CHROME_BIN` in CI so browser-backed regressions do not silently skip.
 - Capture a viewport/theme matrix:

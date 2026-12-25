@@ -11,10 +11,10 @@ ARIA tab 缺少 roving `tabindex` 和方向键处理；热力矩阵行只能鼠�
 ## 修复
 
 - 视图标签采用单一 `tabindex=0`，支持左右方向键、Home、End。
-- 热力矩阵行可获得焦点，Enter/Space 选择运行并显示详情入口。
+- 热力矩阵行采用 roving `tabindex`，ArrowUp/Down、ArrowLeft/Right、Home/End 移动焦点，Enter/Space 选择运行并显示详情入口。
 - 表格补齐 `grid/row/rowheader/gridcell` 语义，使 `aria-selected` 可被辅助技术正确理解。
 - 增加清晰的 `focus-visible` 轮廓。
 
 ## 验证
 
-Orca 浏览器实测 ArrowRight 切换到“异常热力矩阵”并聚焦对应标签；Enter 选择运行后 `aria-selected=true` 且详情按钮出现。浏览器回归用例同时覆盖标签正反向导航、热力矩阵 Enter 和筛选范围空文案。
+Orca 浏览器实测 ArrowRight 切换到“异常热力矩阵”并聚焦对应标签；热力矩阵方向键、Home/End 和 Enter 均同步焦点与 `aria-selected`。浏览器回归用例同时覆盖标签正反向导航、roving tabindex、热力矩阵键盘导航和筛选范围空文案。

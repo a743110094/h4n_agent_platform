@@ -62,10 +62,14 @@
 | 026 | 已修复 | 低 | 会话观测 → 热力矩阵 | 行选择缺少完整 grid/row/gridcell 语义 | [026-heatmap-grid-semantics.md](./026-heatmap-grid-semantics.md) |
 | 027 | 已修复 | 低 | 智能体应用 → 新建弹窗 | 成功、取消、重复提交和焦点恢复缺少自动回归 | [027-create-agent-success-paths.md](./027-create-agent-success-paths.md) |
 | 028 | 已修复 | 低 | 智能体应用 → 连接器选择 | MCP 重试缺少失败后恢复成功的测试 | [028-mcp-retry-recovery-test.md](./028-mcp-retry-recovery-test.md) |
+| 029 | 已修复 | 高 | 移动端应用外壳 → 会话观测 | 观测组件卸载会覆盖路由切换恢复的 body 滚动锁 | [029-observability-scroll-lock-ownership.md](./029-observability-scroll-lock-ownership.md) |
+| 030 | 已修复 | 中 | 会话观测 → 热力矩阵 | 已声明 grid，但缺少 roving tabindex、方向键和 Home/End | [030-heatmap-grid-keyboard-navigation.md](./030-heatmap-grid-keyboard-navigation.md) |
+| 031 | 已修复 | 中 | 测试 / CI | Chrome 回归仍有固定等待与 Vite 默认端口竞争 | [031-browser-test-isolation.md](./031-browser-test-isolation.md) |
+| 032 | 已修复 | 低 | 测试文档 / PR | 测试数量、源码正则、截图证据和 PR 后端改动描述不一致 | [032-documentation-pr-accuracy.md](./032-documentation-pr-accuracy.md) |
 
 ## 修复与回归结果
 
-- 原始审查 9 项、第一轮复审 11 项及第二轮复审 8 项均已处理；除 025 作为待真实数据评估的性能风险外全部关闭。006 由 `origin/develop` PR #68 修复。
+- 原始审查 9 项、第一轮复审 11 项、第二轮复审 8 项及最新复审 4 项均已处理；除 025 作为待真实数据评估的性能风险外全部关闭。006 由 `origin/develop` PR #68 修复。
 - 移动端 `390 × 844`：登录后 7 个主路由及管理台抽样均无横向溢出；固定侧栏不再挤压正文。
 - 平板 `768 × 900`：应用外壳改用覆盖式抽屉；对话顶栏、模型选择和全部会话操作均可达。
 - 移动端抽屉：打开后焦点进入关闭按钮，Tab 循环限制在侧栏内，Esc 或切换路由后焦点回到触发按钮；390×400 短视口底部菜单仍可达。
@@ -73,9 +77,10 @@
 - 桌面 `1440 × 900` 与 `1601px`：管理台导航 `scrollWidth == clientWidth`，1601px 顶栏正常分层；1721px 单行布局无裁切。
 - 对话顶栏：390px 内容区下模型选择器宽 190px、操作区换行后无裁切；768px 全宽抽屉布局同样无裁切。
 - 智能体弹窗：创建失败在弹窗内显示 `role="alert"`，提交中禁止关闭和重复提交。
-- 会话观测：独立 `latestRun` 保证 KPI 准确；标签支持方向键，热力矩阵行支持 Enter/Space。
+- 会话观测：独立 `latestRun` 保证 KPI 准确；标签支持方向键，热力矩阵采用 roving tabindex 并支持方向键、Home/End 和 Enter/Space；卸载只恢复自己持有的滚动锁。
 - 深浅主题：管理台、智能体弹窗、会话观测均完成复测，主题令牌和对比度正常。
-- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；现有 7 个 UI 浏览器回归和 2 个会话观测浏览器用例，并在 CI 自动定位 Chrome，避免浏览器用例静默跳过。
+- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；现有 7 个 UI 浏览器 test block 和 3 个会话观测浏览器 test block，并在 CI 自动定位 Chrome，避免浏览器用例静默跳过。
+- 浏览器测试稳定性：Chrome 夹具使用条件等待；每组 Vite 服务器关闭 HMR、使用独立缓存目录和动态空闲端口，可并行执行。
 
 ## 已确认无阻断问题的重点状态
 
@@ -86,4 +91,4 @@
 
 ## 说明
 
-本轮已按 LightSpec `fix-visual-defects` 完成修复。每个问题保留原始复现与原因分析，并在对应文档内补充修复结果和修复后截图。
+本轮已按 LightSpec `fix-visual-defects` 完成修复。每个问题保留独立文档、原始复现、原因分析和修复结果。视觉布局问题保留修复后截图；测试、性能和风险类问题以自动断言、并行执行结果或风险记录作为证据，不强制截图。

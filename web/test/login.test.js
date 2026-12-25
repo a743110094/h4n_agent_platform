@@ -147,7 +147,7 @@ test('overlay renders each enabled method once', async t => {
   await installBrowser()
   const { createServer } = await import('vite')
   const { fileURLToPath } = await import('node:url')
-  const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+  const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
   t.after(() => server.close())
   const { createSSRApp } = await import('vue')
   const { renderToString } = await import('vue/server-renderer')

@@ -10,7 +10,7 @@
 
 ## 修复
 
-- 新增 `test/web-ui-regression.test.js`，目前覆盖 7 个真实 Chrome 场景：
+- 新增 `test/web-ui-regression.test.js`，目前有 7 个真实 Chrome test block，覆盖 9 类可见行为/断言：
   - 390px 内容区对话顶栏
   - 768px 外壳抽屉与模型选择
   - 创建智能体失败提示
@@ -20,9 +20,9 @@
   - 外壳控制器 + Sidebar 集成的 X 关闭与焦点恢复
   - MCP 目录失败后重试成功
   - 1601px 管理台顶栏
-- 扩展会话观测浏览器用例，覆盖 `latestRun`、标签方向键、热力矩阵 Enter、筛选范围文案和任务台账。
+- 扩展会话观测浏览器用例至 3 个 test block，覆盖 `latestRun`、标签方向键、热力矩阵方向键/Home/End/Enter、滚动锁所有权、筛选范围文案和任务台账。
 - CI 服务端测试 job 自动定位 Chrome 并设置 `CHROME_BIN`。
 
 ## 验证
 
-本地配置 Chrome 后 7 个 UI 回归和 2 个会话观测浏览器用例全部通过；测试范围与实际断言保持一致。
+本地配置 Chrome 后 7 个 UI 回归 test block 和 3 个会话观测浏览器 test block 全部通过；上列条目区分了 test block 数与行为/断言类别。

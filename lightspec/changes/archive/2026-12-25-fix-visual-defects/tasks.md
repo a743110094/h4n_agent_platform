@@ -38,3 +38,10 @@
 - [x] 6.4 Replace over-broad test/documentation claims with App-level drawer, dialog success/cancel/duplicate-submit, heatmap keyboard, filter-copy, and MCP retry recovery assertions.
 - [x] 6.5 Add complete grid/row/rowheader/gridcell semantics to the heatmap matrix.
 - [ ] 6.6 Evaluate a `[username, sessionKey, startedAt]` index with real PostgreSQL data before changing production schema.
+
+## 7. Third PR review follow-up
+- [x] 7.1 Track observability body-overflow ownership so route-switch restoration is never overwritten during component unmount.
+- [x] 7.2 Add roving tabindex, arrow-key, Home/End, focus movement, and selected-state synchronization to the heatmap grid.
+- [x] 7.3 Replace fixed browser-test waits with condition polling; disable HMR, isolate Vite cache directories, and allocate a unique strict port across all Chrome fixtures.
+- [x] 7.4 Surface Chrome URL, stderr, stdout, and body markers when a browser fixture fails.
+- [x] 7.5 Correct test-block counts, source-regex evidence scope, screenshot claims, and PR backend-change metadata.

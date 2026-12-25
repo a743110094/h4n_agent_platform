@@ -1,16 +1,34 @@
 // Optional real-browser regressions for responsive chat chrome and dialog failures.
 import test from 'node:test'
-import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createServer as createTcpServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url))
 const options = { skip: !process.env.CHROME_BIN }
+const freePort = () => new Promise((resolve, reject) => {
+  const socket = createTcpServer()
+  socket.once('error', reject)
+  socket.listen(0, '127.0.0.1', () => {
+    const { port } = socket.address()
+    socket.close(error => error ? reject(error) : resolve(port))
+  })
+})
+const fixtureHelpers = `
+  const waitFor = async (predicate, message = 'timed out waiting for browser condition') => {
+    const deadline = performance.now() + 8000
+    while (performance.now() < deadline) {
+      try { const value = predicate(); if (value) return value } catch {}
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    throw Error(message)
+  }
+`
 
 test('narrow chat header keeps title and every action inside a 390px content area', options, () => checkView(`
   import { createApp, nextTick } from 'vue'
@@ -81,7 +99,7 @@ test('create-agent failure stays in the dialog as a visible alert', options, () 
   dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
   if (!dialog.open) throw Error('cancel closed a busy dialog')
   rejectCreate(new Error('服务端拒绝了创建请求'))
-  await new Promise(resolve => setTimeout(resolve, 50)); await nextTick()
+  await waitFor(() => dialog.querySelector('[role=alert]'), 'dialog error did not appear')
 
   const alert = dialog.querySelector('[role=alert]')
   if (!dialog.open || !alert?.textContent.includes('服务端拒绝了创建请求')) throw Error('dialog error is not visible: ' + dialog.innerText)
@@ -103,9 +121,7 @@ test('create-agent failure stays in the dialog as a visible alert', options, () 
   successInput.dispatchEvent(new Event('input'))
   await nextTick()
   dialog.querySelector('button[type=submit]').click()
-  await new Promise(resolve => setTimeout(resolve, 50)); await nextTick()
-  if (dialog.open || calls !== 2) throw Error('successful submission did not close the dialog')
-  if (document.activeElement !== trigger) throw Error('successful close did not restore focus')
+  await waitFor(() => !dialog.open && calls === 2 && document.activeElement === trigger, 'successful submission did not close and restore focus')
   document.body.dataset.result = 'passed'
 `, 390))
 
@@ -124,14 +140,17 @@ test('collapsed mobile sidebar stays untabbable and exposes focusable open state
   const sidebarRef = ref(null)
   const app = { setup() { return () => h('div', { class: ['layout', state.sidebarCollapsed ? 'sidebar-collapsed' : '', state.mobileSidebarOpen ? 'mobile-sidebar-open' : ''] }, [h(Sidebar, { ref: sidebarRef })]) } }
   createApp(app).mount('#app')
-  await nextTick(); await new Promise(resolve => setTimeout(resolve, 250))
+  await waitFor(() => {
+    const sidebar = document.querySelector('#app-sidebar')
+    return sidebar && getComputedStyle(sidebar).visibility === 'hidden'
+  }, 'closed collapsed sidebar did not settle')
 
   let sidebar = document.querySelector('#app-sidebar')
   let visibleButtons = [...sidebar.querySelectorAll('button')].filter(button => button.getClientRects().length && getComputedStyle(button).visibility !== 'hidden')
   if (getComputedStyle(sidebar).visibility !== 'hidden' || visibleButtons.length) throw Error('closed collapsed sidebar remains focusable')
 
   state.mobileSidebarOpen = true
-  await nextTick(); await new Promise(resolve => setTimeout(resolve, 500))
+  await waitFor(() => getComputedStyle(document.querySelector('#app-sidebar')).visibility === 'visible', 'open sidebar did not become visible')
   sidebarRef.value.focusInitial()
   sidebar = document.querySelector('#app-sidebar')
   if (getComputedStyle(sidebar).visibility !== 'visible' || !sidebar.contains(document.activeElement)) throw Error('open sidebar did not receive focus: ' + JSON.stringify({ className: sidebar.parentElement.className, visibility: getComputedStyle(sidebar).visibility, active: document.activeElement?.outerHTML?.slice(0, 100) }))
@@ -161,21 +180,18 @@ test('app drawer traps focus and X returns it to the mobile trigger', options, (
     ])
   } }
   createApp(app).mount('#app')
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitFor(() => document.querySelector('.mobile-nav-btn'), 'drawer trigger did not mount')
+  document.body.style.overflow = 'scroll'
   const trigger = document.querySelector('.mobile-nav-btn')
   trigger.click()
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitFor(() => document.querySelector('#app-sidebar')?.contains(document.activeElement) && document.body.style.overflow === 'hidden', 'drawer did not open modally')
 
   const sidebar = document.querySelector('#app-sidebar')
-  if (!sidebar?.contains(document.activeElement) || document.body.style.overflow !== 'hidden') throw Error('drawer did not open modally')
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
   if (!sidebar.contains(document.activeElement)) throw Error('drawer focus escaped on Shift+Tab')
 
   sidebar.querySelector('.brand .icon-btn').click()
-  await new Promise(resolve => setTimeout(resolve, 50))
-  if (document.querySelector('.layout').classList.contains('mobile-sidebar-open')) throw Error('X did not close drawer')
-  if (document.activeElement !== trigger) throw Error('X did not restore focus to the mobile trigger')
-  if (document.body.style.overflow !== '') throw Error('body scroll lock was not restored')
+  await waitFor(() => !document.querySelector('.layout').classList.contains('mobile-sidebar-open') && document.activeElement === trigger && document.body.style.overflow === 'scroll', 'X did not close drawer and restore focus/overflow')
   document.body.dataset.result = 'passed'
 `, 500))
 
@@ -196,10 +212,10 @@ test('768px authenticated shell uses the drawer and keeps model selection reacha
   api.skills = async () => ({ skills: [], usable: true })
   api.menu = async () => ({ items: [] })
   api.listSessions = async () => ({ sessions: [], nextCursor: '', hasMore: false })
+  document.body.style.overflow = 'scroll'
   createApp(App).mount('#app')
 
-  for (let i = 0; i < 40 && (!document.querySelector('.mobile-nav-btn') || !state.booted || !state.models.length); i++) await new Promise(resolve => setTimeout(resolve, 50))
-  if (!document.querySelector('.mobile-nav-btn') || !state.booted || !state.models.length) throw Error('768px app shell did not boot: ' + state.loginError + ' / ' + state.banner)
+  await waitFor(() => document.querySelector('.mobile-nav-btn') && state.booted && state.models.length, '768px app shell did not boot: ' + state.loginError + ' / ' + state.banner)
   state.activeKey = 'session'
   state.sessions = [{ sessionKey: 'session', title: '平板宽度下的会话标题' }]
   state.artifacts = [{ id: 'artifact' }]
@@ -218,6 +234,11 @@ test('768px authenticated shell uses the drawer and keeps model selection reacha
   select.dispatchEvent(new Event('change', { bubbles: true }))
   await nextTick()
   if (state.modelId !== 'model-2') throw Error('768px model selector cannot change model')
+
+  document.querySelector('.mobile-nav-btn').click()
+  await waitFor(() => state.mobileSidebarOpen && document.body.style.overflow === 'hidden', '768px drawer did not lock body scrolling')
+  state.view = 'agents'
+  await waitFor(() => !state.mobileSidebarOpen && document.body.style.overflow === 'scroll', 'route switch did not restore the externally owned body overflow')
   document.body.dataset.result = 'passed'
 `, 768))
 
@@ -238,11 +259,10 @@ test('MCP catalog failure recovers through local retry', options, () => checkVie
   }
   const ids = ref([])
   createApp({ render: () => h(McpBindings, { modelValue: ids.value, 'onUpdate:modelValue': value => { ids.value = value } }) }).mount('#app')
-  await new Promise(resolve => setTimeout(resolve, 50)); await nextTick()
+  await waitFor(() => document.querySelector('[role=alert]'), 'catalog failure did not appear')
   if (!document.querySelector('[role=alert]')) throw Error('catalog failure is not visible')
   document.querySelector('.retry').click()
-  await new Promise(resolve => setTimeout(resolve, 50)); await nextTick()
-  if (document.querySelector('[role=alert]') || !document.querySelector('input[type=checkbox]') || calls !== 2) throw Error('catalog retry did not recover')
+  await waitFor(() => !document.querySelector('[role=alert]') && document.querySelector('input[type=checkbox]') && calls === 2, 'catalog retry did not recover')
   document.body.dataset.result = 'passed'
 `, 500))
 
@@ -290,15 +310,41 @@ test('admin usage toolbar wraps instead of clipping just above 1600px', options,
 async function checkView(fixture, width = 800, virtualTimeBudget = 10000) {
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(path.join(os.tmpdir(), 'web-ui-'))
-  const server = await createServer({ root: 'web', server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'fixture', resolveId(id) { if (id === '/web-ui-test.js') return '\0web-ui-test.js' }, load(id) { if (id === '\0web-ui-test.js') return fixture }, configureServer(s) { s.middlewares.use('/web-ui-fixture', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<meta charset="utf-8"><script>addEventListener("error",e=>document.body.dataset.error=e.message);addEventListener("unhandledrejection",e=>document.body.dataset.error=e.reason?.message||String(e.reason))</script><div id="app"></div><script type="module" src="/web-ui-test.js"></script>') }) } }] })
+  const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'web-ui-cache-'))
+  const port = await freePort()
+  const server = await createServer({
+    root: 'web',
+    cacheDir,
+    optimizeDeps: { noDiscovery: true },
+    server: { host: '127.0.0.1', port, strictPort: true, hmr: false },
+    plugins: [{
+      name: 'fixture',
+      resolveId(id) { if (id === '/web-ui-test.js') return '\0web-ui-test.js' },
+      load(id) { if (id === '\0web-ui-test.js') return fixtureHelpers + fixture },
+      configureServer(s) {
+        s.middlewares.use('/web-ui-fixture', (_req, res) => {
+          res.setHeader('Content-Type', 'text/html')
+          res.end('<meta charset="utf-8"><script>addEventListener("error",e=>document.body.dataset.error=e.message);addEventListener("unhandledrejection",e=>document.body.dataset.error=e.reason?.message||String(e.reason))</script><div id="app"></div><script type="module" src="/web-ui-test.js"></script>')
+        })
+      },
+    }],
+  })
   try {
     await server.listen()
     const url = `http://127.0.0.1:${server.httpServer.address().port}/web-ui-fixture`
-    const { stdout } = await promisify(execFile)(process.env.CHROME_BIN, ['--headless', '--disable-gpu', '--no-sandbox', `--user-data-dir=${profile}`, `--window-size=${width},844`, '--force-device-scale-factor=1', `--virtual-time-budget=${virtualTimeBudget}`, '--dump-dom', url], { timeout: 45000 })
-    const body = stdout.match(/<body[^>]*>/)?.[0] || '<body>'
-    assert.match(body, /data-result="passed"/)
+    let result
+    try {
+      result = await promisify(execFile)(process.env.CHROME_BIN, ['--headless', '--disable-gpu', '--no-sandbox', `--user-data-dir=${profile}`, `--window-size=${width},844`, '--force-device-scale-factor=1', `--virtual-time-budget=${virtualTimeBudget}`, '--dump-dom', url], { timeout: 45000 })
+    } catch (error) {
+      throw new Error(`Chrome fixture failed for ${url}\nstderr:\n${error.stderr || ''}\nstdout:\n${String(error.stdout || '').slice(0, 4000)}`, { cause: error })
+    }
+    const body = result.stdout.match(/<body[^>]*>/)?.[0] || '<body>'
+    if (!/data-result="passed"/.test(body)) {
+      throw new Error(`Fixture did not pass\nurl: ${url}\nbody: ${body}\nstderr:\n${result.stderr || ''}\nstdout:\n${result.stdout.slice(0, 4000)}`)
+    }
   } finally {
     await server.close()
     await rm(profile, { recursive: true, force: true })
+    await rm(cacheDir, { recursive: true, force: true })
   }
 }

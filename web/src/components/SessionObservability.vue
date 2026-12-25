@@ -12,7 +12,7 @@ const summary = ref(null), rows = ref([]), eventCounts = ref({}), cursor = ref(n
 const latestRun = ref(null)
 const view = ref('recorder'), previousView = ref('recorder'), expanded = ref(new Set()), filters = ref({}), selectedRunId = ref(null)
 const workbench = ref(null), workbenchTitle = ref(null)
-let workbenchOpener = null, previousOverflow = ''
+let workbenchOpener = null, previousOverflow = '', ownsBodyOverflow = false
 
 const eventTypes = {
   tool_call: '工具调用', tool_result: '工具结果', usage: '用量', text_end: '输出结束',
@@ -78,6 +78,25 @@ function visibleEvents(events, runId) {
   return byType.get(type)
 }
 function selectRun(runId) { selectedRunId.value = runId }
+async function onHeatmapKeydown(event, index) {
+  if (!rows.value.length || !event.currentTarget) return
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    selectRun(rows.value[index].runId)
+    return
+  }
+  let next = index
+  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = Math.min(rows.value.length - 1, index + 1)
+  else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = Math.max(0, index - 1)
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = rows.value.length - 1
+  else return
+  event.preventDefault()
+  const tbody = event.currentTarget.parentElement
+  selectRun(rows.value[next].runId)
+  await nextTick()
+  tbody?.children[next]?.focus()
+}
 function openWorkbench(event) {
   if (!selectedRunId.value) selectedRunId.value = rows.value[0]?.runId || null
   if (view.value !== 'workbench') previousView.value = view.value
@@ -85,8 +104,11 @@ function openWorkbench(event) {
   if (workbench.value?.open) return
   workbenchOpener = event?.currentTarget ?? document.activeElement
   workbench.value?.showModal()
-  previousOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
+  if (!ownsBodyOverflow) {
+    previousOverflow = document.body.style.overflow
+    ownsBodyOverflow = true
+    document.body.style.overflow = 'hidden'
+  }
   workbenchTitle.value?.focus()
 }
 function chooseView(next, event) {
@@ -110,8 +132,15 @@ async function onViewTabKeydown(event, current) {
   }
 }
 function closeWorkbench() { workbench.value?.close() }
+function restoreBodyOverflow() {
+  if (!ownsBodyOverflow) return
+  const overflow = previousOverflow
+  ownsBodyOverflow = false
+  previousOverflow = ''
+  document.body.style.overflow = overflow
+}
 async function onDialogClose() {
-  document.body.style.overflow = previousOverflow
+  restoreBodyOverflow()
   const opener = workbenchOpener
   workbenchOpener = null
   if (view.value === 'workbench') view.value = previousView.value
@@ -120,7 +149,7 @@ async function onDialogClose() {
   const fallback = document.querySelector(`.view-tabs button[data-view="${previousView.value}"]`) || document.querySelector('[data-workbench-open]')
   ;(opener && document.contains(opener) ? opener : fallback)?.focus?.()
 }
-onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
+onBeforeUnmount(restoreBodyOverflow)
 </script>
 
 <template>
@@ -286,15 +315,14 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
                 <thead><tr role="row"><th role="columnheader">轮次</th><th role="columnheader">状态</th><th v-for="type in eventColumns" :key="type" role="columnheader" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th role="columnheader">总数</th></tr></thead>
                 <tbody>
                   <tr
-                    v-for="r in rows"
+                    v-for="(r, index) in rows"
                     :key="r.runId"
                     role="row"
                     :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }"
-                    tabindex="0"
+                    :tabindex="selectedRunId === r.runId || (!selectedRunId && index === 0) ? 0 : -1"
                     :aria-selected="selectedRunId === r.runId"
                     @click="selectRun(r.runId)"
-                    @keydown.enter.prevent="selectRun(r.runId)"
-                    @keydown.space.prevent="selectRun(r.runId)"
+                    @keydown="onHeatmapKeydown($event, index)"
                   >
                     <th role="rowheader">第 {{ runNumber(r) }} 轮</th>
                     <td role="gridcell" :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td>

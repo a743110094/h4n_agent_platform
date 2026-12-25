@@ -10,7 +10,7 @@ test('历史表单：预留和执行异常只读展示，不能误报提交或�
   globalThis.document = { documentElement: { dataset: {} } }
   const server = await createServer({
     root: fileURLToPath(new URL('../', import.meta.url)), appType: 'custom',
-    server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
   })
   t.after(() => server.close())
   const { default: Card } = await server.ssrLoadModule('/src/modules/genui/GenUICard.vue')
