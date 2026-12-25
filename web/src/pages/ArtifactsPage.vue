@@ -370,20 +370,20 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
   white-space: nowrap;
 }
 .card-meta {
-  flex: 1;
   min-width: 0;
   margin: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .card-footer {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
   margin-top: auto;
 }
@@ -397,7 +397,9 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
   margin: 0;
   color: var(--brand-accent);
   font-size: 11px;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .empty {

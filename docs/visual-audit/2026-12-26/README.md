@@ -66,6 +66,7 @@
 | 030 | 已修复 | 中 | 会话观测 → 热力矩阵 | 已声明 grid，但缺少 roving tabindex、方向键和 Home/End | [030-heatmap-grid-keyboard-navigation.md](./030-heatmap-grid-keyboard-navigation.md) |
 | 031 | 已修复 | 中 | 测试 / CI | Chrome 回归仍有固定等待与 Vite 默认端口竞争 | [031-browser-test-isolation.md](./031-browser-test-isolation.md) |
 | 032 | 已修复 | 低 | 测试文档 / PR | 测试数量、源码正则、截图证据和 PR 后端改动描述不一致 | [032-documentation-pr-accuracy.md](./032-documentation-pr-accuracy.md) |
+| 033 | 已修复 | 中 | 智能体、连接器、作品、作品市场 | 同行卡片不等高、底部信息不齐，作品库长来源会被省略号隐藏 | [033-card-grid-alignment.md](./033-card-grid-alignment.md) |
 
 ## 修复与回归结果
 
