@@ -1,7 +1,7 @@
 # agent-question Specification
 
 ## Purpose
-TBD - created by archiving change add-ask-user-question. Update Purpose after archive.
+让 Agent 在对话里用选项式提问（`ask_user_question`）向用户确认取舍：问题贴在输入框上方，答案结构化回传并作为下一轮用户消息进入对话；与 GenUI 表单（`render_ui`）并存、互不影响，并受系统级开关与智能体工具白名单控制。
 ## Requirements
 ### Requirement: 主动提问工具
 系统 SHALL 提供独立工具 `ask_user_question`（展示名「主动提问」），其载荷为「问题列表」形状：每个问题含稳定 `id`、短标题 `header`、自包含的 `question`、2~5 个选项（`label` 必填、`description` 可选）与可选 `multiSelect`；一轮最多 4 个问题。该工具 SHALL 与结构化表单工具 `render_ui` 并存且互不影响，两者 SHALL 使用各自独立的载荷契约。
@@ -115,4 +115,15 @@ TBD - created by archiving change add-ask-user-question. Update Purpose after ar
 #### Scenario: 管理员看到统一文案
 - WHEN 管理员打开系统设置的功能模块
 - THEN 两项设置的名称与说明都覆盖「表单 / 提问」，不再只提 GenUI 表单。
+
+### Requirement: 答案字段类型校验
+系统 SHALL 显式校验答案条目的字段类型：`selected` 必须缺省或为字符串数组，`other` 必须缺省、为 `null` 或字符串；类型不符 SHALL 返回 400 与按题目 id 的 `fieldErrors`，且 SHALL NOT 消费该提问，SHALL NOT 将类型不符的值静默归一化为空值后放行。
+
+#### Scenario: selected 类型不符
+- WHEN 某题的 `selected` 是字符串（如 `"A"`）而 `other` 有值
+- THEN 服务端返回 400 与该题的 fieldError，不把它当作「仅填写其他」放行，提问保持待答。
+
+#### Scenario: other 类型不符
+- WHEN 某题的 `other` 不是字符串（如数字）或不是 `null`
+- THEN 服务端拒绝该提交并返回该题的错误，提问保持待答。
 

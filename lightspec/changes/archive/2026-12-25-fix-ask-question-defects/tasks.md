@@ -24,7 +24,7 @@
 - [x] 4.3 多选「其他」与选项同填 → 400 且 `fieldErrors` 有该题、记录保持 pending。
 - [x] 4.4 智能体白名单：`agents` 桩 + `config.agents.enabled`，`agent.tools` 不含 `ask_user_question` → 不注册（无 ask 帧、提示段无「主动提问」）；含 → 正常出 ask 帧。
 - [x] 4.5 信封：`validateAskInteraction` 单元断言（缺 interactionId / 版本错 / status 未知 / 合法）；`toClientFrames` 对缺信封 details 不 emit `ask`；`parseTranscript` 对缺信封 details 不挂 `call.ask`。
-- [x] 4.6 敏感词 camelCase：`signingKey` 作题目 id、`publicKey` 作选项 label → 拒绝。
+- [x] 4.6 敏感词：`signingKey`/`publicKey` 作选项 label（camelCase）、`signing_key` 作题目 id（snake_case 合法格式）→ 拒绝。
 - [x] 4.7 前端源码断言：`ChatPage.vue` 提问条/composer 共存结构、`pendingAsk` 只认 pending；`AskNote.vue` 失效展示；`AskQuestionPanel.vue` toggle 清「其他」对多选也生效。
 - [x] 4.8 `test/genui-tool-picker.test.js:46` 的 `/GenUI 结构化表单/` 断言随文案更新。
 
