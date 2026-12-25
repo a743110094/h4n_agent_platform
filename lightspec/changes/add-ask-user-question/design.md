@@ -33,12 +33,12 @@
 {
   "questions": [
     {
-      "id": "auth",
-      "header": "认证方式",
-      "question": "用哪种登录方式接入？",
+      "id": "format",
+      "header": "输出格式",
+      "question": "这份周报要用什么格式交付？",
       "options": [
-        { "label": "JWT", "description": "无状态，前后端分离首选" },
-        { "label": "Session Cookie", "description": "同域场景简单" }
+        { "label": "PDF", "description": "适合直接发出去" },
+        { "label": "Markdown", "description": "方便继续编辑" }
       ],
       "multiSelect": false
     }
@@ -57,7 +57,7 @@
 ## 4. 答案形状（平台 → 模型）
 
 ```json
-{ "answers": { "auth": { "selected": ["JWT"], "other": "" } } }
+{ "answers": { "format": { "selected": ["PDF"], "other": "" } } }
 ```
 
 - `selected` 是 **label**（不是下标）——label 是模型自己写的、唯一可读的锚点，
@@ -72,7 +72,7 @@
 与 `render_ui` 完全一致：工具调用返回即本轮结束，答案在下一轮作为用户消息回来：
 
 ```
-{"askAnswer":{"interactionId":"aq_x","answers":{"auth":{"selected":["JWT"],"other":""}}}}
+{"askAnswer":{"interactionId":"aq_x","answers":{"format":{"selected":["PDF"],"other":""}}}}
 ```
 
 服务端把它作为本轮 prompt（整条 JSON），模型据此继续。transcript 里同样编码成
