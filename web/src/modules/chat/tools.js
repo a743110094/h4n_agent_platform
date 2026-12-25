@@ -15,6 +15,9 @@ export const TOOL_LABELS = {
   // 没有这一条时卡片显示的是原始工具名，用户看到 `skill_save` 只能自己猜
   skill_save: '保存技能',
   artifact: '作品',
+  // GenUI 表单：管理台智能体的「可用工具」勾选项也从这张表来，
+  // 漏了它管理员就没有任何界面入口能给智能体开表单（只能手写 API）
+  render_ui: 'GenUI 表单',
 }
 
 export const TOOL_STATUS_TEXT = { running: '执行中', done: '完成', error: '失败', aborted: '未完成' }
@@ -29,6 +32,7 @@ export const TOOL_ICONS = {
   workstation_browser: 'globe',
   skill_save: 'puzzle',
   artifact: 'app-window',
+  render_ui: 'file',
 }
 
 /** 摘要行：一眼看出这次调用在干什么，不用展开 */
