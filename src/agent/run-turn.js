@@ -28,7 +28,7 @@ import { createRunModelRuntime } from "../models/run-runtime.js"
 import { Errors, toAppError } from '../errors.js'
 import { buildPromptContent, describeAttachments } from './attachments.js'
 import { buildTools } from './tools.js'
-import { buildMcpExtensions, excludedHostTools } from './mcp.js'
+import { buildMcpExtensions, excludedHostTools, waitForMcpTools } from './mcp.js'
 import { SANDBOX_WORKSPACE_ROOT } from './sandbox-files.js'
 import { installRetryPolicy, compilePatterns } from '../models/retry.js'
 import { toSandboxSkills, attachSkillMaterialization } from './skill-materializer.js'
@@ -222,6 +222,7 @@ export async function runTurn({
    * runTurn 只跑一轮，不该知道配置存在哪儿、怎么脱敏。
    */
   mcpServers = null,
+  mcpOnly = false,
   mcpAllowedUrls = [],
   mcpOAuth = null,
   mcpStartupWaitMs,
@@ -250,7 +251,7 @@ export async function runTurn({
   // 各有各的工作区，串了就是串号）。
   try {
     for (const dir of [cwd, agentDir, sessionDir]) await mkdir(dir, { recursive: true })
-    sandboxSession = sandbox?.createSession
+    sandboxSession = mcpOnly ? null : sandbox?.createSession
       ? sandbox.createSession({ runId, username, sessionKey })
       : sandbox
     // ---- 1. 会话水合：只读这个 username 自己的那一条 ----
@@ -351,7 +352,7 @@ export async function runTurn({
       stageFiles,
       logger,
     })
-    const tools = buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger, audit })
+    const tools = mcpOnly ? [] : buildTools({ cwd, sandbox: toolSandbox, runContext, apTools, extraTools, toolHooks, logger, audit })
 
     /**
      * 技能清单进系统提示。
@@ -370,6 +371,8 @@ export async function runTurn({
      */
     const extensionFactories = await buildMcpExtensions({
       allowedUrls: mcpAllowedUrls,
+      mcpOnly,
+      runId,
       mcpServers,
       oauth: mcpOAuth,
       username,
@@ -443,6 +446,8 @@ export async function runTurn({
     if (extensionFactories.length) {
       await session.bindExtensions({})
     }
+
+    if (mcpOnly) await waitForMcpTools(session, mcpServers, mcpStartupWaitMs)
 
     // 补上网关特有的可重试错误特征。pi 的正则只认 429/5xx 这类标准说法，
     // 而我们的网关把偶发故障回成 400 + 中文文案，一条都匹配不上。

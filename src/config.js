@@ -510,6 +510,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
      */
     mcp: {
       enabled: bool(env.MCP_ENABLED, false),
+      onlyAgentIds: csvExact(env.MCP_ONLY_AGENT_IDS),
       maxServers: num(env.MCP_MAX_SERVERS, 10),
       /**
        * 首轮 prompt 等服务器连上的上限（毫秒）。0 = 不等，工具连上之后才出现。
@@ -904,6 +905,9 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   if (config.artifacts.maxVersions < 1) errors.push(`ARTIFACT_MAX_VERSIONS 至少为 1，当前 ${config.artifacts.maxVersions}`)
 
   // 上限不是拍脑袋：每台服务器都是一组会进模型工具声明的工具，几十台就等于把提示词塞满
+  if (config.mcp.onlyAgentIds?.some(id => !/^(market_)?a_[a-f0-9]{12}$/.test(id))) {
+    errors.push('MCP_ONLY_AGENT_IDS 必须是逗号分隔的智能体 ID')
+  }
   if (!(config.mcp.maxServers >= 1 && config.mcp.maxServers <= 50)) {
     errors.push(`MCP_MAX_SERVERS 必须落在 1~50，当前 ${config.mcp.maxServers}`)
   }

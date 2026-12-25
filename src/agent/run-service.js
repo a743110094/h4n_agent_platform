@@ -10,6 +10,7 @@ import { newId } from '../trace.js'
 import { AppError, Errors } from '../errors.js'
 import { isAbnormalStop } from '../stop-reason.js'
 import { runTurn } from './run-turn.js'
+import { isMcpOnlyAgent } from './mcp.js'
 import { compactSession } from './compact-turn.js'
 import { buildSandboxCredentialEnv } from './sandbox-credentials.js'
 import { loadSkills, describeSkills, selectSkills } from './skills.js'
@@ -154,6 +155,9 @@ export function createRunService({
     const agent = (policy.agents?.enabled ?? agents?.enabled) && agents
       ? await agents.resolveForRun({ username, agentId, version })
       : null
+    if (isMcpOnlyAgent(config.mcp, agentId) && agent?.id !== agentId) {
+      throw Errors.notFound('指定的业务助手不可用')
+    }
     if (agentId.startsWith('market_') && (!agent || (existing && !version))) {
       throw Errors.notFound('市场智能体或会话版本不可用')
     }
@@ -565,6 +569,7 @@ export function createRunService({
       try {
         const context = await buildContext({ username, sessionKey, requestedProjectId: projectId, requestedAgentId: agentId, policy, embeddedContext })
         const marketRun = context.agent?.id.startsWith('market_')
+        const mcpOnly = isMcpOnlyAgent(config.mcp, context.agent?.id)
         // The scheduler's subject is server-created; HTTP's source label is client input.
         const chatAgentId = subject.source === 'cron' ? null : (context.agent?.id || '')
         diagnostics?.start({
@@ -614,7 +619,7 @@ export function createRunService({
         // 沙盒会话在这里创建而不是在 runTurn 里：工具（如 workstation_browser）也要用它，
         // 两边必须是同一个租约，否则浏览器开在一个副本、bash 跑在另一个副本上。
         // 租约仍然是懒申请的，真正用到才占槽位；释放由 runTurn 的 finally 负责。
-        const sandboxSession = sandbox?.createSession ? sandbox.createSession({ runId, username, sessionKey, onLeaseConflict: () => diagnostics?.event(runId, 'lease_conflict') }) : sandbox
+        const sandboxSession = mcpOnly ? null : sandbox?.createSession ? sandbox.createSession({ runId, username, sessionKey, onLeaseConflict: () => diagnostics?.event(runId, 'lease_conflict') }) : sandbox
 
         /**
          * 本轮最终生效的技能（平台 + 个人合并 → 按用户停用清单 → 按 agent 白名单）。
@@ -622,7 +627,7 @@ export function createRunService({
          * ui.schema.json（个人覆盖平台），不能按 skillName 缓存或只看平台那一份。
          */
         const runSkills = sandboxSession && sandboxSession.mode !== 'none' ? await resolveRunSkills(username, context.agent, runLogger) : []
-        const genuiOn = genuiEnabledFor(config, username)
+        const genuiOn = !mcpOnly && genuiEnabledFor(config, username)
         /**
          * 带来源 scope 的最终技能清单：个人目录里读出来的覆盖同名平台技能，所以
          * 同名时**以最终那份为准**（个人赢）；不在个人集合里的算 platform。
@@ -685,11 +690,10 @@ export function createRunService({
          * agent 的工具白名单只作用于**AP 插件工具**（artifact / browser / memory / cron 那几类）。
          *
          * 沙盒版 `bash` / `read` / `write` / `edit` 是在 runTurn 里才加上的四件套，
-         * 不经过这里 —— 所以一份不含它们的白名单**挡不住**它们。这是有意的：
-         * 没有 bash 与文件工具，这个 agent 连工作区里的东西都碰不到。
+         * 普通白名单不覆盖沙盒工具。仅 MCP 模式同时跳过沙盒和插件工具。
          * 白名单只能收窄，越不过 src/tools/index.js 的能力闸门。
          */
-        const runTools = context.agent ? selectAgentTools(apTools, context.agent) : apTools
+        const runTools = mcpOnly ? [] : context.agent ? selectAgentTools(apTools, context.agent) : apTools
 
         /**
          * 标题是否走模型必须看**本次路由快照**（与正文同一份凭据），
@@ -708,7 +712,7 @@ export function createRunService({
          *
          * 只在会话第一轮做一次；失败一律回空串，退回 runTurn 里那个截断标题。
          */
-        const titling = !genuiSource && context.isNew && policy.sessions?.autoTitle !== false && !routedFaux
+        const titling = !mcpOnly && !genuiSource && context.isNew && policy.sessions?.autoTitle !== false && !routedFaux
           ? generateTitle({ model, apiKey: llm.key || access.apiKey, prompt, logger: runLogger })
           : null
 
@@ -725,6 +729,10 @@ export function createRunService({
             return {}
           })
           : null
+
+        if (mcpOnly && (!ids?.length || Object.keys(mcpServers ?? {}).length !== ids.length)) {
+          throw Errors.upstream('业务工具暂不可用，请稍后重试')
+        }
 
         const result = await runTurn({
           createdInteractions: unsaved,
@@ -771,6 +779,7 @@ export function createRunService({
           parkPolicy: source === 'cron' ? 'off' : (config.sandbox?.park || 'off'),
           timeoutMs: policy.limits.runTimeoutMs,
           mcpServers,
+          mcpOnly,
           mcpAllowedUrls: policy.mcp?.enabled === true ? Object.values(mcpServers ?? {}).map(entry => entry.url) : [],
           mcpOAuth: mcp?.oauth,
           mcpStartupWaitMs: policy.mcp?.startupWaitMs,
