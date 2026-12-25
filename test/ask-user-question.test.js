@@ -106,14 +106,14 @@ describe('主动提问闭环', () => {
   let server
   let base
 
-  async function setup({ genuiEnabled = true, allowUsers = [] } = {}) {
+  async function setup({ genuiEnabled = true, allowUsers = [], agents = null } = {}) {
     root = await mkdtemp(path.join(tmpdir(), 'ap-ask-'))
     config = {
       dataDir: root,
       auth: { mode: 'dev' },
       memory: { enabled: false, capture: false },
       projects: { enabled: false },
-      agents: { enabled: false },
+      agents: { enabled: Boolean(agents) },
       cron: { enabled: false },
       limits: { maxConcurrentRuns: 8, maxRunsPerUser: 2, runTimeoutMs: 30000 },
       skills: { dirs: [], libsDir: '' },
@@ -130,6 +130,7 @@ describe('主动提问闭环', () => {
       metrics: { recordRun() {} },
       registry,
       genuiStore,
+      ...(agents ? { agents } : {}),
     })
     server = createServer({
       config, logger: silent,
@@ -369,6 +370,87 @@ describe('主动提问闭环', () => {
     sub.unsubscribe()
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: original.data.interactionId })).status, 'pending')
   })
+
+  test('跨协议提交被拒：genuiAnswer 不能消费提问，askAnswer 不能消费表单', async () => {
+    await setup()
+    // 直接落库两种记录（不经过模型），交叉提交都该被拒且记录保持 pending
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'aq_cross', kind: 'ask-question', title: '提问', questions: QUESTIONS } })
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'gi_cross', kind: 'clarification', title: '表单', fields: [{ name: 'x', label: 'X', type: 'string', required: true }] } })
+
+    // 用表单协议消费提问
+    const formToAsk = await postStream({ sessionKey: 's1', genuiAnswer: { interactionId: 'aq_cross', values: {} } })
+    assert.equal(formToAsk.status, 400)
+    assert.equal(formToAsk.json.details.code, 'invalid_values')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_cross' })).status, 'pending', '提问不被表单协议消费')
+
+    // 用提问协议作答表单
+    const askToForm = await postStream({ sessionKey: 's1', askAnswer: { interactionId: 'gi_cross', answers: {} } })
+    assert.equal(askToForm.status, 400)
+    assert.equal(askToForm.json.details.code, 'invalid_values')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'gi_cross' })).status, 'pending', '表单不被提问协议消费')
+
+    // 跨协议跳过也不行
+    const cancelCross = await postStream({ sessionKey: 's1', askAnswer: { interactionId: 'gi_cross', cancelled: true } })
+    assert.equal(cancelCross.status, 400)
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'gi_cross' })).status, 'pending')
+  })
+
+  test('同一轮同时带 genuiAnswer 与 askAnswer：400，两个交互都不消费', async () => {
+    await setup()
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'aq_both', kind: 'ask-question', title: '提问', questions: QUESTIONS } })
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'gi_both', kind: 'clarification', title: '表单', fields: [{ name: 'x', label: 'X', type: 'string', required: true }] } })
+
+    const res = await postStream({
+      sessionKey: 's1', prompt: '一起提交',
+      genuiAnswer: { interactionId: 'gi_both', values: {} },
+      askAnswer: { interactionId: 'aq_both', answers: {} },
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.details.code, 'invalid_values')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_both' })).status, 'pending', '互斥校验在消费之前：提问保持 pending')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'gi_both' })).status, 'pending', '互斥校验在消费之前：表单保持 pending')
+  })
+
+  test('多选「其他」与选项互斥：同填被拒，提问保持 pending', async () => {
+    await setup()
+    const multiQuestions = [{ id: 'm', header: '多选', question: '选哪些？', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true }]
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'aq_multi', kind: 'ask-question', title: '多选', questions: multiQuestions } })
+
+    const res = await postStream({ sessionKey: 's1', askAnswer: { interactionId: 'aq_multi', answers: { m: { selected: ['A'], other: '还要 C' } } } })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.details.code, 'invalid_values')
+    assert.ok(res.json.details.fieldErrors.m, '互斥错误按题目 id 返回')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_multi' })).status, 'pending')
+  })
+
+  test('智能体工具白名单：未勾选主动提问不注册、提示段不注入；勾选才注册', async () => {
+    const agentTools = (tools) => ({
+      enabled: true,
+      resolveForRun: async ({ agentId }) => (agentId === 'ag1'
+        ? { id: agentId, version: 1, name: '绑定助手', tools, skills: [] }
+        : null),
+    })
+    await setup({ agents: agentTools(['render_ui']) })
+    const { seenPrompts } = scriptModel([
+      () => askCall({ questions: QUESTIONS }),
+      () => fauxAssistantMessage('好的'),
+    ])
+    const off = await postStream({ prompt: 'go', sessionKey: 's1', agentId: 'ag1' })
+    assert.equal(off.status, 200)
+    assert.equal(off.frames.filter((f) => f.event === 'ask').length, 0, '白名单不含 ask_user_question 就不注册')
+    assert.ok(!seenPrompts.some((prompt) => prompt.includes('主动提问')), '提示段不注入')
+
+    await server.close({ timeoutMs: 1000 })
+    await rm(root, { recursive: true, force: true })
+    await setup({ agents: agentTools(['render_ui', 'ask_user_question']) })
+    scriptModel([
+      () => askCall({ questions: QUESTIONS }),
+      () => fauxAssistantMessage('好的'),
+    ])
+    const on = await postStream({ prompt: 'go', sessionKey: 's1', agentId: 'ag1' })
+    assert.equal(on.status, 200)
+    assert.equal(on.frames.filter((f) => f.event === 'ask').length, 1, '勾选后注册')
+  })
 })
 
 describe('管理台入口与纯函数', () => {
@@ -396,6 +478,9 @@ describe('提问载荷与 transcript 纯函数', () => {
     assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'A' }] }] }).ok, false, '选项重复')
     assert.equal(validateAskPayload({ questions: [{ id: 'password', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'B' }] }] }).ok, false, '敏感 id')
     assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'token' }, { label: 'B' }] }] }).ok, false, '敏感选项')
+    // camelCase 凭据名与 GenUI 字段名同一判据（isSensitiveName）
+    assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'signingKey' }, { label: 'B' }] }] }).ok, false, 'camelCase 凭据选项')
+    assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'publicKey' }, { label: 'B' }] }] }).ok, false, 'camelCase publicKey')
   })
 
   test('答案校验：必须有选项或其他、必须在选项范围内、单选只能一个', async () => {
@@ -407,6 +492,7 @@ describe('提问载荷与 transcript 纯函数', () => {
     assert.equal(validateAskAnswers(questions, { a: { selected: ['Z'], other: '' } }).ok, false)
     assert.equal(validateAskAnswers(questions, { a: { selected: ['X', 'Y'], other: '' } }).ok, false)
     assert.equal(validateAskAnswers(questions, { b: { selected: ['X'], other: '' } }).ok, false)
+    assert.equal(validateAskAnswers(questions, { a: { selected: ['X'], other: '还要别的' } }).ok, false, '选项与其他互斥')
   })
 
   test('parseTranscript 识别 askAnswer 控制项，不把它当普通用户文本', () => {
@@ -418,5 +504,65 @@ describe('提问载荷与 transcript 纯函数', () => {
     assert.equal(messages.length, 1)
     assert.equal(messages[0].askAnswer.interactionId, 'aq_1')
     assert.ok(!messages[0].text.includes('askAnswer'))
+  })
+
+  test('信封校验：版本 / interactionId / status 缺一不可', async () => {
+    const { validateAskInteraction } = await import('../shared/ask/questions.js')
+    const full = { schemaVersion: 1, interactionId: 'aq_1', status: 'pending', questions: QUESTIONS }
+    assert.equal(validateAskInteraction(full).ok, true)
+    assert.equal(validateAskInteraction({ questions: QUESTIONS }).ok, false, '缺信封整体丢弃')
+    assert.equal(validateAskInteraction({ ...full, schemaVersion: 2 }).ok, false, '版本不符')
+    assert.equal(validateAskInteraction({ ...full, interactionId: '' }).ok, false, 'interactionId 空')
+    assert.equal(validateAskInteraction({ ...full, status: 'weird' }).ok, false, 'status 未知')
+  })
+
+  test('信封守卫：events 不发 ask 帧、transcript 不挂 call.ask', async () => {
+    const { toClientFrames } = await import('../src/agent/events.js')
+    const frames = []
+    const emit = (type, data) => frames.push({ type, data })
+    toClientFrames({ type: 'tool_execution_end', result: { details: { ask: { questions: QUESTIONS } } } }, emit)
+    assert.equal(frames.filter((f) => f.type === 'ask').length, 0, '信封不全的 details.ask 不 emit')
+    const ask = { schemaVersion: 1, interactionId: 'aq_1', status: 'pending', questions: QUESTIONS }
+    toClientFrames({ type: 'tool_execution_end', result: { details: { ask } } }, emit)
+    assert.equal(frames.filter((f) => f.type === 'ask').length, 1, '完整信封正常 emit')
+
+    const line = (obj) => `${JSON.stringify(obj)}\n`
+    const jsonl = line({ type: 'session', version: 3, id: 's', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/w' })
+      + line({ type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'ask_user_question', arguments: {} }], timestamp: 1 } })
+      + line({ type: 'message', id: 'e2', parentId: 'e1', timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', content: '', details: { ask: { questions: QUESTIONS } }, timestamp: 2 } })
+    const { messages } = parseTranscript(jsonl)
+    const call = messages.flatMap((m) => m.toolCalls || []).find((c) => c.toolName === 'ask_user_question')
+    assert.ok(call, 'toolCall 本身在')
+    assert.ok(!call.ask, '信封不全的 details.ask 不挂到 toolCall 上')
+  })
+})
+
+describe('前端渲染结构（源码断言）', () => {
+  test('提问条与输入框共存：不再 v-if/v-else 互斥', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const page = await readFile(new URL('../web/src/pages/ChatPage.vue', import.meta.url), 'utf8')
+    // 提问条单独 v-if；composer 不再是它的 v-else（互斥曾把输入框整个挤掉）
+    assert.match(page, /<AskQuestionPanel v-if="pendingAsk" :block="pendingAsk" \/>/)
+    assert.ok(!/<ChatComposer v-else/.test(page), 'composer 不再与提问条互斥')
+    assert.match(page, /<template v-else>/, 'banner 之外提问条与 composer 同时渲染')
+    // pendingAsk 只认 pending：跳过已提交/已跳过的块继续往前找
+    assert.match(page, /if \(block\?\.type === 'ask' && block\.status === 'pending'\) return block/)
+  })
+
+  test('AskNote 把非法提问按失效展示并给出原因', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const note = await readFile(new URL('../web/src/modules/ask/AskNote.vue', import.meta.url), 'utf8')
+    assert.match(note, /invalid\.value \? 'invalidated'/, 'invalid 块不回落成 pending 文案')
+    assert.match(note, /props\.block\?\.reason \|\| props\.block\?\.invalidReason/, '实时降级原因与事后失效原因都认')
+  })
+
+  test('AskQuestionPanel：选选项就清「其他」，单选多选都生效', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const panel = await readFile(new URL('../web/src/modules/ask/AskQuestionPanel.vue', import.meta.url), 'utf8')
+    const start = panel.indexOf('function toggle(question, label)')
+    const body = panel.slice(start, panel.indexOf('\n}', start))
+    const clearAt = body.indexOf("if (other[question.id]) other[question.id] = ''")
+    assert.ok(clearAt > body.indexOf('list.push(label)'), '多选分支选中也清「其他」')
+    assert.ok(clearAt > body.indexOf('? [] : [label]'), '单选分支选中也清「其他」')
   })
 })

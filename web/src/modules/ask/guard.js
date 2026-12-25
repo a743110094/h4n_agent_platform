@@ -3,7 +3,7 @@
  *
  * 与 genui/guard.js 同一套思路：非法载荷宁可降级成文字，也不要渲染出半张提问条。
  */
-import { ASK_SCHEMA_VERSION, ASK_STATUSES, validateAskPayload } from './shared.js'
+import { ASK_STATUSES, validateAskInteraction } from './shared.js'
 
 /**
  * 生命周期状态守卫。
@@ -28,13 +28,7 @@ export function checkAskPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, reason: '提问数据缺失' }
   }
-  if (payload.schemaVersion !== ASK_SCHEMA_VERSION) {
-    return { ok: false, reason: `不支持的提问版本（schemaVersion=${String(payload.schemaVersion)}）` }
-  }
-  if (typeof payload.interactionId !== 'string' || !payload.interactionId) {
-    return { ok: false, reason: '提问缺少 interactionId' }
-  }
-  const checked = validateAskPayload(payload)
+  const checked = validateAskInteraction(payload)
   if (!checked.ok) {
     return { ok: false, reason: checked.errors[0]?.message || '提问数据不符合契约' }
   }

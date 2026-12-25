@@ -13,7 +13,12 @@ const props = defineProps({
 })
 
 const questions = computed(() => props.block?.questions || [])
-const status = computed(() => props.block?.status || 'pending')
+// invalid 块（SSE 守卫降级）没有 status —— 不能回落成 pending，否则界面会显示
+// 「已向用户提问」，用户以为还能答。显式按失效处理。原因两个字段名都认：
+// reason 是实时降级（载荷/生命周期守卫），invalidReason 是提交后被置失效。
+const invalid = computed(() => Boolean(props.block?.invalid))
+const status = computed(() => (invalid.value ? 'invalidated' : props.block?.status || 'pending'))
+const reason = computed(() => props.block?.reason || props.block?.invalidReason || '')
 
 function answerText(question) {
   const answer = props.block?.submittedAnswers?.[question.id]
@@ -36,7 +41,7 @@ function answerText(question) {
         <span v-if="status === 'submitted' && answerText(question)" class="ask-note-a">→ {{ answerText(question) }}</span>
       </li>
     </ul>
-    <p v-if="props.block?.invalidReason" class="ask-note-invalid">{{ props.block.invalidReason }}</p>
+    <p v-if="reason" class="ask-note-invalid">{{ reason }}</p>
   </div>
 </template>
 

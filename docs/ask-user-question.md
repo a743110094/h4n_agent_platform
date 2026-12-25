@@ -64,6 +64,8 @@ Agent 在对话里主动向用户提问，问的是**选项**：用户点一下�
 - `selected` 用**选项文案**（不是下标）。
 - 每题必须有 `selected` 或 `other` 之一。
 - 单选题 `selected` 最多 1 个；多选题至少 1 个。
+- `selected` 与非空 `other` **互斥**：客户端渲染保证两者只留其一（单选多选都清），
+  服务端也拒绝两者同时出现的提交（400 + 按题 id 的 fieldErrors，不消费）。
 
 提交走 `POST /v1/chat/stream`：
 
@@ -107,9 +109,11 @@ Agent 在对话里主动向用户提问，问的是**选项**：用户点一下�
 
 ## 怎么开
 
-1. 系统设置 → 功能模块 → 打开「GenUI 结构化表单」（`genui.enabled`）。
+1. 系统设置 → 功能模块 → 打开「Agent 结构化交互（表单 / 提问）」（`genui.enabled`）。
    提问与表单共用这一个开关，不新增设置项。
 2. 用户白名单（`genui.allow_users`）留空＝所有登录用户。
+   （管理台里这两项的展示名是「Agent 结构化交互（表单 / 提问）」与
+   「结构化交互用户白名单」——设置项 code 与环境变量仍是 `genui.*` / `GENUI_*`。）
 3. 管理台 → 智能体 → 可用工具 → 勾上「主动提问」（`agent.tools` 含 `ask_user_question`）。
 
 不满足第 3 条时，工具**不会注册**（运行时是纯过滤，见 `src/agents/prompt.js` 的 `selectAgentTools`），

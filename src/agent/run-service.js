@@ -291,11 +291,12 @@ export function createRunService({
    * 置为 invalidated，因为旧表单已经对不上当前技能定义）：
    *   1. 开关（关掉后 genuiAnswer 明确拒绝，不做任何事）
    *   2. 交互存在且属于这个 username + sessionKey（跨用户/跨会话 404 语义）
-   *   3. 尚未消费（pending）—— 已提交/已取消 → interaction_consumed
-   *   4. kind=skill-params：重查当前技能状态（最终合并 + 启用 + agent 白名单），
+   *   3. kind 隔离：ask-question 记录走 askAnswer 通道，这里拒绝（防止用表单协议消费提问）
+   *   4. 尚未消费（pending）—— 已提交/已取消 → interaction_consumed
+   *   5. kind=skill-params：重查当前技能状态（最终合并 + 启用 + agent 白名单），
    *      技能消失/停用 → skill_unavailable；schema 或技能内容 hash 变了 → schema_changed
-   *   5. 提交：按**存储的** fields 校验 values（不套用新 schema）；失败 → invalid_values（可修复）
-   *   6. 原子消费（map.update 行锁，并发最多一次）
+   *   6. 提交：按**存储的** fields 校验 values（不套用新 schema）；失败 → invalid_values（可修复）
+   *   7. 原子消费（map.update 行锁，并发最多一次）
    */
   async function resolveGenuiAnswer({ username, sessionKey, answer, logger: runLogger }) {
     if (!genuiEnabledFor(config, username) || !genuiStore) {
@@ -307,6 +308,11 @@ export function createRunService({
     const record = await genuiStore.get({ username, interactionId })
     if (!record) throw new GenuiRejection('interaction_not_found', '交互不存在或不属于你')
     if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该交互不属于这个会话')
+    // 提问（kind=ask-question）与表单共用存储，但校验形状不同：跨协议提交会在
+    // 这里被拒掉，而不是被 validateValues(undefined, …) 的「空校验通过」放过去
+    if (record.kind === 'ask-question') {
+      throw new GenuiRejection('invalid_values', '该交互是主动提问，不能用 genuiAnswer 提交')
+    }
     if (record.status !== 'pending') {
       if (record.reservedUntil) throw new GenuiRejection('run_busy', '表单状态未确认，请稍后刷新会话', { status: 409 })
       throw new GenuiRejection('interaction_consumed', `该表单已${record.status === 'cancelled' ? '取消' : '提交'}，不能重复操作`, { status: 409 })
@@ -384,10 +390,11 @@ export function createRunService({
    * 校验顺序与 GenUI 同构，只是载荷换成 questions/answers：
    *   1. 开关（关掉后明确拒绝，不做任何事）
    *   2. 提问存在且属于这个 username + sessionKey（跨用户 404 语义）
-   *   3. 尚未消费（pending）
-   *   4. 答案按**存储的** questions 校验（不套用新 schema）
-   *   5. 准入 + 配额
-   *   6. 原子消费（并发最多一次）
+   *   3. kind 隔离：只有 ask-question 记录能走本通道（防止用提问协议消费表单）
+   *   4. 尚未消费（pending）
+   *   5. 答案按**存储的** questions 校验（不套用新 schema）
+   *   6. 准入 + 配额
+   *   7. 原子消费（并发最多一次）
    */
   async function resolveAskAnswer({ username, sessionKey, answer }) {
     if (!genuiEnabledFor(config, username) || !genuiStore) {
@@ -399,6 +406,11 @@ export function createRunService({
     const record = await genuiStore.get({ username, interactionId })
     if (!record) throw new GenuiRejection('interaction_not_found', '提问不存在或不属于你')
     if (record.sessionKey !== sessionKey) throw new GenuiRejection('forbidden', '该提问不属于这个会话')
+    // 与 resolveGenuiAnswer 对称：表单类记录（clarification / skill-params /
+    // artifact-config）不能用 askAnswer 作答或取消
+    if (record.kind !== 'ask-question') {
+      throw new GenuiRejection('invalid_values', '该交互不是主动提问，不能用 askAnswer 作答')
+    }
     if (record.status !== 'pending') {
       if (record.reservedUntil) throw new GenuiRejection('run_busy', '提问状态未确认，请稍后刷新会话', { status: 409 })
       throw new GenuiRejection('interaction_consumed', `该提问已${record.status === 'cancelled' ? '跳过' : '回答'}，不能重复操作`, { status: 409 })

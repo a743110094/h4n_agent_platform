@@ -43,5 +43,5 @@ test('工具区文案说清白名单语义与 GenUI 生效前提', async () => {
   assert.match(source, /一个都不勾/)
   assert.match(source, /勾选＝该智能体可用/)
   // 还需在系统设置里开 GenUI，否则勾了也不生效
-  assert.match(source, /GenUI 结构化表单/)
+  assert.match(source, /Agent 结构化交互（表单 \/ 提问）/)
 })

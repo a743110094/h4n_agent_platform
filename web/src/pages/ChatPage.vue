@@ -28,8 +28,9 @@ const turns = computed(() => (state.live ? [...state.turns, state.live] : state.
 /**
  * 待回答的提问：**贴在输入框正上方**的那一条。
  *
- * 取最近一次提问（不管它是 pending 还是已回答）—— 只有它是 pending 时才展示。
- * 往前翻更早的提问没有意义：模型一次只等一个答案。
+ * 取最近一个**仍在 pending** 的提问块。模型一次只等一个答案，但刷新/重连后
+ * 可能留下一条已提交/已跳过的提问块盖住更早还没答的——已处理的不该挡路，
+ * 继续往前找还在 pending 的。
  *
  * 运行中（state.live）不展示：那一轮还在跑，提问条只是模型刚问出来、
  * 还没等用户答 —— 让它跟转圈动画抢位置只会让人以为卡住了。
@@ -40,8 +41,7 @@ const pendingAsk = computed(() => {
     const blocks = state.turns[i]?.blocks || []
     for (let j = blocks.length - 1; j >= 0; j -= 1) {
       const block = blocks[j]
-      if (block?.type !== 'ask') continue
-      return block.status === 'pending' ? block : null
+      if (block?.type === 'ask' && block.status === 'pending') return block
     }
   }
   return null
@@ -313,10 +313,13 @@ function usePrompt(prompt) {
     <!--
       提问条贴在输入框**正上方**：提问的语义是「我现在卡住了，你选一个」，
       它是下一步的入口，放在这儿用户答完直接继续说话，视线不用来回跳。
+      提问条与输入框**同时存在**（答完接着打字，不用在两条之间切）；
+      只有 banner（会话目标不可用）显示时，两者都不渲染。
     -->
-    <AskQuestionPanel v-if="pendingAsk && !targetUnavailable()" :block="pendingAsk" />
-
-    <ChatComposer v-else @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+    <template v-else>
+      <AskQuestionPanel v-if="pendingAsk" :block="pendingAsk" />
+      <ChatComposer @preview="state.lightbox = $event" @open-file="previewFile = $event" />
+    </template>
 
     <FilePreview v-if="previewFile" :file="previewFile" @close="previewFile = null" />
   </main>
