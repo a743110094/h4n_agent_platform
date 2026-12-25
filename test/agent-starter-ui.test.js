@@ -6,8 +6,18 @@ import { promisify } from 'node:util'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer as createTcpServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+
+const freePort = () => new Promise((resolve, reject) => {
+  const socket = createTcpServer()
+  socket.once('error', reject)
+  socket.listen(0, '127.0.0.1', () => {
+    const { port } = socket.address()
+    socket.close(error => error ? reject(error) : resolve(port))
+  })
+})
 
 const fixture = `
 import {createApp,h,nextTick} from 'vue'
@@ -208,7 +218,8 @@ test('agent editor and new-chat starters respect snapshot, boundaries and stale 
   // --dump-dom waits for page load. Hold it until the real image decoder and
   // all assertions finish instead of racing a virtual clock against browser IO.
   const finished = Promise.withResolvers()
-  const server = await createServer({root:'web',cacheDir:join(profile,'vite-cache'), server:{host:'127.0.0.1',port:0}, plugins:[{
+  const port = await freePort()
+  const server = await createServer({root:'web',cacheDir:join(profile,'vite-cache'),optimizeDeps:{noDiscovery:true},server:{host:'127.0.0.1',port,strictPort:true,hmr:false},plugins:[{
     name:'starter-fixture',
     resolveId(id) { if (id === '/starter-test.js') return '\0starter-test.js' },
     load(id) { if (id === '\0starter-test.js') return fixture },

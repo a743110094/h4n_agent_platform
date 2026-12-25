@@ -146,14 +146,13 @@ export async function loadAgent(agentId = state.agentId, version) {
 
 /** 新建只更新个人列表，不切换聊天。 */
 export async function createAgent(name, mcpServerIds = []) {
-  if (!name?.trim()) return null
+  if (!name?.trim()) return { ok: false, error: '请填写智能体应用名称。' }
   try {
     const { agent } = await api.createAgent({ name: name.trim(), mcpServerIds })
     await refreshAgents()
-    return agent
+    return { ok: true, agent }
   } catch (error) {
-    showBanner(`创建智能体应用失败：${error.message}`)
-    return null
+    return { ok: false, error: error.message || '创建失败，请稍后重试。' }
   }
 }
 

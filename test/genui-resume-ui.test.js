@@ -3,11 +3,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer as createTcpServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+
+const freePort = () => new Promise((resolve, reject) => {
+  const socket = createTcpServer()
+  socket.once('error', reject)
+  socket.listen(0, '127.0.0.1', () => {
+    const { port } = socket.address()
+    socket.close(error => error ? reject(error) : resolve(port))
+  })
+})
 
 const fixture = String.raw`
 import { createApp, nextTick } from 'vue'
@@ -78,7 +88,8 @@ test('超窗作品 A 回滚补回，B 保留草稿，两张卡按各自的交互
   const requireWeb = createRequire(new URL('../web/package.json', import.meta.url))
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(join(tmpdir(), 'genui-resume-'))
-  const server = await createServer({ root: 'web', cacheDir: join(profile, 'vite-cache'), server: { host: '127.0.0.1', port: 0 }, plugins: [{
+  const port = await freePort()
+  const server = await createServer({ root: 'web', cacheDir: join(profile, 'vite-cache'), optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port, strictPort: true, hmr: false }, plugins: [{
     name: 'genui-resume',
     resolveId(id) { if (id === '/resume-test.js') return '\0resume-test.js' },
     load(id) { if (id === '\0resume-test.js') return fixture },
