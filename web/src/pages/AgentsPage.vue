@@ -132,7 +132,10 @@ async function changePublication(agent, remove = false) {
             <button class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
           </div>
         </div>
-        <p v-if="state.agentMarketStatus === 'unavailable'" role="status">智能体市场暂不可用。 <button @click="refreshAgents">重试</button></p>
+        <p v-if="state.agentMarketStatus === 'unavailable'" class="market-status" role="status">
+          <span>智能体市场暂不可用。</span>
+          <button type="button" class="ghost-btn" @click="refreshAgents">重试</button>
+        </p>
         <p v-if="note" role="alert">{{ note }}</p>
         <p v-if="!mine && ['idle','loading'].includes(state.agentMarketStatus)" role="status">正在加载智能体市场…</p>
         <p v-if="!mine && state.agentMarketStatus === 'ready' && !state.marketAgents.length">暂无已发布的智能体。</p>
@@ -156,7 +159,10 @@ async function changePublication(agent, remove = false) {
                   <span v-if="items == null" class="none">目录暂不可用</span>
                   <span v-else-if="!items.length" class="none">{{ label === '知识库' ? '未配置' : '无可见配置' }}</span>
                   <span v-for="(item, i) in items?.slice(0, 3)" :key="i" class="resource-tag">{{ item }}</span>
-                  <details v-if="items?.length > 3"><summary>更多 {{ items.length - 3 }} 项</summary><span v-for="(item, i) in items.slice(3)" :key="i" class="resource-tag">{{ item }}</span></details>
+              <details v-if="items?.length > 3">
+                <summary><AppIcon name="chevron-right" :size="11" class="details-caret" />更多 {{ items.length - 3 }} 项</summary>
+                <span v-for="(item, i) in items.slice(3)" :key="i" class="resource-tag">{{ item }}</span>
+              </details>
                 </dd>
               </div>
             </dl>
@@ -203,7 +209,7 @@ h1, h2 { margin: 0; } h1 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.
 .switch { gap: 3px; padding: 3px; border-radius: var(--radius-md); background: var(--secondary); }
 .switch button { padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted-foreground); }
 .switch button[aria-pressed=true] { color: var(--foreground); background: var(--background); border-color: var(--border); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: stretch; }
 article { position: relative; --tone: #6272ad; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px; overflow-wrap: anywhere; border-radius: 16px; border: 1px solid var(--border); background: var(--background); box-shadow: 0 3px 12px -7px rgb(24 31 50 / 20%); }
 article.personal { --tone: #487b77; }
 .card-title, footer, .meta, .chat-action { display: flex; align-items: center; gap: 8px; }
@@ -231,10 +237,12 @@ small, .meta { color: var(--muted-foreground); font-size: 12px; }
 .resources dt, .none { color: var(--muted-foreground); font-size: 12px; }
 .resources dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; margin: 0; }
 .resource-tag { display: inline-block; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--muted); font-size: 12px; max-width: 100%; }
-.resources details { min-width: 0; font-size: 12px; } .resources summary { cursor: pointer; color: var(--brand-accent); } .resources details .resource-tag { margin: 4px 4px 0 0; }
-footer { padding-top: 10px; border-top: 1px solid var(--border); }
+.resources details { min-width: 0; font-size: 12px; } .resources summary { display: inline-flex; align-items: center; gap: 3px; list-style: none; cursor: pointer; color: var(--brand-accent); } .resources summary::-webkit-details-marker { display: none; } .resources details[open] .details-caret { transform: rotate(90deg); } .resources details .resource-tag { margin: 4px 4px 0 0; }
+footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
 .meta { flex: 1; min-width: 0; flex-wrap: wrap; gap: 2px 8px; }
 footer button { flex: none; }
+.market-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.market-status .ghost-btn { padding: 4px 9px; }
 .card-menu { position: relative; flex: none; }
 .menu-popover { position: absolute; z-index: 20; right: 0; bottom: calc(100% + 6px); display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); box-shadow: 0 10px 28px -14px rgb(24 31 50 / 45%); }
 .menu-popover button { display: block; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--foreground); font-size: 13px; text-align: left; }

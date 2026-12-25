@@ -37,6 +37,16 @@ select {
   color: inherit;
 }
 
+/*
+  普通分隔线保持低对比；只增强用户需要识别边界的表单控件。
+  排除焦点态和禁用态，组件仍可分别表达 focus 与 disabled。
+*/
+input:not([type="checkbox"]):not([type="radio"]):not(:focus):not(:disabled),
+select:not(:focus):not(:disabled),
+textarea:not(:focus):not(:disabled) {
+  border-color: var(--control-border) !important;
+}
+
 /* 细滚动条。默认那根在侧栏这种窄容器里占比过大，视觉上比内容还抢眼 */
 * {
   scrollbar-width: thin;
@@ -124,6 +134,15 @@ select {
 .ghost-btn.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--destructive) 10%, transparent);
   color: var(--destructive);
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .primary-btn {

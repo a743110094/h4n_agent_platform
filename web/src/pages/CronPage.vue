@@ -129,7 +129,7 @@ onMounted(() => refreshCrons())
             <AppIcon name="search" :size="16" />
             <input v-model="query" type="search" aria-label="搜索定时任务" placeholder="搜索任务名或内容" />
           </label>
-          <button type="button" class="primary-btn" :disabled="!state.features.cron" @click="openCreate">
+          <button v-if="state.crons.length" type="button" class="primary-btn" :disabled="!state.features.cron" @click="openCreate">
             <AppIcon name="plus" :size="16" />新建定时任务
           </button>
           <button

@@ -307,6 +307,346 @@ test('admin usage toolbar wraps instead of clipping just above 1600px', options,
   document.body.dataset.result = 'passed'
 `, 1601))
 
+test('visual audit: mobile artifact and authenticated market headers stay inside 390px', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import ArtifactsPage from '/src/pages/ArtifactsPage.vue'
+  import MarketPage from '/src/pages/MarketPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  const root = document.querySelector('#app')
+  root.style.width = '390px'
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, sidebarCollapsed: false,
+    features: { artifacts: true }, libraryArtifacts: [{ id: 'a', title: '作品', kind: 'web', version: 1, updatedAt: '2026-12-26T00:00:00Z', versions: [{ n: 1, files: [{ path: 'index.html' }] }] }],
+    librarySearch: '', libraryKind: '', libraryLoading: false, marketItems: [{ token: 't', title: '作品', kind: 'web', updatedAt: '2026-12-26T00:00:00Z', author: '测试', fileCount: 1, views: 2 }],
+    marketSearch: '', marketKind: '', marketLoading: false, marketNote: '',
+  })
+
+  let app = createApp(ArtifactsPage)
+  app.mount(root)
+  await nextTick(); await nextTick()
+  let header = document.querySelector('.lib-head')
+  let action = [...document.querySelectorAll('.lib-head button')].find(button => button.textContent.includes('新建作品'))
+  if (!header || header.scrollWidth > header.clientWidth + 1) throw Error('artifact header still overflows at 390px')
+  if (!action || action.getBoundingClientRect().right > root.getBoundingClientRect().right + 1) throw Error('artifact primary action is clipped at 390px')
+  app.unmount()
+  root.innerHTML = ''
+
+  app = createApp(MarketPage)
+  app.mount(root)
+  await nextTick(); await nextTick()
+  header = document.querySelector('.mk-head')
+  const title = document.querySelector('.mk-head h1')
+  const lineHeight = parseFloat(getComputedStyle(title).lineHeight) || parseFloat(getComputedStyle(title).fontSize) * 1.5
+  if (header.scrollWidth > header.clientWidth + 1) throw Error('authenticated market header overflows at 390px')
+  if (title.getBoundingClientRect().height > lineHeight * 1.35) throw Error('market title wraps into multiple lines at 390px')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: narrow admin tables use a readable horizontal region instead of character stacking', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AdminPage from '/src/pages/AdminPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  document.querySelector('#app').style.width = '390px'
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, account: { username: 'admin', role: 'admin' },
+    features: { agents: true }, adminTab: 'models', adminSearch: '', adminNote: '', adminNoteWarn: false,
+    adminModelsMeta: { effective: true, llmMode: 'db', encrypted: true, currency: 'CNY' },
+    adminModels: [{ id: 'm1', name: '主力推理模型', model: 'gpt-5.2', enabled: true, input: ['text'], groups: ['g1'], keyMask: 'sk-••••1234' }],
+    adminModelStats: { total: 1, enabled: 1 }, adminGroups: [{ id: 'g1', name: '产品研发', description: '产品与研发日常使用', isDefault: true }],
+    adminGroupsLoading: false, adminModelsLoading: false,
+  })
+  createApp(AdminPage).mount('#app')
+  await nextTick(); await nextTick()
+
+  const assertTable = (selector, cellSelector) => {
+    const table = document.querySelector(selector)
+    if (!table) throw Error('missing table: ' + selector)
+    let scroller = table.parentElement
+    while (scroller && scroller !== document.querySelector('#app')) {
+      const style = getComputedStyle(scroller)
+      if (['auto', 'scroll'].includes(style.overflowX) && scroller.scrollWidth > scroller.clientWidth + 1) break
+      scroller = scroller.parentElement
+    }
+    if (!scroller || scroller === document.querySelector('#app')) throw Error('table has no discoverable horizontal scroll region: ' + selector)
+    const cell = table.querySelector(cellSelector)
+    if (!cell) throw Error('missing table cell: ' + cellSelector)
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      range.selectNodeContents(node)
+      const tops = Array.from(range.getClientRects()).filter(rect => rect.width > 1).map(rect => Math.round(rect.top))
+      if (new Set(tops).size > 1) throw Error('table cell stacks text vertically: ' + selector)
+    }
+  }
+
+  assertTable('.users.models', 'tbody td:first-child')
+  state.adminTab = 'groups'
+  state.adminGroups = [{ id: 'g1', name: '产品研发', description: '产品与研发日常使用，覆盖设计、研发和发布流程', isDefault: true }]
+  await nextTick(); await nextTick()
+  assertTable('.users.groups', 'tbody tr:first-child td:nth-child(2)')
+
+  state.adminTab = 'users'
+  state.adminUsers = [{ username: 'zhou-ming-with-a-long-account-name', nickname: '周明', role: 'user', disabled: false, groupId: 'g1', createdAt: '2026-12-26T00:00:00Z' }]
+  state.adminStats = { total: 1, admins: 0 }
+  state.adminGroups = [{ id: 'g1', name: '产品研发', description: '', isDefault: true }]
+  await nextTick(); await nextTick()
+  assertTable('.users.accounts', 'tbody tr:first-child td:first-child')
+
+  state.adminTab = 'audit'
+  state.adminAuditMode = 'operations'
+  state.adminAuditLoaded.operations = true
+  state.adminAuditLoading.operations = false
+  state.adminAuditTotal.operations = 1
+  state.adminAuditItems.operations = [{ id: 'op-1', occurredAt: '2026-12-26T00:00:00Z', operatorName: '李若溪', action: 'role_change', objectType: 'account_role', objectName: '周明', result: 'ok' }]
+  await nextTick(); await nextTick()
+  assertTable('.users.audit-table', 'tbody tr:first-child td:nth-child(2)')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: admin menu footer keeps restore action inside 390px', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AdminPage from '/src/pages/AdminPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  const root = document.querySelector('#app')
+  root.style.width = '390px'
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, account: { username: 'admin', role: 'admin' }, features: {},
+    adminTab: 'menu', adminMenu: [{ id: 'one', label: '智能体', icon: 'sparkle', enabled: true, available: true }],
+    adminMenuLoading: false, adminBusy: false,
+  })
+  createApp(AdminPage).mount(root)
+  await nextTick(); await nextTick()
+  const foot = document.querySelector('.menu-foot')
+  const button = [...foot.querySelectorAll('button')].find(item => item.textContent.includes('恢复默认'))
+  if (foot.scrollWidth > foot.clientWidth + 1) throw Error('menu footer still overflows')
+  if (!button || button.getBoundingClientRect().right > root.getBoundingClientRect().right + 1) throw Error('restore button is clipped')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: empty artifact and cron pages expose one primary action each', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import ArtifactsPage from '/src/pages/ArtifactsPage.vue'
+  import CronPage from '/src/pages/CronPage.vue'
+  import { api } from '/src/lib/api.js'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, features: { artifacts: true, cron: true },
+    libraryArtifacts: [], librarySearch: '', libraryKind: '', libraryLoading: false,
+    crons: [], cronsLoading: false, cronNote: '', cronNoteWarn: false,
+  })
+  api.listCrons = async () => ({ crons: [], scheduler: { running: true, credentialMode: 'stored' } })
+  const count = label => [...document.querySelectorAll('button.primary-btn')].filter(button => button.textContent.includes(label)).length
+
+  let app = createApp(ArtifactsPage)
+  app.mount('#app')
+  await nextTick(); await nextTick()
+  if (count('新建作品') !== 1) throw Error('artifact empty state has ' + count('新建作品') + ' primary actions')
+  app.unmount()
+  document.querySelector('#app').innerHTML = ''
+
+  app = createApp(CronPage)
+  app.mount('#app')
+  await waitFor(() => document.querySelector('.cron .empty'), 'cron empty state did not render')
+  if (count('新建定时任务') !== 1) throw Error('cron empty state has ' + count('新建定时任务') + ' primary actions')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: unfocused form controls meet 3:1 boundary contrast in both themes', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import LoginOverlay from '/src/modules/account/components/LoginOverlay.vue'
+  import { state } from '/src/stores/app.js'
+
+  state.needLogin = true
+  state.loginError = ''
+  state.health = { authMode: 'password' }
+  createApp(LoginOverlay).mount('#app')
+  await nextTick(); await nextTick()
+  const input = document.querySelector('input')
+  const rgb = value => {
+    const values = String(value).match(/[\\d.]+/g)?.map(Number) || [0, 0, 0]
+    return values.slice(0, 3)
+  }
+  const luminance = value => rgb(value).map(channel => channel / 255)
+    .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
+  const ratio = (a, b) => {
+    const first = luminance(a), second = luminance(b)
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
+  }
+  const measure = async theme => {
+    document.documentElement.dataset.theme = theme
+    state.theme = theme
+    await nextTick()
+    input.blur()
+    const style = getComputedStyle(input)
+    let background = style.backgroundColor
+    if (!/\\d/.test(background) || background.startsWith('rgba(0, 0, 0, 0')) background = getComputedStyle(input.parentElement).backgroundColor
+    return ratio(style.borderTopColor, background)
+  }
+  const light = await measure('light')
+  const dark = await measure('dark')
+  if (light < 3) throw Error('light control boundary contrast is ' + light.toFixed(2) + ':1')
+  if (dark < 3) throw Error('dark control boundary contrast is ' + dark.toFixed(2) + ':1')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: connector whitelist URL input uses available row width', options, () => checkView(`
+  import { createApp } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import ConnectorGrants from '/src/modules/connectors/ConnectorGrants.vue'
+  import { api } from '/src/lib/api.js'
+
+  api.getConnectorGrants = async () => ({ urls: ['https://gitlab.example.com/mcp'] })
+  createApp(ConnectorGrants).mount('#app')
+  await waitFor(() => document.querySelector('form input'), 'connector grant input did not render')
+  const input = document.querySelector('form input')
+  if (input.getBoundingClientRect().width < 500) throw Error('URL input remains cramped: ' + input.getBoundingClientRect().width + 'px')
+  document.body.dataset.result = 'passed'
+`, 1440))
+
+test('visual audit: MCP create form uses the shared right-aligned action footer', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AdminPage from '/src/pages/AdminPage.vue'
+  import { api } from '/src/lib/api.js'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, account: { username: 'admin', role: 'admin' },
+    features: { mcp: true }, adminTab: 'connectors', adminLoading: false,
+  })
+  api.getMcp = async () => ({ version: 1, mcpServers: {} })
+  api.getConnectorGrants = async () => ({ urls: [] })
+  createApp(AdminPage).mount('#app')
+  await nextTick(); await nextTick()
+  await waitFor(() => document.querySelector('button') && [...document.querySelectorAll('button')].find(button => button.textContent.includes('添加服务器')), 'add server trigger did not render')
+  ;[...document.querySelectorAll('button')].find(button => button.textContent.includes('添加服务器')).click()
+  await waitFor(() => document.querySelector('.create-foot'), 'MCP create form did not open')
+  const form = document.querySelector('.management .create')
+  const save = [...document.querySelectorAll('.create-foot button')].find(button => button.textContent.trim() === '保存')
+  if (!save || form.getBoundingClientRect().right - save.getBoundingClientRect().right > 24) throw Error('MCP form primary action is not right-aligned')
+  document.body.dataset.result = 'passed'
+`, 1440))
+
+test('visual audit: group guidance no longer forms full-width text walls', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AdminPage from '/src/pages/AdminPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, account: { username: 'admin', role: 'admin' }, features: {},
+    adminTab: 'groups', adminGroups: [], adminModels: [], adminQuotaTimezone: 'Asia/Shanghai', adminGroupsLoading: false,
+  })
+  createApp(AdminPage).mount('#app')
+  await nextTick(); await nextTick()
+  const notes = Array.from(document.querySelectorAll('.ad-body > .note'))
+  if (notes.length !== 1) throw Error('group guidance is still split into ' + notes.length + ' full-width notes')
+  if (notes[0].getBoundingClientRect().width > 1100) throw Error('group guidance still spans the full desktop width: ' + notes[0].getBoundingClientRect().width)
+  document.body.dataset.result = 'passed'
+`, 1440))
+
+test('visual audit: agent resource disclosure uses the site icon vocabulary', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AgentsPage from '/src/pages/AgentsPage.vue'
+  import { api } from '/src/lib/api.js'
+  import { state } from '/src/stores/app.js'
+
+  const agent = { id: 'a1', name: '交付审查员', author: 'me', currentVersion: 1, usageCount: 2, description: '审查交付', taskExample: '请审查', resources: { connectors: ['GitLab'], skills: ['一', '二', '三', '四'], knowledgeBaseIds: [] } }
+  Object.assign(state, { authReady: true, booted: true, needLogin: false, features: { agents: true }, user: { username: 'me' }, agentMarketStatus: 'ready', agents: [agent], marketAgents: [] })
+  api.agentMarket = async () => ({ agents: [] })
+  api.listAgents = async () => ({ agents: [agent] })
+  createApp(AgentsPage).mount('#app')
+  const tabs = () => Array.from(document.querySelectorAll('.switch button'))
+  await waitFor(() => tabs().find(button => button.textContent.includes('我的智能体')), 'agent tabs did not render')
+  tabs().find(button => button.textContent.includes('我的智能体')).click()
+  await waitFor(() => document.querySelector('.resources summary'), 'resource disclosure did not render')
+  if (!document.querySelector('.resources summary svg')) throw Error('resource disclosure still uses the native marker without an AppIcon')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: agent card actions share a footer baseline in one row', options, () => checkView(`
+  import { createApp } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AgentsPage from '/src/pages/AgentsPage.vue'
+  import { api } from '/src/lib/api.js'
+  import { state } from '/src/stores/app.js'
+
+  const base = { author: 'me', currentVersion: 1, usageCount: 2, taskExample: '示例问题' }
+  const agents = [
+    Object.assign({}, base, { id: 'a1', name: '长内容卡片', description: '很长的说明'.repeat(10), resources: { connectors: ['GitLab'], skills: ['一', '二', '三', '四'], knowledgeBaseIds: ['一', '二'] } }),
+    Object.assign({}, base, { id: 'a2', name: '短内容卡片', description: '短说明', resources: { connectors: [], skills: [], knowledgeBaseIds: [] } }),
+    Object.assign({}, base, { id: 'a3', name: '普通卡片', description: '普通说明', resources: { connectors: ['Jira'], skills: [], knowledgeBaseIds: [] } }),
+  ]
+  Object.assign(state, { authReady: true, booted: true, needLogin: false, features: { agents: true }, user: { username: 'me' }, agentMarketStatus: 'ready', agents, marketAgents: [] })
+  api.agentMarket = async () => ({ agents: [] })
+  api.listAgents = async () => ({ agents })
+  createApp(AgentsPage).mount('#app')
+  const tabs = () => Array.from(document.querySelectorAll('.switch button'))
+  await waitFor(() => tabs().find(button => button.textContent.includes('我的智能体')), 'agent tabs did not render')
+  tabs().find(button => button.textContent.includes('我的智能体')).click()
+  await waitFor(() => document.querySelectorAll('.cards article footer').length === 3, 'agent cards did not render')
+  const tops = Array.from(document.querySelectorAll('.cards article footer')).map(footer => Math.round(footer.getBoundingClientRect().top))
+  const highest = tops.reduce((value, top) => Math.max(value, top), -Infinity)
+  const lowest = tops.reduce((value, top) => Math.min(value, top), Infinity)
+  if (highest - lowest > 2) throw Error('agent action footers are misaligned: ' + JSON.stringify(tops))
+  document.body.dataset.result = 'passed'
+`, 1440))
+
+test('visual audit: agent market retry uses the site control styling', options, () => checkView(`
+  import { createApp } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AgentsPage from '/src/pages/AgentsPage.vue'
+  import { api } from '/src/lib/api.js'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, { authReady: true, booted: true, needLogin: false, features: { agents: true }, user: { username: 'me' }, agents: [], marketAgents: [], agentMarketStatus: 'idle' })
+  api.agentMarket = async () => { throw Error('offline') }
+  api.listAgents = async () => ({ agents: [] })
+  createApp(AgentsPage).mount('#app')
+  const retry = await waitFor(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '重试'), 'retry button did not render')
+  const radius = parseFloat(getComputedStyle(retry).borderRadius)
+  if (radius < 6) throw Error('retry still looks like a browser-native button: radius ' + radius)
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual audit: artifact empty copy does not expose Markdown syntax', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import ArtifactsPage from '/src/pages/ArtifactsPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, { authReady: true, booted: true, needLogin: false, features: { artifacts: true }, libraryArtifacts: [], libraryLoading: false, librarySearch: '', libraryKind: '' })
+  createApp(ArtifactsPage).mount('#app')
+  await nextTick(); await nextTick()
+  const lead = document.querySelector('.guide-lead')
+  if (lead.textContent.includes('**')) throw Error('artifact empty copy exposes Markdown markers')
+  if (!lead.querySelector('strong')?.textContent.includes('成品')) throw Error('the word 成品 is not rendered as emphasis')
+  document.body.dataset.result = 'passed'
+`, 500))
+
 async function checkView(fixture, width = 800, virtualTimeBudget = 10000) {
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(path.join(os.tmpdir(), 'web-ui-'))
