@@ -20,6 +20,7 @@ export const TOOL_LABELS = {
   render_ui: 'GenUI 表单',
   // 主动提问：同上，勾选项的唯一来源就是这张表
   ask_user_question: '主动提问',
+  codemode: '代码执行',
 }
 
 export const TOOL_STATUS_TEXT = { running: '执行中', done: '完成', error: '失败', aborted: '未完成' }
@@ -36,6 +37,7 @@ export const TOOL_ICONS = {
   artifact: 'app-window',
   render_ui: 'file',
   ask_user_question: 'brain',
+  codemode: 'terminal',
 }
 
 /** 摘要行：一眼看出这次调用在干什么，不用展开 */
@@ -124,6 +126,52 @@ export function readArtifactCard(block) {
   }
 }
 
+function isCodemodeTracePart(item) {
+  return item.kind === 'thinking' || (item.kind === 'tool' && item.block.toolName === 'codemode')
+}
+
+function codemodeTrace(items) {
+  const toolItems = items.filter((item) => item.kind === 'tool')
+  const countStatus = (status) => toolItems.filter((item) => item.block.status === status).length
+  return {
+    kind: 'trace',
+    key: `codemode-trace:${items[0].key}`,
+    items,
+    toolCount: toolItems.length,
+    failedCount: countStatus('error'),
+    runningCount: countStatus('running'),
+    abortedCount: countStatus('aborted'),
+  }
+}
+
+/**
+ * 连续的代码执行和穿插其间的思考会各占一行。调用多了，整屏都会被这些单行卡片
+ * 填满。这里只折叠包含 codemode 的活动段，并保留原始子项供展开时按顺序渲染。
+ *
+ * 正文、计划、作品、GenUI、提问和其他工具都是边界。它们是回复叙事的一部分，
+ * 不能为了省空间被卷进代码执行轨迹。
+ */
+export function collapseCodemodeTraces(items) {
+  const out = []
+  let run = []
+  const flush = () => {
+    if (!run.length) return
+    if (run.some((item) => item.kind === 'tool')) out.push(codemodeTrace(run))
+    else out.push(...run)
+    run = []
+  }
+
+  for (const item of items) {
+    if (isCodemodeTracePart(item)) run.push(item)
+    else {
+      flush()
+      out.push(item)
+    }
+  }
+  flush()
+  return out
+}
+
 /**
  * 一轮里的 block 按**到达顺序**排开，不把工具收拢到顶部。
  *
@@ -159,5 +207,5 @@ export function layoutBlocks(blocks = []) {
     const key = block.type === 'genui' && block.interactionId ? `genui:${block.interactionId}` : `${block.type}-${index}`
     out.push({ kind: block.type, key, block })
   })
-  return out
+  return collapseCodemodeTraces(out)
 }
