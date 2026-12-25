@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import ArtifactCard from '@/modules/artifacts/components/ArtifactCard.vue'
+import AskNote from '@/modules/ask/AskNote.vue'
 import PlanCard from './PlanCard.vue'
 // GenUI 卡片（含 json-render 渲染器）只在出现 genui 块时按需加载
 const GenUICard = defineAsyncComponent(() => import('@/modules/genui/GenUICard.vue'))
@@ -66,6 +67,9 @@ async function copy() {
         <ArtifactCard v-else-if="item.kind === 'artifact'" :card="item.card" />
 
         <GenUICard v-else-if="item.kind === 'genui'" :block="item.block" />
+
+        <!-- 提问条本体在输入框上方，消息流里只留一行只读摘要 -->
+        <AskNote v-else-if="item.kind === 'ask'" :block="item.block" />
 
         <ToolCard
           v-else-if="item.kind === 'tool'"
