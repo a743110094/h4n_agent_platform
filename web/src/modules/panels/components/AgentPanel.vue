@@ -294,7 +294,7 @@ async function copyEmbedUrl() {
             {{ tool.label }}
           </button>
           <span v-if="!toolOptions.length" class="hint">这个部署没有可配置的插件工具</span>
-          <span v-else class="hint">「GenUI 表单」还需在系统设置 → 功能模块里开启「GenUI 结构化表单」，且使用该智能体的用户在「GenUI 用户白名单」内（留空＝所有登录用户）才生效</span>
+          <span v-else class="hint">「GenUI 表单」「主动提问」还需在系统设置 → 功能模块里开启「GenUI 结构化表单」，且使用该智能体的用户在「GenUI 用户白名单」内（留空＝所有登录用户）才生效</span>
         </div>
       </div>
     </template>

@@ -18,6 +18,8 @@ export const TOOL_LABELS = {
   // GenUI 表单：管理台智能体的「可用工具」勾选项也从这张表来，
   // 漏了它管理员就没有任何界面入口能给智能体开表单（只能手写 API）
   render_ui: 'GenUI 表单',
+  // 主动提问：同上，勾选项的唯一来源就是这张表
+  ask_user_question: '主动提问',
 }
 
 export const TOOL_STATUS_TEXT = { running: '执行中', done: '完成', error: '失败', aborted: '未完成' }
@@ -33,6 +35,7 @@ export const TOOL_ICONS = {
   skill_save: 'puzzle',
   artifact: 'app-window',
   render_ui: 'file',
+  ask_user_question: 'brain',
 }
 
 /** 摘要行：一眼看出这次调用在干什么，不用展开 */
@@ -151,6 +154,8 @@ export function layoutBlocks(blocks = []) {
     }
     // render_ui 的结构化载荷已经渲染成 GenUI 卡片，工具调用的 JSON 预览不再重复展示
     if (block.type === 'tool' && block.toolName === 'render_ui') return
+    // 提问条贴在输入框上方，消息流里只有一行摘要 —— JSON 预览不再重复展示
+    if (block.type === 'tool' && block.toolName === 'ask_user_question') return
     const key = block.type === 'genui' && block.interactionId ? `genui:${block.interactionId}` : `${block.type}-${index}`
     out.push({ kind: block.type, key, block })
   })

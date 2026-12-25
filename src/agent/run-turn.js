@@ -498,7 +498,14 @@ export async function runTurn({
     if (shape) logger.debug?.('本轮带了附件', { runId, ...shape, imagesSent: images.length })
 
     try {
-      if (genuiSource) sessionManager.appendCustomEntry('ap.genuiAnswer', { interactionId: genuiSource.interactionId })
+      // 控制项标记：表单提交写 ap.genuiAnswer，提问回答写 ap.askAnswer ——
+      // transcript 靠它认出"下一条用户消息是结构化控制项，不是用户说的话"。
+      if (genuiSource) {
+        sessionManager.appendCustomEntry(
+          genuiSource.control === 'ask' ? 'ap.askAnswer' : 'ap.genuiAnswer',
+          { interactionId: genuiSource.interactionId },
+        )
+      }
       await session.prompt(promptText, images.length ? { images } : undefined)
     } finally {
       clearTimeout(timer)

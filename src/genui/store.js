@@ -34,6 +34,9 @@ export function createGenuiStore({ storage, logger = console }) {
         kind: interaction.kind,
         title: interaction.title,
         fields: interaction.fields,
+        // 提问（kind=ask-question）存的是 questions，不是 fields —— 两者形状不同，
+        // 混在一张记录里会让"提交时按哪种形状校验"变成猜。
+        ...(interaction.questions ? { questions: interaction.questions } : {}),
         status: 'pending',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
