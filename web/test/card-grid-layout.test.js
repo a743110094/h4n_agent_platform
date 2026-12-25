@@ -13,6 +13,7 @@ const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const requireWeb = createRequire(new globalThis.URL('../package.json', import.meta.url))
 
 const delay = ms => new Promise(resolve => globalThis.setTimeout(resolve, ms))
+const posix = globalThis.process?.platform !== 'win32'
 const freePort = () => new Promise((resolvePort, reject) => {
   const socket = createTcpServer()
   socket.once('error', reject)
@@ -21,6 +22,87 @@ const freePort = () => new Promise((resolvePort, reject) => {
     socket.close(error => error ? reject(error) : resolvePort(port))
   })
 })
+
+function waitForExit(child, timeoutMs) {
+  if (!child || child.exitCode !== null) return Promise.resolve(true)
+  return new Promise(resolveWait => {
+    let settled = false
+    const finish = value => {
+      if (settled) return
+      settled = true
+      globalThis.clearTimeout(timer)
+      resolveWait(value)
+    }
+    const timer = globalThis.setTimeout(() => finish(false), timeoutMs)
+    child.once('exit', () => finish(true))
+  })
+}
+
+function signalBrowserGroup(child, signal) {
+  if (!child?.pid) return false
+  if (!posix) return child.kill(signal)
+  try {
+    globalThis.process.kill(-child.pid, signal)
+    return true
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    return child.kill(signal)
+  }
+}
+
+async function waitForBrowserGroup(child, timeoutMs) {
+  if (!posix || !child?.pid) return true
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      globalThis.process.kill(-child.pid, 0)
+      await delay(25)
+    } catch (error) {
+      if (error?.code === 'ESRCH') return true
+      throw error
+    }
+  }
+  return false
+}
+
+async function stopBrowser(child) {
+  if (!child) return
+  if (!await waitForExit(child, 1000)) signalBrowserGroup(child, 'SIGTERM')
+  if (!await waitForExit(child, 2000)) signalBrowserGroup(child, 'SIGKILL')
+  if (!posix) return
+
+  // Browser.close can leave helper processes writing the profile after the
+  // main process exits. They inherit the detached process group, so close the
+  // whole group before deleting the temporary directory.
+  signalBrowserGroup(child, 'SIGTERM')
+  if (await waitForBrowserGroup(child, 2000)) return
+  signalBrowserGroup(child, 'SIGKILL')
+  if (!await waitForBrowserGroup(child, 1000)) {
+    throw new Error(`Chrome process group ${child.pid} did not exit during test cleanup`)
+  }
+}
+
+async function closeServer(server) {
+  const httpServer = server.httpServer
+  httpServer?.closeIdleConnections?.()
+  httpServer?.closeAllConnections?.()
+  const closing = server.close()
+  httpServer?.closeAllConnections?.()
+  let timer
+  try {
+    await Promise.race([
+      closing,
+      new Promise((_, reject) => {
+        timer = globalThis.setTimeout(
+          () => reject(new Error('Vite server did not close within 5000ms')),
+          5000,
+        )
+      }),
+    ])
+  } finally {
+    globalThis.clearTimeout(timer)
+  }
+}
 
 async function findBrowser() {
   const candidates = [
@@ -345,6 +427,12 @@ class CdpClient {
       this.pending.delete(message.id)
       pending?.(message)
     })
+    this.socket.addEventListener('close', () => {
+      for (const pending of this.pending.values()) {
+        pending({ error: { message: 'CDP socket closed before the command completed' } })
+      }
+      this.pending.clear()
+    })
     return this
   }
 
@@ -456,6 +544,8 @@ test(
 
     let chrome
     let cdp
+    let primaryError
+    const cleanupErrors = []
     try {
       await server.listen()
       chrome = spawn(browser, [
@@ -467,7 +557,10 @@ test(
         `--remote-debugging-port=${debugPort}`,
         `--user-data-dir=${profile}`,
         'about:blank',
-      ], { stdio: ['ignore', 'ignore', 'pipe'] })
+      ], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: posix,
+      })
       let stderr = ''
       chrome.stderr.on('data', chunk => { stderr += chunk })
       cdp = await new CdpClient(await pageTarget(debugPort)).open()
@@ -483,23 +576,36 @@ test(
           }
         })
       }
-    } finally {
-      try { await cdp?.send('Browser.close') } catch {
-        // The browser may already be gone after a failed navigation.
-      }
-      cdp?.close()
-      if (chrome?.exitCode === null) {
-        const exited = new Promise(resolveExit => chrome.once('exit', resolveExit))
-        chrome.kill('SIGTERM')
-        await Promise.race([exited, delay(2000)])
-        if (chrome.exitCode === null) {
-          chrome.kill('SIGKILL')
-          await exited
-        }
-      }
-      await server.close()
-      await rm(profile, { recursive: true, force: true })
-      await rm(cacheDir, { recursive: true, force: true })
+    } catch (error) {
+      primaryError = error
     }
+    if (cdp) {
+      const closing = cdp.send('Browser.close').catch(() => {})
+      await Promise.race([closing, delay(500)])
+      cdp.close()
+    }
+    try {
+      await stopBrowser(chrome)
+    } catch (error) {
+      cleanupErrors.push(`Chrome: ${error.message}`)
+    }
+    try {
+      await closeServer(server)
+    } catch (error) {
+      cleanupErrors.push(`Vite: ${error.message}`)
+    }
+    for (const [name, directory] of [['Chrome profile', profile], ['Vite cache', cacheDir]]) {
+      try {
+        await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      } catch (error) {
+        cleanupErrors.push(`${name} (${directory}): ${error.message}`)
+      }
+    }
+    if (cleanupErrors.length) {
+      const message = `card-grid browser fixture cleanup failed:\n${cleanupErrors.join('\n')}`
+      if (primaryError) primaryError.message += `\n${message}`
+      else throw new AggregateError(cleanupErrors, message)
+    }
+    if (primaryError) throw primaryError
   },
 )
