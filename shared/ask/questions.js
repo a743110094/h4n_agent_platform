@@ -188,8 +188,18 @@ export function validateAskAnswers(questions = [], answers) {
       fieldErrors[question.id] = '未回答'
       continue
     }
-    const selected = Array.isArray(entry.selected) ? entry.selected : []
-    const other = entry.other === undefined || entry.other === null ? '' : String(entry.other)
+    // 类型不符显式拒绝，不静默归一化成空值——否则 { selected: "A", other: "B" }
+    // 会被当成「只填了其他」放过去，互斥兜底就形同虚设
+    if (entry.selected !== undefined && !Array.isArray(entry.selected)) {
+      fieldErrors[question.id] = 'selected 必须是数组'
+      continue
+    }
+    if (entry.other !== undefined && entry.other !== null && typeof entry.other !== 'string') {
+      fieldErrors[question.id] = 'other 必须是字符串'
+      continue
+    }
+    const selected = entry.selected || []
+    const other = entry.other === undefined || entry.other === null ? '' : entry.other
 
     if (selected.some((item) => typeof item !== 'string')) {
       fieldErrors[question.id] = '选项格式不对'

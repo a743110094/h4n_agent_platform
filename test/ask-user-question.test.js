@@ -383,6 +383,12 @@ describe('主动提问闭环', () => {
     assert.equal(formToAsk.json.details.code, 'invalid_values')
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_cross' })).status, 'pending', '提问不被表单协议消费')
 
+    // 表单协议也不能取消提问
+    const cancelAsk = await postStream({ sessionKey: 's1', genuiAnswer: { interactionId: 'aq_cross', cancelled: true } })
+    assert.equal(cancelAsk.status, 400)
+    assert.equal(cancelAsk.json.details.code, 'invalid_values')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_cross' })).status, 'pending', '提问不被表单协议取消')
+
     // 用提问协议作答表单
     const askToForm = await postStream({ sessionKey: 's1', askAnswer: { interactionId: 'gi_cross', answers: {} } })
     assert.equal(askToForm.status, 400)
@@ -400,15 +406,33 @@ describe('主动提问闭环', () => {
     await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'aq_both', kind: 'ask-question', title: '提问', questions: QUESTIONS } })
     await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'gi_both', kind: 'clarification', title: '表单', fields: [{ name: 'x', label: 'X', type: 'string', required: true }] } })
 
+    // 两侧都必须是合法值：旧实现会真的把 gi_both 消费成 submitted 再报 400，
+    // 下面的 pending 断言才会失败（values:{} 会在 validateValues 就被拦下，测不出 P1-2）
     const res = await postStream({
       sessionKey: 's1', prompt: '一起提交',
-      genuiAnswer: { interactionId: 'gi_both', values: {} },
-      askAnswer: { interactionId: 'aq_both', answers: {} },
+      genuiAnswer: { interactionId: 'gi_both', values: { x: 'ok' } },
+      askAnswer: { interactionId: 'aq_both', answers: { format: { selected: ['PDF'], other: '' }, scope: { selected: ['本部门'], other: '' } } },
     })
     assert.equal(res.status, 400)
     assert.equal(res.json.details.code, 'invalid_values')
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_both' })).status, 'pending', '互斥校验在消费之前：提问保持 pending')
     assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'gi_both' })).status, 'pending', '互斥校验在消费之前：表单保持 pending')
+  })
+
+  test('双 answer 同发：一个合法一个非法也在消费前 400，两个都不消费', async () => {
+    await setup()
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'aq_both2', kind: 'ask-question', title: '提问', questions: QUESTIONS } })
+    await genuiStore.create({ username: 'zhangsan', sessionKey: 's1', interaction: { interactionId: 'gi_both2', kind: 'clarification', title: '表单', fields: [{ name: 'x', label: 'X', type: 'string', required: true }] } })
+
+    const res = await postStream({
+      sessionKey: 's1', prompt: '一起提交',
+      genuiAnswer: { interactionId: 'gi_both2', values: { x: 'ok' } },
+      askAnswer: { interactionId: 'aq_both2', answers: {} },
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.details.code, 'invalid_values')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'aq_both2' })).status, 'pending')
+    assert.equal((await genuiStore.get({ username: 'zhangsan', interactionId: 'gi_both2' })).status, 'pending')
   })
 
   test('多选「其他」与选项互斥：同填被拒，提问保持 pending', async () => {
@@ -477,6 +501,7 @@ describe('提问载荷与 transcript 纯函数', () => {
     assert.equal(validateAskPayload({ questions: [{ id: 'Bad', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'B' }] }] }).ok, false)
     assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'A' }] }] }).ok, false, '选项重复')
     assert.equal(validateAskPayload({ questions: [{ id: 'password', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'B' }] }] }).ok, false, '敏感 id')
+    assert.equal(validateAskPayload({ questions: [{ id: 'signing_key', header: 'h', question: 'q', options: [{ label: 'A' }, { label: 'B' }] }] }).ok, false, '敏感 id（snake_case 合法格式）')
     assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'token' }, { label: 'B' }] }] }).ok, false, '敏感选项')
     // camelCase 凭据名与 GenUI 字段名同一判据（isSensitiveName）
     assert.equal(validateAskPayload({ questions: [{ id: 'a', header: 'h', question: 'q', options: [{ label: 'signingKey' }, { label: 'B' }] }] }).ok, false, 'camelCase 凭据选项')
@@ -493,6 +518,10 @@ describe('提问载荷与 transcript 纯函数', () => {
     assert.equal(validateAskAnswers(questions, { a: { selected: ['X', 'Y'], other: '' } }).ok, false)
     assert.equal(validateAskAnswers(questions, { b: { selected: ['X'], other: '' } }).ok, false)
     assert.equal(validateAskAnswers(questions, { a: { selected: ['X'], other: '还要别的' } }).ok, false, '选项与其他互斥')
+    // 类型不符显式拒绝，不静默归一化成空值
+    assert.equal(validateAskAnswers(questions, { a: { selected: 'A', other: 'B' } }).ok, false, 'selected 非数组')
+    assert.equal(validateAskAnswers(questions, { a: { selected: 'X' } }).ok, false, 'selected 非数组（无 other）')
+    assert.equal(validateAskAnswers(questions, { a: { selected: [], other: 123 } }).ok, false, 'other 非字符串')
   })
 
   test('parseTranscript 识别 askAnswer 控制项，不把它当普通用户文本', () => {
@@ -564,5 +593,30 @@ describe('前端渲染结构（源码断言）', () => {
     const clearAt = body.indexOf("if (other[question.id]) other[question.id] = ''")
     assert.ok(clearAt > body.indexOf('list.push(label)'), '多选分支选中也清「其他」')
     assert.ok(clearAt > body.indexOf('? [] : [label]'), '单选分支选中也清「其他」')
+  })
+})
+
+describe('前端守卫与管理台文案', () => {
+  test('guard.checkAskPayload / checkAskStatus', async () => {
+    const { checkAskPayload, checkAskStatus } = await import('../web/src/modules/ask/guard.js')
+    const full = { schemaVersion: 1, interactionId: 'aq_1', status: 'pending', questions: QUESTIONS }
+    assert.equal(checkAskPayload(full).ok, true)
+    assert.equal(checkAskPayload({ ...full, interactionId: '' }).ok, false, '缺 interactionId')
+    assert.equal(checkAskPayload({ ...full, schemaVersion: 2 }).ok, false, '版本不符')
+    assert.equal(checkAskPayload({ ...full, status: 'weird' }).ok, false, 'status 未知')
+    assert.equal(checkAskStatus(full).interactive, true)
+    assert.equal(checkAskStatus({ status: 'submitted' }).interactive, false)
+    assert.equal(checkAskStatus({}).ok, false)
+  })
+
+  test('管理台 genui 设置文案覆盖表单 / 提问', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const store = await readFile(new URL('../src/settings/store.js', import.meta.url), 'utf8')
+    assert.match(store, /Agent 结构化交互（表单 \/ 提问）开关/)
+    assert.match(store, /结构化交互 username 白名单/)
+    assert.ok(!store.includes('GenUI 结构化表单开关'))
+    const panel = await readFile(new URL('../web/src/modules/admin/SettingsPanel.vue', import.meta.url), 'utf8')
+    assert.match(panel, /'genui\.enabled': 'Agent 结构化交互（表单 \/ 提问）'/)
+    assert.match(panel, /'genui\.allow_users': '结构化交互用户白名单'/)
   })
 })
