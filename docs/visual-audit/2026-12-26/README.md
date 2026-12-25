@@ -66,6 +66,7 @@
 | 030 | 已修复 | 中 | 会话观测 → 热力矩阵 | 已声明 grid，但缺少 roving tabindex、方向键和 Home/End | [030-heatmap-grid-keyboard-navigation.md](./030-heatmap-grid-keyboard-navigation.md) |
 | 031 | 已修复 | 中 | 测试 / CI | Chrome 回归仍有固定等待与 Vite 默认端口竞争 | [031-browser-test-isolation.md](./031-browser-test-isolation.md) |
 | 032 | 已修复 | 低 | 测试文档 / PR | 测试数量、源码正则、截图证据和 PR 后端改动描述不一致 | [032-documentation-pr-accuracy.md](./032-documentation-pr-accuracy.md) |
+| 033 | 已修复 | 中 | 智能体、连接器、作品、作品市场 | 同行卡片不等高、底部信息不齐，作品库长来源会被省略号隐藏 | [033-card-grid-alignment.md](./033-card-grid-alignment.md) |
 
 ## 修复与回归结果
 
@@ -91,4 +92,4 @@
 
 ## 说明
 
-本轮已按 LightSpec `fix-visual-defects` 完成修复。每个问题保留独立文档、原始复现、原因分析和修复结果。视觉布局问题保留修复后截图；测试、性能和风险类问题以自动断言、并行执行结果或风险记录作为证据，不强制截图。
+本轮已按 LightSpec `fix-visual-defects` 完成修复。每个问题保留独立文档、原始复现、原因分析和修复结果。一般视觉布局问题保留代表性修复后截图；当问题涉及多种内容状态和多个真实视口时，可复现的真实组件几何断言可作为主要证据，不再额外要求截图。测试、性能和风险类问题仍以自动断言、并行执行结果或风险记录作为证据。

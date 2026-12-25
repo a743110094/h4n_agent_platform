@@ -392,7 +392,7 @@ function pickAll() {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 0;
+  margin: auto 0 0;
   color: var(--muted-foreground);
   font-size: 11.5px;
 }
