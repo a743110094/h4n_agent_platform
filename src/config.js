@@ -757,14 +757,17 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
      *
      * **默认关**。关掉时：render_ui 工具不注册（模型不知道有这个能力）、不产生 genui 帧、
      * 提交路径对 genuiAnswer 明确拒绝 —— 旧客户端与旧行为完全不受影响。
-     * 灰度用 GENUI_ALLOW_USERS（逗号分隔的 username，空 = 不限制，仅在 enabled=1 时生效）。
+     * 系统设置项 genui.allow_users 配置 username 白名单（空 = 不限制）。
      */
     genui: {
-      enabled: bool(env.GENUI_ENABLED, false),
-      allowUsers: csvExact(env.GENUI_ALLOW_USERS),
+      enabled: false,
+      allowUsers: [],
     },
   }
 
+  if (env.GENUI_ENABLED !== undefined || env.GENUI_ALLOW_USERS !== undefined) {
+    console.warn?.('[config] GENUI_ENABLED / GENUI_ALLOW_USERS 已废弃且不再生效，请在系统设置配置 genui.enabled / genui.allow_users')
+  }
   Object.defineProperty(config, 'runtimeEnvKeys', { value: new Set(Object.keys(env)) })
   validate(config, deferAuthSettings, { deploymentOnly: deferAuthSettings })
   return config
@@ -807,7 +810,7 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   }
   if (!deploymentOnly && config.cron.tickMs < 1000) errors.push(`CRON_TICK_MS 不能小于 1000，当前 ${config.cron.tickMs}`)
   if (config.genui.enabled && config.genui.allowUsers.some((name) => !/^[A-Za-z0-9._-]{1,64}$/.test(name))) {
-    errors.push('GENUI_ALLOW_USERS 里只能是 username（字母数字点下划线连字符，≤64）')
+    errors.push('genui.allow_users 里只能是 username（字母数字点下划线连字符，≤64）')
   }
 
   /* ── 注册与发信 ── */
