@@ -472,7 +472,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-w
 .filters button { padding: 5px 10px; }
 .filters button[aria-pressed="true"] { background: color-mix(in srgb, var(--brand-accent) 10%, var(--background)); color: var(--brand-accent); font-weight: 600; }
 .filters button:hover, .collection-switch button:hover { color: var(--foreground); }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr)); gap: 14px; align-items: start; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr)); gap: 14px; }
 .connector-card {
   --tone: var(--system-color, var(--brand-accent));
   position: relative;
