@@ -59,7 +59,7 @@ async function copy() {
         </div>
 
         <!-- eslint-disable-next-line vue/no-v-html -- 内容经 renderMarkdown 先整体转义再变换，见 markdown.js -->
-        <div v-else-if="item.kind === 'text'" class="md" v-html="renderMarkdown(item.block.text)" />
+        <div v-else-if="item.kind === 'text'" class="md" data-assistant-reply v-html="renderMarkdown(item.block.text)" />
 
         <PlanCard v-else-if="item.kind === 'plan'" :plan="item.plan" />
 
