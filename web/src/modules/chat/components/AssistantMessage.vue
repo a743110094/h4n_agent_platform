@@ -88,7 +88,7 @@ function traceStatus(trace) {
             <AppIcon name="chevron-right" :size="13" class="trace-caret" />
             <AppIcon name="terminal" :size="14" class="trace-icon" />
             <span class="trace-title">代码执行 {{ item.toolCount }} 次</span>
-            <span class="trace-status">{{ traceStatus(item) }}</span>
+            <span class="trace-status" role="status" aria-live="polite">{{ traceStatus(item) }}</span>
           </summary>
           <div class="trace-body">
             <template v-for="child in item.items" :key="child.key">
@@ -320,6 +320,11 @@ function traceStatus(trace) {
   border-top: 1px solid var(--border);
   overflow: auto;
   overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace-caret {
+    transition: none;
+  }
 }
 
 .waiting {

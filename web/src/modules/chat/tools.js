@@ -130,6 +130,10 @@ function isCodemodeTracePart(item) {
   return item.kind === 'thinking' || (item.kind === 'tool' && item.block.toolName === 'codemode')
 }
 
+function traceBreak(index) {
+  return { kind: 'trace-break', key: `trace-break-${index}` }
+}
+
 function codemodeTrace(items) {
   const toolItems = items.filter((item) => item.kind === 'tool')
   const countStatus = (status) => toolItems.filter((item) => item.block.status === status).length
@@ -165,7 +169,7 @@ export function collapseCodemodeTraces(items) {
     if (isCodemodeTracePart(item)) run.push(item)
     else {
       flush()
-      out.push(item)
+      if (item.kind !== 'trace-break') out.push(item)
     }
   }
   flush()
@@ -185,7 +189,7 @@ export function layoutBlocks(blocks = []) {
   const out = []
   blocks.forEach((block, index) => {
     if (block.type === 'tool' && block.toolName === 'task_plan') {
-      if (!planIndexes.has(index)) return
+      if (!planIndexes.has(index)) { out.push(traceBreak(index)); return }
       const plan = readPlan(block.preview) || normalizePlan(block.args)
       if (plan) { out.push({ kind: 'plan', key: `plan-${index}`, plan }); return }
     }
@@ -201,9 +205,9 @@ export function layoutBlocks(blocks = []) {
       if (card) { out.push({ kind: 'artifact', key: `artifact-${index}`, card }); return }
     }
     // render_ui 的结构化载荷已经渲染成 GenUI 卡片，工具调用的 JSON 预览不再重复展示
-    if (block.type === 'tool' && block.toolName === 'render_ui') return
+    if (block.type === 'tool' && block.toolName === 'render_ui') { out.push(traceBreak(index)); return }
     // 提问条贴在输入框上方，消息流里只有一行摘要 —— JSON 预览不再重复展示
-    if (block.type === 'tool' && block.toolName === 'ask_user_question') return
+    if (block.type === 'tool' && block.toolName === 'ask_user_question') { out.push(traceBreak(index)); return }
     const key = block.type === 'genui' && block.interactionId ? `genui:${block.interactionId}` : `${block.type}-${index}`
     out.push({ kind: block.type, key, block })
   })
