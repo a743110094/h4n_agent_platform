@@ -131,19 +131,21 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
             <span class="card-time">{{ formatTime(item.updatedAt) }}</span>
           </div>
           <h3>{{ item.title }}</h3>
-          <p class="card-meta">
-            第 {{ item.version }} 版 · {{ fileCount(item) }} 个文件
-            <template v-if="sessionTitle(item.sessionKey)"> · 来自「{{ sessionTitle(item.sessionKey) }}」</template>
-          </p>
-          <!--
-            分享状态画在卡片上，而不是只藏在详情页里。
-            "我以为我没分享"是这个功能唯一真正要命的失误 —— 而作者最可能
-            重新审视这件事的时刻，就是他翻这个列表的时候。
-          -->
-          <p v-if="item.share" class="card-share">
-            <AppIcon :name="item.share.market ? 'store' : 'link'" :size="11" />
-            {{ item.share.market ? '已发布到市场' : '已生成分享链接' }}
-          </p>
+          <div class="card-footer">
+            <p class="card-meta">
+              第 {{ item.version }} 版 · {{ fileCount(item) }} 个文件
+              <template v-if="sessionTitle(item.sessionKey)"> · 来自「{{ sessionTitle(item.sessionKey) }}」</template>
+            </p>
+            <!--
+              分享状态画在卡片上，而不是只藏在详情页里。
+              "我以为我没分享"是这个功能唯一真正要命的失误 —— 而作者最可能
+              重新审视这件事的时刻，就是他翻这个列表的时候。
+            -->
+            <p v-if="item.share" class="card-share">
+              <AppIcon :name="item.share.market ? 'store' : 'link'" :size="11" />
+              {{ item.share.market ? '已发布到市场' : '已生成分享链接' }}
+            </p>
+          </div>
         </article>
 
         <p v-if="!shown.length" class="empty">没有匹配的作品。</p>
@@ -368,22 +370,36 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
   white-space: nowrap;
 }
 .card-meta {
+  min-width: 0;
   margin: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.card-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  margin-top: auto;
 }
 
 /* 它是一句提醒，不是主信息 —— 认得出来就够，不该跟标题抢 */
 .card-share {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 4px;
   margin: 0;
   color: var(--brand-accent);
   font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .empty {
