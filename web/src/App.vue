@@ -10,6 +10,7 @@
  *   访客（分享页 / 未登录的市场页）→ 登录框 → 管理台（整窗口）→ 侧栏 + 正文 + 抽屉
  */
 import { computed, onMounted, onBeforeUnmount } from 'vue'
+import { installPortalNavigation } from '@/lib/portal-navigation.js'
 
 // 页面：与 lib/route.js 里那几条地址一一对应
 import AdminPage from '@/pages/AdminPage.vue'
@@ -108,13 +109,15 @@ function onBeforeUnload() {
   saveDraft()
 }
 
+let stopPortalNavigation
 onMounted(() => {
-  // 访客页上这两个都没有意义：没有面板可关、没有草稿可存
   if (visitor || connectorPreview) return
+  stopPortalNavigation = installPortalNavigation(state)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
 onBeforeUnmount(() => {
+  stopPortalNavigation?.()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
