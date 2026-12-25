@@ -191,9 +191,17 @@ sudo scripts/install-auto-deploy.sh --interval 15min
 sudo scripts/install-auto-deploy.sh --uninstall
 ```
 
+部署进程通过 `DEPLOY_BRANCH` 选择分支，默认跟踪 `main`。测试实例应在部署进程环境中显式指定测试分支。部署会检查 agent 容器的 `org.opencontainers.image.revision` 标签，运行版本与目标提交不符时不会跳过更新。首次升级需在部署机上使用新版脚本。
+
 装完之后：`systemctl list-timers agentpod-deploy.timer` 看下次什么时候跑，`journalctl -u agentpod-deploy` 看上次跑成什么样，仓库根的 `deploy.log` 是逐次部署的流水。
 
 用轮询而不是 webhook，是因为轮询不需要在源站开入站端口、不需要把服务器凭据放到 GitHub 上，断网恢复后自己会追上；代价只是最多晚一个周期。
+
+### 限制指定助手的运行工具
+
+在服务端设置 `MCP_ENABLED=1`，并把需限制的助手 ID 用英文逗号分隔写入 `MCP_ONLY_AGENT_IDS`。留空保持原有策略。重启服务使配置生效。原助手与市场版本共用此策略，以服务端解析的会话身份为准。请仅为这些助手绑定获准的只读连接器，连接器自身负责业务鉴权。
+
+受限助手不装载沙箱、文件、插件、代码执行或工具搜索能力。已绑定连接器的非隐藏工具以直接调用方式提供。任一绑定不可用或目录在 `MCP_STARTUP_WAIT_MS` 内未就绪时，该轮停止。上游错误响应带 UUID 格式的 `X-Request-Id` 时，可用日志的 `mcpRequestId` 和 `runId` 联查。
 
 ### 生产环境检查清单
 
