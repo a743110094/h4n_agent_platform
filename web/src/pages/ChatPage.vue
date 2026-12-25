@@ -332,6 +332,7 @@ function usePrompt(prompt) {
   flex: 1;
   min-width: 0;
   background: var(--background);
+  container-type: inline-size;
 }
 
 .thread-head {
@@ -532,7 +533,7 @@ function usePrompt(prompt) {
   -webkit-line-clamp: 3;
 }
 
-@media (max-width: 760px) {
+@container (max-width: 920px) {
   .thread-head {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -553,10 +554,9 @@ function usePrompt(prompt) {
     flex-wrap: wrap;
     row-gap: 6px;
   }
-  /* 窄屏先砍这两个：模型名和调试按钮都是"知道要用才会用"的东西，
-     而标题和清空是每次都要看到的 */
   .thread-actions .select-wrap {
-    display: none;
+    flex: 1 1 150px;
+    max-width: 190px;
   }
 }
 </style>

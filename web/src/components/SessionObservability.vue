@@ -282,12 +282,13 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
           <section v-else-if="view === 'heatmap'" id="panel-heatmap" class="heatmap" role="tabpanel" aria-label="异常热力矩阵">
             <p class="view-help">当前已加载运行的事件计数。颜色深浅按已加载轮次里的最大事件数归一，越深表示该类型事件越多；点击轮次查看详情。</p>
             <div class="matrix-wrap">
-              <table>
-                <thead><tr><th>轮次</th><th>状态</th><th v-for="type in eventColumns" :key="type" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th>总数</th></tr></thead>
+              <table role="grid" aria-label="运行事件热力矩阵">
+                <thead><tr role="row"><th role="columnheader">轮次</th><th role="columnheader">状态</th><th v-for="type in eventColumns" :key="type" role="columnheader" :title="eventTypes[type]">{{ eventTypes[type] }}</th><th role="columnheader">总数</th></tr></thead>
                 <tbody>
                   <tr
                     v-for="r in rows"
                     :key="r.runId"
+                    role="row"
                     :class="{ selected: selectedRunId === r.runId, failed: isBad(r) }"
                     tabindex="0"
                     :aria-selected="selectedRunId === r.runId"
@@ -295,10 +296,10 @@ onBeforeUnmount(() => { document.body.style.overflow = previousOverflow })
                     @keydown.enter.prevent="selectRun(r.runId)"
                     @keydown.space.prevent="selectRun(r.runId)"
                   >
-                    <th>第 {{ runNumber(r) }} 轮</th>
-                    <td :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td>
-                    <td v-for="type in eventColumns" :key="type" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td>
-                    <td>{{ totalEvents(r) }}</td>
+                    <th role="rowheader">第 {{ runNumber(r) }} 轮</th>
+                    <td role="gridcell" :class="{ bad: isBad(r) }">{{ statusOf(r.status) }}</td>
+                    <td v-for="type in eventColumns" :key="type" role="gridcell" :class="{ hot: countOf(r.runId, type) > 0, err: type === 'error' && countOf(r.runId, type) > 0 }" :style="countOf(r.runId, type) ? { '--heat': heat(countOf(r.runId, type)) } : null">{{ countOf(r.runId, type) }}</td>
+                    <td role="gridcell">{{ totalEvents(r) }}</td>
                   </tr>
                 </tbody>
               </table>

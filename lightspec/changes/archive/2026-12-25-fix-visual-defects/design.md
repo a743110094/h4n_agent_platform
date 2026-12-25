@@ -39,7 +39,8 @@ The eight remaining findings are frontend presentation defects. No endpoint, per
 - Set `CHROME_BIN` in CI so browser-backed regressions do not silently skip.
 - Capture a viewport/theme matrix:
   - 390×844: chat, agents, artifacts, connectors, memory, cron, skills.
-  - 768×900: shell pages and admin usage.
+  - 768×900: authenticated drawer shell, chat actions/model selection, and admin usage.
+  - 1009px: fixed sidebar with compact container-query chat header.
   - 1440×900: admin usage, menu, model/group creation, new-agent dialog, session observability.
 - Confirm the pre-existing collapsed `codemode` trace behavior remains intact after any chat-adjacent changes.
 

@@ -141,7 +141,7 @@ function trapMobileSidebarFocus(event) {
   }
 }
 
-const desktopViewport = window.matchMedia('(min-width: 761px)')
+const desktopViewport = window.matchMedia('(min-width: 1009px)')
 function onViewportModeChange(event) {
   if (event.matches) closeMobileSidebar(false)
 }
@@ -236,7 +236,7 @@ onBeforeUnmount(() => {
       aria-label="关闭会话列表"
       @click="closeMobileSidebar()"
     />
-    <AppSidebar v-if="!embed" ref="sidebarRef" :inert="connectorPreview" />
+    <AppSidebar v-if="!embed" ref="sidebarRef" :inert="connectorPreview" @request-close="closeMobileSidebar()" />
 
     <div class="workspace" :inert="state.mobileSidebarOpen">
       <header v-if="!embed" class="mobile-bar">
@@ -315,7 +315,7 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1008px) {
   .mobile-bar {
     display: flex;
     align-items: center;

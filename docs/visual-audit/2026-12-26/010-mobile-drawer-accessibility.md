@@ -17,4 +17,4 @@
 
 ## 验证
 
-Orca 内置浏览器实测：打开后焦点位于“关闭会话列表”，Shift+Tab 循环到侧栏最后一个控件；Esc 后焦点回到“打开会话列表”，`body.style.overflow` 恢复；点击“生态连接器”后抽屉自动关闭并恢复焦点。
+Orca 内置浏览器实测：打开后焦点位于“关闭会话列表”，Shift+Tab 循环到侧栏最后一个控件；Esc、遮罩和侧栏 X 都通过外壳统一关闭并恢复焦点到“打开会话列表”；`body.style.overflow` 正确恢复。App 级 Chrome 用例覆盖 shift-tab 与 X 关闭，Sidebar 组件用例覆盖收起状态不可聚焦。

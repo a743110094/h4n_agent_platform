@@ -19,11 +19,12 @@ const others = computed(() => state.sessions.filter((s) => !s.pinned))
 const devMode = computed(() => state.health?.authMode === 'dev')
 const passwordMode = computed(() => state.health?.authMode === 'password')
 const closeButton = ref(null)
+const emit = defineEmits(['request-close'])
 
 defineExpose({ focusInitial: () => closeButton.value?.focus() })
 
 function closeSidebar() {
-  if (window.matchMedia('(max-width: 760px)').matches) state.mobileSidebarOpen = false
+  if (window.matchMedia('(max-width: 1008px)').matches) emit('request-close')
   else state.sidebarCollapsed = true
 }
 
@@ -362,7 +363,7 @@ function onDevUsernameChange(event) {
   移动端把侧栏改成覆盖式抽屉。桌面端保留原来的固定列和手动收起行为；
   手机上没有理由让 272px 的导航永久吃掉正文宽度。
 */
-@media (max-width: 760px) {
+@media (max-width: 1008px) {
   .sidebar {
     position: fixed;
     inset: 0 auto 0 0;
@@ -412,7 +413,7 @@ function onDevUsernameChange(event) {
     pointer-events: auto;
   }
 }
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 1008px) and (prefers-reduced-motion: reduce) {
   .sidebar {
     transition: none;
   }

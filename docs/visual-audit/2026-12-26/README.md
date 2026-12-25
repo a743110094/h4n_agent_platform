@@ -54,19 +54,28 @@
 | 018 | 已修复 | 中 | 移动端应用外壳 | 短视口和安全区下侧栏底部入口可能不可达 | [018-mobile-sidebar-short-viewport.md](./018-mobile-sidebar-short-viewport.md) |
 | 019 | 已修复 | 中 | 测试 / CI | 关键视觉与焦点交互缺少可重复的浏览器回归 | [019-browser-regression-ci.md](./019-browser-regression-ci.md) |
 | 020 | 已修复 | 低 | 智能体应用 → 连接器选择 | MCP 目录读取失败后只能关闭弹窗重开 | [020-mcp-catalog-retry.md](./020-mcp-catalog-retry.md) |
+| 021 | 已修复 | 高 | 对话 → 761–1008px 顶栏 | 固定侧栏挤压正文，对话操作仍被裁切 | [021-tablet-chat-header-clipping.md](./021-tablet-chat-header-clipping.md) |
+| 022 | 已修复 | 高 | 对话 → 390px 顶栏 | 模型选择器被隐藏，移动端无法切换模型 | [022-mobile-model-selector-hidden.md](./022-mobile-model-selector-hidden.md) |
+| 023 | 已修复 | 中 | 移动端应用外壳 | 侧栏 X 关闭后焦点未回到触发按钮 | [023-sidebar-x-focus-restore.md](./023-sidebar-x-focus-restore.md) |
+| 024 | 已修复 | 中 | 测试 / 验收文档 | 浏览器测试和文档对覆盖范围有过度声明 | [024-browser-test-coverage-claims.md](./024-browser-test-coverage-claims.md) |
+| 025 | 已记录 | 低 | 会话观测接口 | `latestRun` 查询缺少包含 `sessionKey` 的复合索引，待真实数据评估 | [025-session-latest-run-index.md](./025-session-latest-run-index.md) |
+| 026 | 已修复 | 低 | 会话观测 → 热力矩阵 | 行选择缺少完整 grid/row/gridcell 语义 | [026-heatmap-grid-semantics.md](./026-heatmap-grid-semantics.md) |
+| 027 | 已修复 | 低 | 智能体应用 → 新建弹窗 | 成功、取消、重复提交和焦点恢复缺少自动回归 | [027-create-agent-success-paths.md](./027-create-agent-success-paths.md) |
+| 028 | 已修复 | 低 | 智能体应用 → 连接器选择 | MCP 重试缺少失败后恢复成功的测试 | [028-mcp-retry-recovery-test.md](./028-mcp-retry-recovery-test.md) |
 
 ## 修复与回归结果
 
-- 原始审查 9 项与 PR 复审新增 11 项均已关闭；其中 006 由 `origin/develop` PR #68 修复，其余项目由本变更修复。
-- 移动端 `390 × 844`：登录后 7 个主路由及管理台抽样均无横向溢出；会话抽屉可打开、遮罩可见，切换路由后自动关闭。
+- 原始审查 9 项、第一轮复审 11 项及第二轮复审 8 项均已处理；除 025 作为待真实数据评估的性能风险外全部关闭。006 由 `origin/develop` PR #68 修复。
+- 移动端 `390 × 844`：登录后 7 个主路由及管理台抽样均无横向溢出；固定侧栏不再挤压正文。
+- 平板 `768 × 900`：应用外壳改用覆盖式抽屉；对话顶栏、模型选择和全部会话操作均可达。
 - 移动端抽屉：打开后焦点进入关闭按钮，Tab 循环限制在侧栏内，Esc 或切换路由后焦点回到触发按钮；390×400 短视口底部菜单仍可达。
 - 平板 `768 × 900`：管理台顶栏按两行/三行自然换行，导航、搜索、筛选和操作互不遮挡。
 - 桌面 `1440 × 900` 与 `1601px`：管理台导航 `scrollWidth == clientWidth`，1601px 顶栏正常分层；1721px 单行布局无裁切。
-- 对话顶栏：390px 内容区下标题宽约 `261px`，操作区换行后无裁切。
+- 对话顶栏：390px 内容区下模型选择器宽 190px、操作区换行后无裁切；768px 全宽抽屉布局同样无裁切。
 - 智能体弹窗：创建失败在弹窗内显示 `role="alert"`，提交中禁止关闭和重复提交。
 - 会话观测：独立 `latestRun` 保证 KPI 准确；标签支持方向键，热力矩阵行支持 Enter/Space。
 - 深浅主题：管理台、智能体弹窗、会话观测均完成复测，主题令牌和对比度正常。
-- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；新增 4 个 UI 浏览器回归并在 CI 自动定位 Chrome，避免浏览器用例静默跳过。
+- 自动化检查：ESLint、`npm run web:build`、相关 Node 测试均通过；现有 7 个 UI 浏览器回归和 2 个会话观测浏览器用例，并在 CI 自动定位 Chrome，避免浏览器用例静默跳过。
 
 ## 已确认无阻断问题的重点状态
 

@@ -87,7 +87,7 @@ describe('前端目录约定', () => {
     ])
   })
 
-  test('移动抽屉保留模态语义、焦点循环和背景滚动锁', async () => {
+  test('移动抽屉源码保留模态语义、焦点循环和背景滚动锁契约', async () => {
     const app = await readFile(path.join(SRC, 'App.vue'), 'utf8')
     const sidebar = await readFile(path.join(SRC, 'modules/sessions/components/AppSidebar.vue'), 'utf8')
     assert.match(app, /trapMobileSidebarFocus/)

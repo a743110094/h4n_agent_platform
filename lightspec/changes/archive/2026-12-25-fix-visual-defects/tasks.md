@@ -30,3 +30,11 @@
 - [x] 5.6 Make the sidebar usable in short viewports and respect mobile safe-area insets.
 - [x] 5.7 Add repeatable Chrome regressions and configure CI to set `CHROME_BIN`.
 - [x] 5.8 Add local MCP catalog retry handling.
+
+## 6. Second PR review follow-up
+- [x] 6.1 Move the authenticated drawer breakpoint to 1008px and use a container query for the chat header so 761–1008px never clips actions.
+- [x] 6.2 Keep the model selector reachable at 390px and 768px, with tests that actually change the selected model.
+- [x] 6.3 Route the sidebar X through the app shell so closing always restores focus and body scrolling.
+- [x] 6.4 Replace over-broad test/documentation claims with App-level drawer, dialog success/cancel/duplicate-submit, heatmap keyboard, filter-copy, and MCP retry recovery assertions.
+- [x] 6.5 Add complete grid/row/rowheader/gridcell semantics to the heatmap matrix.
+- [ ] 6.6 Evaluate a `[username, sessionKey, startedAt]` index with real PostgreSQL data before changing production schema.
