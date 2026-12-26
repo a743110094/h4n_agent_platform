@@ -225,7 +225,7 @@ export const state = reactive({
 
   // ── 账号 ──
   /**
-   * 我自己那条账号记录（`{ username, role, disabled, createdAt }`）。
+   * 我自己那条账号记录（含公开资料摘要和只有本人可见的邮箱/手机号/外部 ID）。
    * 没接账号存储时是 null —— 界面据此不画「我的账号」和管理员入口。
    */
   account: null,

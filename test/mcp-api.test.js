@@ -10,7 +10,15 @@ async function setup(t, enabled = true, allowedUrls = [endpoint]) {
   const storage = createMcpTestStorage(allowedUrls)
   const mcp = createMcpStore({ config, storage })
   const logger = { child() { return this }, info() {}, error() {}, warn() {}, debug() {} }
-  const app = createServer({ config, mcp, users: { get: async name => ({ role: name === 'alice' ? 'admin' : 'user' }) }, logger, runService: { snapshot: () => ({ activeRuns: 0 }) }, identity: { resolve: async req => ({ username: req.headers['x-username'] }) } })
+  const profiles = {
+    alice: { username: 'alice', nickname: '爱丽丝', email: 'alice@example.com', role: 'admin' },
+    bob: { username: 'bob', fullName: '鲍勃', phone: '+8613800138000', role: 'user' },
+  }
+  const users = {
+    get: async name => profiles[name] || null,
+    getMany: async names => names.map(name => profiles[name]).filter(Boolean),
+  }
+  const app = createServer({ config, mcp, users, logger, runService: { snapshot: () => ({ activeRuns: 0 }) }, identity: { resolve: async req => ({ username: req.headers['x-username'] }) } })
   await app.listen(0)
   t.after(() => app.close({ timeoutMs: 500 }))
   return { storage, mcp, async call(body, username = 'alice', path = '/v1/admin/mcp', method = body ? 'PUT' : 'GET') {
@@ -45,9 +53,15 @@ test('admin-only writes, public metadata, masked round trip and stale writes', a
   const { doc, status } = await call({ username: 'bob', version: 0, mcpServers: { docs: entry } })
   assert.equal(status, 200)
   assert.equal(doc.mcpServers.docs.headers.Authorization, '***')
+  assert.deepEqual(doc.mcpServers.docs.ownerIdentity, {
+    id: 'alice',
+    displayName: '爱丽丝',
+    avatarUrl: '',
+  })
+  assert.equal(JSON.stringify(doc).includes('alice@example.com'), false)
   assert.equal((await call(undefined, 'bob')).status, 403)
   assert.equal((await call(doc, 'bob')).status, 403)
-  const { id, owner_id, ...fields } = doc.mcpServers.docs
+  const { id, owner_id, ownerIdentity, ...fields } = doc.mcpServers.docs
   assert.equal(owner_id, 'alice')
   const summary = { id, name: 'Docs', code: 'docs', description: '', visibility: 'private' }
   const catalog = async username => (await call(undefined, username, '/v1/mcp/catalog')).doc.servers

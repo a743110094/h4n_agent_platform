@@ -25,7 +25,13 @@ test('one owner-scoped lookup per catalog, names only; unavailable is distinct f
   assert.equal(usageHistoryPartial, true)
   assert.deepEqual(reads, [['usage', 'alice'], ['mcp', 'alice'], ['skills', 'alice']])
   assert.equal(presetUsageCount, 3)
-  assert.deepEqual(agents[0], { id: 'used', author: 'alice', usageCount: 2, resources: { connectors: ['Docs'], skills: ['My skill'], knowledgeBaseIds: ['alice'] } })
+  assert.deepEqual(agents[0], {
+    id: 'used',
+    author: 'alice',
+    authorIdentity: { id: 'alice', displayName: '未知用户', avatarUrl: '' },
+    usageCount: 2,
+    resources: { connectors: ['Docs'], skills: ['My skill'], knowledgeBaseIds: ['alice'] },
+  })
   assert.equal(agents[1].usageCount, 0)
   offline = true
   const other = await list(route, 'bob')

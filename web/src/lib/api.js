@@ -325,6 +325,7 @@ export const api = {
   /** 改自己的密码。**必须带旧密码** —— 只凭令牌就能改密等于把"临时借用"变成"永久接管" */
   changePassword: (oldPassword, newPassword) =>
     request('/v1/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
+  updateProfile: (body) => request('/v1/auth/profile', { method: 'PATCH', body }),
   me: (options) => request('/v1/auth/me', options),
 
   /**

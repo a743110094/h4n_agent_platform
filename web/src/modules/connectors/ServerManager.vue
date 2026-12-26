@@ -4,6 +4,7 @@ import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { state } from '@/stores/app.js'
 import ResourceMigration from '@/components/ResourceMigration.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 let active = true
 onBeforeUnmount(() => { active = false })
 const headerNames = ['Authorization', 'X-API-Key']
@@ -34,6 +35,7 @@ async function persistMcp(servers) {
       const entry = { ...config }
       delete entry.owner_id
       delete entry.ownerId
+      delete entry.ownerIdentity
       return [code, entry]
     }))
     mcpDoc.value = await api.putMcp({ version: mcpDoc.value.version, mcpServers: payload })
@@ -48,6 +50,7 @@ async function persistMcp(servers) {
 }
 async function saveMcp() {
   const { original, code, headerFields, ...entry } = mcpDraft.value
+  delete entry.ownerIdentity
   const servers = { ...mcpDoc.value.mcpServers }
   if (original) delete servers[original]
   try {
@@ -82,7 +85,16 @@ async function removeMcp(name) {
         <p v-if="mcpMessage" class="note" :class="{warn: mcpError}" role="status">{{ mcpMessage }}</p>
         <form v-if="mcpDraft" class="create" @submit.prevent="saveMcp">
           <div class="create-row"><label>代码<input v-model.trim="mcpDraft.code" required pattern="(?!__proto__$|constructor$|prototype$)[a-z0-9_]{1,40}" title="1–40 个小写字母、数字或下划线，不可使用保留字" spellcheck="false" /></label><label class="wide">显示名称<input v-model.trim="mcpDraft.name" required /></label></div>
-          <div class="create-row"><label>可见性<select v-model="mcpDraft.visibility"><option value="private">私有</option><option value="public">公开</option></select></label><label class="wide">所有者 ID<input :value="mcpDraft.owner_id || (mcpDraft.original ? '无所有者' : '保存时分配')" readonly /></label></div>
+          <div class="create-row">
+            <label>可见性<select v-model="mcpDraft.visibility"><option value="private">私有</option><option value="public">公开</option></select></label>
+            <label class="wide">
+              所有者
+              <output class="owner-output">
+                <UserIdentity v-if="mcpDraft.owner_id" :user="mcpDraft.ownerIdentity" fallback="未知用户" show-id small />
+                <span v-else>{{ mcpDraft.original ? '无所有者' : '保存时分配' }}</span>
+              </output>
+            </label>
+          </div>
           <div class="create-row"><label class="wide">HTTPS 端点<input v-model="mcpDraft.url" type="url" required placeholder="https://example.com/mcp" /></label></div>
           <div class="create-row"><label class="wide">描述<input v-model="mcpDraft.description" /></label><label>暴露方式<select v-model="mcpDraft.exposure"><option :value="undefined">默认（direct）</option><option v-for="mode in ['direct','deferred','codemode','codemode-deferred','hidden']" :key="mode">{{ mode }}</option></select></label><label class="narrow">超时（秒）<input v-model.number="mcpDraft.timeout" type="number" min="1" max="600" /></label></div>
           <div class="create-row"><label v-for="field in mcpDraft.headerFields" :key="field.key">{{ field.key }}<input v-model="field.value" type="password" autocomplete="new-password" spellcheck="false" /></label></div>
@@ -91,7 +103,7 @@ async function removeMcp(name) {
         </form>
         <div v-if="mcpDoc && Object.keys(mcpDoc.mcpServers).length" class="mcp-list">
           <table class="users"><thead><tr><th>名称 / 代码</th><th>可见性 / 所有者</th><th>状态</th><th class="acts-col">操作</th></tr></thead>
-            <tbody><tr v-for="(server,name) in mcpDoc.mcpServers" :key="server.id" :class="{off: server.enabled === false}"><td class="name">{{ server.name || name }}<small class="mono muted">{{ name }}</small></td><td>{{ server.visibility === 'private' ? '私有' : '公开' }}<small class="mono muted">{{ server.owner_id || '无所有者' }}</small></td><td><span :class="server.enabled === false ? 'tag off-tag' : 'muted'">{{ server.enabled === false ? '已停用' : '已启用' }}</span></td><td v-if="server.visibility === 'private' && server.owner_id !== state.account?.username" class="acts muted">仅所有者可编辑</td><td v-else class="acts"><button class="ghost-btn" type="button" :disabled="mcpBusy || !!mcpDraft" @click="editMcp(name)">编辑</button><button class="ghost-btn danger" type="button" :disabled="mcpBusy || !!mcpDraft" @click="removeMcp(name)">删除</button></td></tr></tbody>
+            <tbody><tr v-for="(server,name) in mcpDoc.mcpServers" :key="server.id" :class="{off: server.enabled === false}"><td class="name">{{ server.name || name }}<small class="mono muted">{{ name }}</small></td><td>{{ server.visibility === 'private' ? '私有' : '公开' }}<small class="owner"><UserIdentity v-if="server.ownerIdentity" :user="server.ownerIdentity" fallback="未知用户" show-id small /><span v-else>无所有者</span></small></td><td><span :class="server.enabled === false ? 'tag off-tag' : 'muted'">{{ server.enabled === false ? '已停用' : '已启用' }}</span></td><td v-if="server.visibility === 'private' && server.owner_id !== state.account?.username" class="acts muted">仅所有者可编辑</td><td v-else class="acts"><button class="ghost-btn" type="button" :disabled="mcpBusy || !!mcpDraft" @click="editMcp(name)">编辑</button><button class="ghost-btn danger" type="button" :disabled="mcpBusy || !!mcpDraft" @click="removeMcp(name)">删除</button></td></tr></tbody>
           </table>
         </div>
         <p v-else-if="mcpBusy" class="empty" role="status">正在加载…</p>
@@ -104,6 +116,8 @@ header, .create-row, .create-foot { display: flex; align-items: center; flex-wra
 h2 { margin: 0 auto 0 0; font-size: 16px; }
 .create-row label { display: grid; gap: 4px; flex: 1; min-width: min(180px, 100%); }
 input, select, textarea { font: inherit; padding: 7px; background: var(--background); color: var(--foreground); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.owner-output { display: flex; align-items: center; min-height: 34px; padding: 7px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--muted); color: var(--foreground); }
+.owner { margin-top: 4px; }
 .mcp-list { overflow: auto; }
 table { width: 100%; text-align: left; border-collapse: collapse; }
 th, td { padding: 8px; border-bottom: 1px solid var(--border); }

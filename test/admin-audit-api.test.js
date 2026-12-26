@@ -25,6 +25,7 @@ import { createUserStore } from '../src/identity/user-store.js'
 import { createGroupStore } from '../src/identity/group-store.js'
 import { createAdminAuditStore } from '../src/audit/operations.js'
 import { createTaskRunAuditStore } from '../src/audit/task-runs.js'
+import { createAuditStore } from '../src/audit/store.js'
 import { createRunDiagnostics } from '../src/telemetry/run-diagnostics.js'
 import { createCronStore } from '../src/cron/store.js'
 import { createCronCredentialVault } from '../src/cron/credentials.js'
@@ -134,6 +135,7 @@ function createAuditClient({ clock = () => new Date() } = {}) {
     runs,
     client: {
       adminAuditOperation: model(audit),
+      auditEvent: model(audit),
       cloudTaskRun: {
         ...model(runs),
         /** runId 是主键：诊断层用它 update，这里跟着按主键找 */
@@ -602,11 +604,30 @@ describe('审计接口', () => {
   let base
   let fake
   let operations
+  let systemAudit
 
   const roles = { admin: 'admin', zhangsan: 'user' }
+  const profiles = {
+    admin: { username: 'admin', nickname: '管理员', role: 'admin' },
+    zhangsan: { username: 'zhangsan', fullName: '张三', role: 'user' },
+    lisi: { username: 'lisi', nickname: '新李四', role: 'user' },
+  }
   const users = {
     async get(username) {
-      return roles[username] ? { username, role: roles[username] } : null
+      return profiles[username] ? { ...profiles[username], role: roles[username] || profiles[username].role } : null
+    },
+    async getMany(usernames) {
+      return usernames.map(username => (
+        profiles[username] ? { ...profiles[username], role: roles[username] || profiles[username].role } : null
+      )).filter(Boolean)
+    },
+    async page({ search = '' } = {}) {
+      const keyword = String(search || '').trim().toLowerCase()
+      const items = Object.values(profiles).filter(profile => !keyword
+        || [profile.username, profile.nickname, profile.fullName].some(value => (
+          String(value || '').toLowerCase().includes(keyword)
+        )))
+      return { items, hasMore: false, nextCursor: '' }
     },
   }
 
@@ -620,12 +641,14 @@ describe('审计接口', () => {
     fake = createAuditClient()
     operations = createAdminAuditStore({ client: fake.client, logger: silent })
     const taskRuns = createTaskRunAuditStore({ client: fake.client })
+    systemAudit = createAuditStore({ client: fake.client })
     const config = accountConfig()
     app = createServer({
       config,
       logger: silent,
       identity: createIdentityResolver({ config, logger: silent, users: null }),
       users,
+      audit: systemAudit,
       auditOperations: operations,
       auditTaskRuns: taskRuns,
       // close() 要读它判断"还有没有 run 在跑"；不传会在停机时抛，而不是安静关掉
@@ -680,6 +703,7 @@ describe('审计接口', () => {
     const item = body.items[0]
     assert.equal(item.operatorId, 'admin')
     assert.equal(item.operatorName, '管理员')
+    assert.deepEqual(item.operatorIdentity, { id: 'admin', displayName: '管理员', avatarUrl: '' })
     assert.equal(item.objectType, 'account_role')
     assert.equal(item.objectId, 'zhangsan')
     assert.equal(item.objectName, 'zhangsan')
@@ -768,10 +792,51 @@ describe('审计接口', () => {
     assert.equal((await call('GET', '/v1/admin/audit/task-runs/run_chat')).status, 404)
   })
 
-  test('旧接口 /v1/admin/audit 不受影响', async () => {
-    // 不注入 audit（ap_audit_event）时它照旧回"审计存储未启用"，说明路由没被新前缀遮住
+  test('审计中的历史姓名快照和手工触发者都使用姓名展示', async () => {
+    await seed()
+    fake.runs.push(runRow({
+      runId: 'run_manual',
+      triggeredBy: 'zhangsan',
+      startedAt: new Date('2026-12-14T10:00:00.000Z'),
+      endedAt: new Date('2026-12-14T10:00:01.000Z'),
+    }))
+
+    const operations = (await call('GET', '/v1/admin/audit/operations?operator=lisi')).body.items
+    assert.deepEqual(operations[0].operatorIdentity, {
+      id: 'lisi',
+      displayName: '李四',
+      avatarUrl: '',
+    })
+
+    const runs = (await call('GET', `/v1/admin/audit/task-runs?operator=${encodeURIComponent('张三')}`)).body.items
+    assert.equal(runs[0].operatorName, '张三')
+    assert.deepEqual(runs[0].operatorIdentity, {
+      id: 'zhangsan',
+      displayName: '张三',
+      avatarUrl: '',
+    })
+  })
+
+  test('旧接口 /v1/admin/audit 不被新的审计前缀遮住', async () => {
     const { status, body } = await call('GET', '/v1/admin/audit?limit=1')
-    assert.equal(status, 404)
-    assert.match(body.message, /审计存储未启用/)
+    assert.equal(status, 200)
+    assert.deepEqual(body.events, [])
+  })
+
+  test('系统审计按当前账号资料展示操作者姓名，不把原始 ID 当姓名', async () => {
+    await systemAudit.append({
+      actor: 'zhangsan',
+      action: 'auth.password_change',
+      target: 'zhangsan',
+      result: 'success',
+    })
+    const { status, body } = await call('GET', '/v1/admin/audit?limit=1')
+    assert.equal(status, 200)
+    assert.equal(body.events[0].actor, 'zhangsan')
+    assert.deepEqual(body.events[0].actorIdentity, {
+      id: 'zhangsan',
+      displayName: '张三',
+      avatarUrl: '',
+    })
   })
 })

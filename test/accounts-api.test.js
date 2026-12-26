@@ -16,6 +16,7 @@ import { test, describe, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createServer } from '../src/http/server.js'
+import { createAccountRoutes } from '../src/http/routes/accounts.js'
 import { createIdentityResolver } from '../src/identity/index.js'
 import { createUserStore } from '../src/identity/user-store.js'
 import { createUsageStore } from '../src/telemetry/usage-store.js'
@@ -107,6 +108,25 @@ beforeEach(async () => {
 })
 after(async () => {
   if (server) await server.app.close({ timeoutMs: 500 })
+})
+
+test('dev 无账号体系时本人资料接口明确返回 404，而不是访问空账号存储', async () => {
+  const route = createAccountRoutes({
+    config: buildConfig({ auth: { mode: 'dev', password: { users: '', enabled: false } } }),
+    identity: {},
+    users: null,
+    logger: silentLogger,
+  })
+  await assert.rejects(
+    route({
+      req: { method: 'PATCH' },
+      url: new URL('http://localhost/v1/auth/profile'),
+      subject: { username: 'dev-user' },
+      sendJson() {},
+      readJsonBody: async () => ({ nickname: '不会被读取' }),
+    }),
+    error => error.status === 404 && /未启用账号存储/.test(error.message),
+  )
 })
 
 /** 播种出来的管理员，登录拿 token */
@@ -262,6 +282,106 @@ describe('管理员接口', () => {
     assert.equal((await call('GET', '/v1/admin/users')).status, 401)
   })
 
+  test('本人可读取和更新完整资料，但不能借资料接口修改登录与权限字段', async () => {
+    const admin = await asAdmin()
+    const created = await call('POST', '/v1/admin/users', {
+      token: admin,
+      body: {
+        username: 'alice',
+        password: 'alice-password',
+        nickname: '小艾',
+        fullName: '艾丽丝',
+        email: 'alice@example.com',
+        phone: '+86 138-0013-8000',
+        avatarUrl: '/avatars/alice.png',
+      },
+    })
+    assert.equal(created.status, 201)
+    assert.equal(created.body.user.fullName, '艾丽丝')
+    assert.equal(created.body.user.phone, '+8613800138000')
+
+    const token = (await login('alice', 'alice-password')).body.token
+    const me = await call('GET', '/v1/auth/me', { token })
+    assert.equal(me.body.account.email, 'alice@example.com')
+    assert.equal(me.body.account.phone, '+8613800138000')
+
+    const updated = await call('PATCH', '/v1/auth/profile', {
+      token,
+      body: {
+        nickname: '新小艾',
+        fullName: '艾丽丝二号',
+        phone: '+8613900139000',
+        avatarUrl: 'https://cdn.example.com/alice.png',
+      },
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.user.nickname, '新小艾')
+    assert.equal(updated.body.user.phone, '+8613900139000')
+
+    for (const protectedPatch of [
+      { email: 'changed@example.com' },
+      { role: 'admin' },
+      { username: 'mallory' },
+      { oidcId: 'forged-union-id' },
+    ]) {
+      const denied = await call('PATCH', '/v1/auth/profile', { token, body: protectedPatch })
+      assert.equal(denied.status, 400, JSON.stringify(protectedPatch))
+    }
+    const after = (await call('GET', '/v1/auth/me', { token })).body.account
+    assert.equal(after.username, 'alice')
+    assert.equal(after.email, 'alice@example.com')
+    assert.equal(after.role, 'user')
+    assert.equal(after.oidcId, '')
+    assert.equal((await call('PATCH', '/v1/auth/profile', {
+      body: { nickname: '未登录修改' },
+    })).status, 401)
+  })
+
+  test('管理员可维护资料与邮箱，重复邮箱和普通用户越权都会被拒绝', async () => {
+    const { admin, token } = await makeUser()
+    const created = await call('POST', '/v1/admin/users', {
+      token: admin,
+      body: {
+        username: 'carol',
+        password: 'carol-password',
+        email: 'carol@example.com',
+        nickname: '卡罗尔',
+      },
+    })
+    assert.equal(created.status, 201)
+
+    const updated = await call('PATCH', '/v1/admin/users/carol', {
+      token: admin,
+      body: {
+        fullName: '卡罗尔女士',
+        phone: '+8613700137000',
+        email: 'carol.new@example.com',
+        avatarUrl: '/avatars/carol.png',
+      },
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.user.fullName, '卡罗尔女士')
+    assert.equal(updated.body.user.email, 'carol.new@example.com')
+    assert.equal(updated.body.user.avatarUrl, '/avatars/carol.png')
+
+    assert.equal((await call('PATCH', '/v1/admin/users/bob', {
+      token: admin,
+      body: { email: 'bob@example.com' },
+    })).status, 200)
+    const duplicate = await call('PATCH', '/v1/admin/users/carol', {
+      token: admin,
+      body: { email: 'bob@example.com' },
+    })
+    assert.equal(duplicate.status, 400)
+    assert.match(duplicate.body.message, /已经注册/)
+
+    const nonAdmin = await call('PATCH', '/v1/admin/users/carol', {
+      token,
+      body: { nickname: '越权修改' },
+    })
+    assert.equal(nonAdmin.status, 403)
+  })
+
   test('禁用之后登不进来，数据还在；启用回来又能登', async () => {
     const { admin } = await makeUser()
 
@@ -380,6 +500,37 @@ describe('管理员接口', () => {
       assert.deepEqual((await call('GET', '/v1/admin/users?q=%25', { token: admin })).body.users, [])
     })
 
+    test('管理员可按昵称、姓名、邮箱和手机号搜索，跨字段结果仍可稳定分页', async () => {
+      const admin = await asAdmin()
+      const profiles = [
+        { username: 'alice', nickname: '项目小明', fullName: '艾丽丝', email: 'alice@example.com', phone: '+8613800138001' },
+        { username: 'bob', nickname: '博比', fullName: '项目小明二号', email: 'bob@example.com', phone: '+8613800138002' },
+        { username: 'carol', nickname: '卡罗尔', fullName: '第三个人', email: 'carol@example.com', phone: '+8613800138003' },
+      ]
+      for (const profile of profiles) {
+        const created = await call('POST', '/v1/admin/users', {
+          token: admin,
+          body: { ...profile, password: 'password-123' },
+        })
+        assert.equal(created.status, 201)
+      }
+
+      assert.deepEqual((await call('GET', '/v1/admin/users?q=项目小明', { token: admin })).body.users
+        .map(user => user.username), ['alice', 'bob'])
+      assert.deepEqual((await call('GET', '/v1/admin/users?q=ALICE%40EXAMPLE', { token: admin })).body.users
+        .map(user => user.username), ['alice'])
+      assert.deepEqual((await call('GET', '/v1/admin/users?q=0138003', { token: admin })).body.users
+        .map(user => user.username), ['carol'])
+
+      const first = (await call('GET', '/v1/admin/users?q=项目小明&limit=1', { token: admin })).body
+      assert.deepEqual(first.users.map(user => user.username), ['alice'])
+      assert.equal(first.hasMore, true)
+      const second = (await call('GET', `/v1/admin/users?q=项目小明&limit=1&cursor=${encodeURIComponent(first.nextCursor)}`, { token: admin })).body
+      assert.deepEqual(second.users.map(user => user.username), ['bob'])
+      assert.equal(second.hasMore, false)
+      assert.equal(second.stats.total, 4)
+    })
+
     /**
      * 表头那两个数**必须是全局的**。
      *
@@ -476,6 +627,36 @@ describe('Token 用量', () => {
     assert.equal(rows.get('bob').lastAt, null)
 
     assert.deepEqual(body.users.map((row) => row.username), ['admin', 'bob'], '按用量降序')
+  })
+
+  test('用量行的用户和模型下的使用者都带姓名摘要，不泄露联系方式', async () => {
+    const admin = await asAdmin()
+    await call('POST', '/v1/admin/users', {
+      token: admin,
+      body: {
+        username: 'bob',
+        password: 'bob-password',
+        nickname: '鲍勃',
+        fullName: '鲍勃先生',
+        email: 'bob@example.com',
+        phone: '+8613800138000',
+      },
+    })
+    await seed({ username: 'bob', modelId: 'gpt-4o', input: 100, output: 20 })
+
+    const byUser = (await call('GET', '/v1/admin/usage', { token: admin })).body
+    assert.deepEqual(byUser.users.find(row => row.username === 'bob').identity, {
+      id: 'bob',
+      displayName: '鲍勃',
+      avatarUrl: '',
+    })
+
+    const byModel = (await call('GET', '/v1/admin/usage?group=model', { token: admin })).body
+    const child = byModel.models.flatMap(row => row.users || []).find(row => row.username === 'bob')
+    assert.deepEqual(child.identity, byUser.users.find(row => row.username === 'bob').identity)
+    const serialized = JSON.stringify({ byUser, byModel })
+    assert.equal(serialized.includes('bob@example.com'), false)
+    assert.equal(serialized.includes('+8613800138000'), false)
   })
 
   /**
@@ -650,7 +831,7 @@ describe('Token 用量', () => {
       Object.keys(body.users[0]).sort(),
       // modelsTruncated：这一行的 models 是不是被截过（一行最多带 20 个）。
       // 它是一个布尔，不是内容 —— 但也要在这张清单里，否则这条断言就白写了
-      ['cacheRead', 'disabled', 'input', 'lastAt', 'models', 'modelsTruncated',
+      ['cacheRead', 'disabled', 'identity', 'input', 'lastAt', 'models', 'modelsTruncated',
         'output', 'role', 'runs', 'tokens', 'username'],
     )
     // 嵌进去的那一层同样只有数：模型名 + 用量，没有 sessionKey、没有正文

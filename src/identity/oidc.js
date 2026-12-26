@@ -18,6 +18,7 @@
  * 塞进一次性签名 Cookie，回调时读出来再传回来。这样多副本无需共享内存即可工作。
  */
 import * as oidc from 'openid-client'
+import { assertAvatarUrl, assertFullName, assertPhone } from './user-store.js'
 
 /**
  * 把 openid-client / oauth4webapi 的错误摊平成可记日志的字段。
@@ -96,7 +97,10 @@ const NICKNAME_MAX = 64
  *
  * @param {string} currentUrl 浏览器回调到的完整 URL（带 code/state）
  */
-export async function handleCallback({ issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier, nicknameClaim, idClaim }) {
+export async function handleCallback({
+  issuer, clientId, clientSecret, redirectUri, currentUrl, state, nonce, codeVerifier,
+  nicknameClaim, fullNameClaim, phoneClaim, avatarClaim, idClaim,
+}) {
   const config = await getConfig({ issuer, clientId, clientSecret })
   // openid-client derives redirect_uri from the callback URL, not extra token parameters.
   const callbackUrl = new URL(redirectUri)
@@ -117,10 +121,26 @@ export async function handleCallback({ issuer, clientId, clientSecret, redirectU
     // 显示昵称：按配置的 claim 取，取不到就是空串 —— **不倒退到别的 claim**。
     // 静默回退会让人以为名字配错了也能跑，真出问题时无法解释昵称到底来自哪里。
     nickname: pickClaim(claims, nicknameClaim, NICKNAME_MAX),
+    fullName: pickProfileClaim(claims, fullNameClaim, assertFullName),
+    phone: pickProfileClaim(claims, phoneClaim, assertPhone),
+    avatarUrl: pickProfileClaim(claims, avatarClaim, assertAvatarUrl),
     // 外部用户 ID：按配置的 claim 取（默认 sub），取不到就是空串 —— **不倒退到 sub**。
     // 静默回退会让人以为 id_claim 配成 email 生效了，实际一直是 sub。
     oidcId: pickClaim(claims, idClaim, ID_MAX),
     claims,
+  }
+}
+
+/**
+ * 可选资料 claim 遇到超长或格式错误时只忽略本字段，既不截断成另一个值，
+ * 也不让一次资料映射错误阻断已经通过的登录。
+ */
+export function pickProfileClaim(claims, claim, normalize) {
+  if (typeof claim !== 'string' || !claim || typeof claims?.[claim] !== 'string') return ''
+  try {
+    return normalize(claims[claim])
+  } catch {
+    return ''
   }
 }
 

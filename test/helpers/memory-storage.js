@@ -128,10 +128,17 @@ function createMap(store, collection, owner) {
      * 两者只有在**通配符被转义之后**才等价，所以真后端那边少一句 escapeLike
      * 就会在契约用例里现形（那条用例专门搜一个带 `%` 的名字）。
      */
-    async page({ cursor = '', limit = PAGE_DEFAULT, contains = '' } = {}) {
-      const keyword = String(contains || '')
+    async page({ cursor = '', limit = PAGE_DEFAULT, contains = '', fields = [] } = {}) {
+      const keyword = String(contains || '').toLowerCase()
+      for (const field of fields) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(field || ''))) throw new Error(`字段名不合法：${field}`)
+      }
       const rows = ownEntries()
-        .filter(([id]) => (!cursor || id > String(cursor)) && (!keyword || id.includes(keyword)))
+        .filter(([id, value]) => (!cursor || id > String(cursor)) && (
+          !keyword
+          || id.toLowerCase().includes(keyword)
+          || fields.some(field => String(value?.[field] ?? '').toLowerCase().includes(keyword))
+        ))
       const { page, hasMore, nextCursor } = finishPage(rows.slice(0, limit + 1), limit, ([id]) => id)
       return { items: page.map(([, value]) => clone(value)), hasMore, nextCursor }
     },
@@ -143,9 +150,16 @@ function createMap(store, collection, owner) {
       return ownEntries().filter(([id]) => want.has(id)).map(([, value]) => clone(value))
     },
 
-    async count({ contains = '' } = {}) {
-      const keyword = String(contains || '')
-      return ownEntries().filter(([id]) => !keyword || id.includes(keyword)).length
+    async count({ contains = '', fields = [] } = {}) {
+      const keyword = String(contains || '').toLowerCase()
+      for (const field of fields) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(field || ''))) throw new Error(`字段名不合法：${field}`)
+      }
+      return ownEntries().filter(([id, value]) => (
+        !keyword
+        || id.toLowerCase().includes(keyword)
+        || fields.some(field => String(value?.[field] ?? '').toLowerCase().includes(keyword))
+      )).length
     },
 
     /**
