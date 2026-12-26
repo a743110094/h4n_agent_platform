@@ -57,6 +57,54 @@ const PASSWORD_MAX = 200
  */
 const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[A-Za-z]{2,}$/
 const EMAIL_MAX = 254
+const NICKNAME_MAX = 64
+const FULL_NAME_MAX = 100
+const AVATAR_URL_MAX = 2048
+const PROFILE_FIELDS = ['nickname', 'fullName', 'email', 'phone', 'avatarUrl']
+const PROFILE_SEARCH_FIELDS = ['nickname', 'fullName', 'email', 'phone']
+
+function assertProfileText(input, max, label) {
+  const value = String(input ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+  if (value.length > max) throw new Error(`${label}不能超过 ${max} 字符`)
+  return value
+}
+
+export function assertNickname(input) {
+  return assertProfileText(input, NICKNAME_MAX, '昵称')
+}
+
+export function assertFullName(input) {
+  return assertProfileText(input, FULL_NAME_MAX, '姓名')
+}
+
+export function assertPhone(input) {
+  const value = String(input ?? '').trim()
+  if (!value) return ''
+  const normalized = value.replace(/[\s()-]/g, '')
+  if (!/^\+[1-9]\d{6,14}$/.test(normalized)) {
+    throw new Error('手机号必须使用国际格式，例如 +8613800138000')
+  }
+  return normalized
+}
+
+export function assertAvatarUrl(input) {
+  const value = String(input ?? '').trim()
+  if (!value) return ''
+  if (value.length > AVATAR_URL_MAX) throw new Error(`头像地址不能超过 ${AVATAR_URL_MAX} 字符`)
+  if (/[\u0000-\u0020\u007f]/.test(value) || value.includes('\\')) {
+    throw new Error('头像地址格式不正确')
+  }
+  if (value.startsWith('/') && !value.startsWith('//')) return value
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error()
+    return value
+  } catch {
+    throw new Error('头像只允许 HTTPS 地址或站内路径')
+  }
+}
 
 export function assertUsername(input) {
   const name = String(input || '').trim()
@@ -109,7 +157,23 @@ async function burnTime() {
   await derive('dummy-password', 'dummy-salt-0000')
 }
 
-export function toPublicUser(record) {
+export function userDisplayName(record, fallback = '未命名用户') {
+  const clean = value => String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+  return clean(record?.nickname) || clean(record?.fullName) || fallback
+}
+
+export function toUserSummary(record, { missingLabel = '未命名用户' } = {}) {
+  if (!record) return null
+  return {
+    id: record.username,
+    displayName: userDisplayName(record, missingLabel),
+    avatarUrl: record.avatarUrl || '',
+  }
+}
+
+export function toUserProfile(record) {
   if (!record) return null
   return {
     username: record.username,
@@ -117,9 +181,13 @@ export function toPublicUser(record) {
      * 显示昵称。**独立字段，不用 username / email 顶替**：
      * username 是主键、受唯一性约束且只允许 ASCII；email 可能为空、还是身份匹配的依据。
      * 目前只有 OIDC 登录会写它（按 auth.oidc.nickname_claim 取 claim）。
-     * 老记录没有这个键 → 空串；界面要回退到 username 就在展示层回退。
+     * 老记录没有这个键 → 空串；统一展示层再按姓名优先、通用缺失标签的规则派生。
      */
     nickname: record.nickname || '',
+    fullName: record.fullName || '',
+    displayName: userDisplayName(record),
+    phone: record.phone || '',
+    avatarUrl: record.avatarUrl || '',
     /**
      * 外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的。
      * **独立字段**，不用 username / email / oidcBinding 顶替：
@@ -152,6 +220,10 @@ export function toPublicUser(record) {
     createdAt: record.createdAt || 0,
     updatedAt: record.updatedAt || 0,
   }
+}
+
+export function toPublicUser(record) {
+  return toUserProfile(record)
 }
 
 /**
@@ -359,13 +431,17 @@ export function createUserStore({
    *   全都登不进去，而管理台上看起来一切正常。
    * @param {boolean} [params.replacePending] 用户名已存在**且那个账号还没激活**时，
    *   允许覆盖它。见下面 putIfAbsent 那一段。
-   * @param {string} [params.nickname] 显示昵称。**只有 OIDC 登录会传**（见 resolveOidc）。
+   * @param {string} [params.nickname] 显示昵称。OIDC 登录或资料管理会写。
+   * @param {string} [params.fullName] 姓名。
+   * @param {string} [params.phone] 规范化 E.164 手机号。
+   * @param {string} [params.avatarUrl] 受约束的头像地址。
    * @param {string} [params.oidcId] 外部用户 ID。同样只有 OIDC 登录会传。
-   *   其余入口（管理员创建、自助注册、CONSOLE_USERS 播种）这两个字段都是空串。
+   *   其余入口（管理员创建、自助注册、CONSOLE_USERS 播种）它仍是空串。
    */
   async function create({
     username, password, role = 'user', groupId, enforcePolicy = true,
-    email = '', activated = true, replacePending = false, nickname = '', oidcId = '',
+    email = '', activated = true, replacePending = false, nickname = '', fullName = '',
+    phone = '', avatarUrl = '', oidcId = '',
   }, { oidcBinding = null, trustEmail = false } = {}) {
     const name = assertUsername(username)
     const secret = enforcePolicy ? assertPassword(password) : String(password ?? '')
@@ -394,7 +470,10 @@ export function createUserStore({
       groupId: group,
       trustedEmail: trustEmail === true ? mail : '',
       email: mail,
-      nickname: typeof nickname === 'string' ? nickname : '',
+      nickname: assertNickname(nickname),
+      fullName: assertFullName(fullName),
+      phone: assertPhone(phone),
+      avatarUrl: assertAvatarUrl(avatarUrl),
       oidcId: typeof oidcId === 'string' ? oidcId : '',
       activated: Boolean(activated),
       /**
@@ -495,15 +574,26 @@ export function createUserStore({
     create,
     findByEmail,
 
-    async resolveOidc({ issuer, sub, verifiedEmail, usernameHint, nickname, oidcId, auto }) {
+    async resolveOidc({
+      issuer, sub, verifiedEmail, usernameHint, nickname, fullName, phone, avatarUrl, oidcId, auto,
+    }) {
         if (typeof issuer !== 'string' || !issuer || typeof sub !== 'string' || !sub) return null
         const key = crypto.createHash('sha256').update(JSON.stringify([issuer, sub])).digest('base64url')
         const active = r => r && !r.disabled && r.activated !== false
         const bound = r => r?.oidcBinding?.issuer === issuer && r.oidcBinding.sub === sub
         const email = typeof verifiedEmail === 'string' ? verifiedEmail.trim().toLowerCase() : ''
         const eligible = r => active(r) && !r.oidcBinding && email && r.email === email && r.trustedEmail === email
-        const claims = { nickname: typeof nickname === 'string' ? nickname : '',
-          oidcId: typeof oidcId === 'string' ? oidcId : '' }
+        const cleanProfileClaim = (normalize, value) => {
+          if (typeof value !== 'string' || !value) return ''
+          try { return normalize(value) } catch { return '' }
+        }
+        const claims = {
+          nickname: cleanProfileClaim(assertNickname, nickname),
+          fullName: cleanProfileClaim(assertFullName, fullName),
+          phone: cleanProfileClaim(assertPhone, phone),
+          avatarUrl: cleanProfileClaim(assertAvatarUrl, avatarUrl),
+          oidcId: typeof oidcId === 'string' ? oidcId : '',
+        }
         /**
          * 把 IdP 的显示名与外部 ID 落到账号记录上那两个**独立**字段
          * （见 toPublicUser 的注释：不用 username / email / 绑定信息顶替）。
@@ -562,7 +652,9 @@ export function createUserStore({
           if (matches[0]?.oidcBinding || matches[0]?.trustedEmail) return null
           try {
             return await create({ username: target.username, password: crypto.randomUUID(),
-              email: matches.length ? '' : email, nickname: claims.nickname, oidcId: claims.oidcId },
+              email: matches.length ? '' : email, nickname: claims.nickname,
+              fullName: claims.fullName, phone: claims.phone, avatarUrl: claims.avatarUrl,
+              oidcId: claims.oidcId },
             { oidcBinding: { issuer, sub } })
           } catch (error) {
             const winner = await map.get(target.username)
@@ -711,7 +803,9 @@ export function createUserStore({
      * @returns {Promise<{items, hasMore, nextCursor}>}
      */
     async page({ cursor = '', limit = PAGE_DEFAULT, search = '' } = {}) {
-      const found = await map.page({ cursor, limit, contains: String(search || '').trim() })
+      const found = await map.page({
+        cursor, limit, contains: String(search || '').trim(), fields: PROFILE_SEARCH_FIELDS,
+      })
       return { ...found, items: found.items.map(toPublicUser) }
     },
 
@@ -723,7 +817,7 @@ export function createUserStore({
 
     /** 符合这个搜索词的账号有多少个。表头那句"共 N 个账号"用它，不再靠数组长度 */
     async count({ search = '' } = {}) {
-      return map.count({ contains: String(search || '').trim() })
+      return map.count({ contains: String(search || '').trim(), fields: PROFILE_SEARCH_FIELDS })
     },
 
     /**
@@ -840,7 +934,7 @@ export function createUserStore({
           actor,
           objectType: 'account_status',
           objectId: name,
-          objectName: name,
+          objectName: userDisplayName(updated, '未知用户'),
           action: off ? 'disable' : 'enable',
           before: { disabled: before },
           after: { disabled: off },
@@ -863,13 +957,87 @@ export function createUserStore({
           actor,
           objectType: 'account_role',
           objectId: name,
-          objectName: name,
+          objectName: userDisplayName(updated, '未知用户'),
           action: 'role_change',
           before: { role: before },
           after: { role: next },
         })
       }
       return toPublicUser(updated)
+    },
+
+    /**
+     * 更新用户资料。调用方决定是否允许改邮箱；HTTP 层只在管理员路径传 true。
+     * 所有业务字段在 map.update 里一起落盘，因此两个并发补丁不会互相覆盖。
+     */
+    async updateProfile({
+      username, patch = {}, allowEmail = false, trustEmail = false, actor = null,
+    }) {
+      const name = assertUsername(username)
+      const normalized = {}
+      for (const field of PROFILE_FIELDS) {
+        if (!Object.hasOwn(patch, field)) continue
+        if (field === 'email') {
+          if (!allowEmail) throw new Error('不能自行修改邮箱，请联系管理员')
+          normalized.email = patch.email ? assertEmail(patch.email) : ''
+        } else if (field === 'nickname') normalized.nickname = assertNickname(patch.nickname)
+        else if (field === 'fullName') normalized.fullName = assertFullName(patch.fullName)
+        else if (field === 'phone') normalized.phone = assertPhone(patch.phone)
+        else if (field === 'avatarUrl') normalized.avatarUrl = assertAvatarUrl(patch.avatarUrl)
+      }
+      if (!Object.keys(normalized).length) throw new Error('没有可更新的资料字段')
+
+      const email = normalized.email
+      const write = async () => {
+        let changedFields = []
+        const updated = await map.update(name, (current) => {
+          const next = { ...current, ...normalized, updatedAt: now() }
+          if (Object.hasOwn(normalized, 'email') && normalized.email !== String(current.email || '')) {
+            next.trustedEmail = trustEmail ? normalized.email : ''
+            // 邮箱变了，旧激活码不能再证明新地址。
+            next.activation = undefined
+          }
+          changedFields = Object.keys(normalized)
+            .filter(field => String(current[field] || '') !== String(normalized[field] || ''))
+            .sort()
+          return changedFields.length ? next : current
+        })
+        if (!updated) return { updated: null, changedFields: [] }
+        if (changedFields.length && actor && audit) {
+          await recordChange({
+            actor,
+            objectType: 'account_profile',
+            objectId: name,
+            objectName: userDisplayName(updated, '未知用户'),
+            action: 'profile_change',
+            before: null,
+            // 审计只需回答改过哪些资料；完整邮箱与手机号不进入操作台账。
+            after: { changedFields },
+          })
+        }
+        return { updated, changedFields }
+      }
+
+      if (!email) {
+        const { updated } = await write()
+        return updated ? toUserProfile(updated) : null
+      }
+      const key = crypto.createHash('sha256').update(email).digest('hex')
+      const ticket = { owner: crypto.randomUUID(), startedAt: now() }
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if ((await emailWrites.putIfAbsent(key, ticket))?.owner === ticket.owner) {
+          try {
+            const taken = await findByEmail(email)
+            if (taken && taken.username !== name) throw new Error(`邮箱 ${email} 已经注册过了`)
+            const { updated } = await write()
+            return updated ? toUserProfile(updated) : null
+          } finally {
+            await emailWrites.delete(key)
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      throw new Error('邮箱更新进行中，请稍后重试')
     },
 
     /**
@@ -897,7 +1065,7 @@ export function createUserStore({
           actor,
           objectType: 'account_group',
           objectId: name,
-          objectName: name,
+          objectName: userDisplayName(updated, '未知用户'),
           action: 'group_change',
           before: { groupId: before, groupName: fromGroupName || '' },
           after: { groupId: target, groupName: target ? toGroupName || '' : '' },
@@ -941,7 +1109,7 @@ export function createUserStore({
             actor,
             objectType: 'account_group',
             objectId: record.username,
-            objectName: record.username,
+            objectName: userDisplayName(record, '未知用户'),
             action: 'group_change',
             before: { groupId: target, groupName },
             after: { groupId: '', groupName: '' },

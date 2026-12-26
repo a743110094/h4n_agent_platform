@@ -376,22 +376,35 @@ export function createShareStore({ config, storage, logger = console, artifacts 
      *
      * 顺带把已经失效的条目清掉 —— 扫都扫到了。
      */
-    async listMarket({ q = '', kind = '' } = {}) {
+    async listMarket({ q = '', kind = '', resolveAuthors = null } = {}) {
       if (!isMarketEnabled()) return []
       const keyword = String(q || '').trim().toLowerCase()
-      const items = []
+      const cards = []
       for (const pointer of await map.all()) {
         const found = await resolve(pointer.token)
         if (!found) continue // resolve 内部已经自愈过了
         if (!found.meta.share?.market) continue
         if (kind && found.meta.kind !== kind) continue
-        const card = toMarketCard({ meta: found.meta, pointer: found.pointer })
-        if (keyword && ![card.title, card.summary, card.author].some(
-          (field) => field.toLowerCase().includes(keyword),
-        )) continue
-        items.push(card)
+        cards.push(toMarketCard({ meta: found.meta, pointer: found.pointer }))
       }
-      return items.sort((a, b) => (b.marketAt || 0) - (a.marketAt || 0)).slice(0, MARKET_LIMIT)
+
+      let identities = null
+      if (keyword && resolveAuthors) {
+        try {
+          identities = await resolveAuthors(cards.map(card => card.author))
+        } catch (error) {
+          logger.warn?.('市场作者姓名解析失败，搜索继续匹配标题和账号', { err: error?.message })
+        }
+      }
+      const visible = keyword
+        ? cards.filter(card => [
+          card.title,
+          card.summary,
+          card.author,
+          identities?.get(card.author)?.displayName,
+        ].some(field => String(field || '').toLowerCase().includes(keyword)))
+        : cards
+      return visible.sort((a, b) => (b.marketAt || 0) - (a.marketAt || 0)).slice(0, MARKET_LIMIT)
     },
   }
 }

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import ArtifactViewer from '@/modules/artifacts/components/ArtifactViewer.vue'
 import { publicApi } from '@/lib/api.js'
@@ -148,8 +149,7 @@ function onKeydown(event) {
           </p>
 
           <p class="sp-by">
-            <span class="sp-avatar"><AppIcon name="user" :size="12" /></span>
-            由 <strong>{{ share.author }}</strong> 分享
+            由 <strong><UserIdentity :user="share.authorIdentity" fallback="未知用户" small /></strong> 分享
             <span class="sp-dot">·</span>
             <AppIcon name="eye" :size="12" />{{ share.views || 0 }}
             <span v-if="share.market" class="sp-tag">已在市场</span>

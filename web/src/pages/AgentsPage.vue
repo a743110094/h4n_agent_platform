@@ -7,6 +7,7 @@ import { embedUrl } from '@/lib/route.js'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
 import ResourceMigration from '@/components/ResourceMigration.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import { refreshAgents, state, switchAgent } from '@/stores/app.js'
 
@@ -79,7 +80,7 @@ async function changePublication(agent, remove = false) {
   const version = agent.currentVersion
   const title = remove ? '下架智能体' : '发布智能体'
   const message = remove ? `从市场移除「${agent.name}」？` : [
-    `公开版本：v${version}`, `名称：${agent.name}`, `作者：${agent.author || '未知'}`,
+    `公开版本：v${version}`, `名称：${agent.name}`, `作者：${agent.authorIdentity?.displayName || '未知用户'}`,
     `描述：${agent.description || '—'}`, `领域：${agent.domain || '—'}`,
     `专长标签：${agent.tags?.join('、') || '—'}`, `示例：${agent.taskExample || '—'}`,
     '其他用户将能使用此版本。市场卡片不会显示私有指令和配置资源。',
@@ -174,7 +175,7 @@ async function changePublication(agent, remove = false) {
             </div>
             <footer>
               <div class="meta">
-                <span>作者 · {{ agent.author || '未知' }}</span>
+                <span>作者 · <UserIdentity :user="agent.authorIdentity" fallback="未知用户" small /></span>
                 <span>{{ agent.usageCount == null ? '使用统计暂不可用' : '你已使用 ' + agent.usageCount + ' 次' }}<template v-if="(mine ? state.usageHistoryPartial : state.marketUsageHistoryPartial) && agent.usageCount != null">（不含未归属历史）</template></span>
                 <span v-if="agent.currentVersion" :aria-label="`版本 ${agent.currentVersion}`">v{{ agent.currentVersion }}</span>
               </div>
