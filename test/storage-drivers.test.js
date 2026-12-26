@@ -234,6 +234,21 @@ forEachDriver('通用 map', ({ storage }) => {
     assert.equal(await mapOf().count({ contains: 'c' }), 2)
   })
 
+  test('page/count 可同时搜索 id 与白名单 JSON 字段，忽略大小写且转义通配符', async () => {
+    await mapOf().put('u1', { id: 'u1', nickname: 'Project Alice', fullName: '艾丽丝' })
+    await mapOf().put('u2', { id: 'u2', nickname: 'Bob', fullName: '百分%用户' })
+
+    assert.deepEqual(
+      (await mapOf().page({ contains: 'ALICE', fields: ['nickname', 'fullName'] })).items.map(item => item.id),
+      ['u1'],
+    )
+    assert.deepEqual(
+      (await mapOf().page({ contains: '%', fields: ['nickname', 'fullName'] })).items.map(item => item.id),
+      ['u2'],
+    )
+    assert.equal(await mapOf().count({ contains: '百分', fields: ['nickname', 'fullName'] }), 1)
+  })
+
   test('countByField 按 payload 里的字段分组计数；字段缺席归到空串那一档', async () => {
     await mapOf().put('u1', { id: 'u1', groupId: 'g1' })
     await mapOf().put('u2', { id: 'u2', groupId: 'g1' })

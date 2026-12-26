@@ -120,15 +120,25 @@ export function createPrismaMap({ client, collection, owner = '', logger = conso
      * contains 是 id 子串筛选：走原生 LIKE（Prisma 的 contains 不转义通配符，
      * 且大小写行为取决于排序规则，这里用 ESCAPE 精确保留旧语义）。
      */
-    async page({ cursor = '', limit = PAGE_DEFAULT, contains = '' } = {}) {
+    async page({ cursor = '', limit = PAGE_DEFAULT, contains = '', fields = [] } = {}) {
       if (contains) {
         const like = `%${escapeLike(contains)}%`
-        const after = cursor ? Prisma.sql`AND id > ${String(cursor)}` : Prisma.empty
-        const rows = await client.$queryRaw(
-          Prisma.sql`SELECT id, payload FROM ap_kv
-            WHERE collection = ${collection} AND owner = ${owner} ${after}
-              AND id LIKE ${like} ESCAPE '\\'
-            ORDER BY id ASC LIMIT ${limit + 1}`,
+        const names = [...new Set((fields || []).map(String))].filter(Boolean)
+        for (const name of names) {
+          if (!FIELD_RE.test(name)) throw new Error(`字段名不合法：${name}`)
+        }
+        const clauses = [`id ILIKE $3 ESCAPE '\\'`, ...names.map(name => (
+          `COALESCE(payload->>'${name}', '') ILIKE $3 ESCAPE '\\'`
+        ))]
+        const params = [collection, owner, like]
+        const cursorSql = cursor ? `AND id > $${params.push(String(cursor))}` : ''
+        params.push(limit + 1)
+        const rows = await client.$queryRawUnsafe(
+          `SELECT id, payload FROM ap_kv
+            WHERE collection = $1 AND owner = $2 ${cursorSql}
+              AND (${clauses.join(' OR ')})
+            ORDER BY id ASC LIMIT $${params.length}`,
+          ...params,
         )
         const { page, hasMore, nextCursor } = finishPage(rows, limit, (row) => row.id)
         return { items: page.map((row) => parseValue(row.payload)).filter((v) => v !== null), hasMore, nextCursor }
@@ -150,11 +160,20 @@ export function createPrismaMap({ client, collection, owner = '', logger = conso
       return rows.map((row) => parseValue(row.payload)).filter((v) => v !== null)
     },
 
-    async count({ contains = '' } = {}) {
+    async count({ contains = '', fields = [] } = {}) {
       if (contains) {
         const like = `%${escapeLike(contains)}%`
-        const [row] = await client.$queryRaw(
-          Prisma.sql`SELECT COUNT(*)::int AS n FROM ap_kv WHERE collection = ${collection} AND owner = ${owner} AND id LIKE ${like} ESCAPE '\\'`,
+        const names = [...new Set((fields || []).map(String))].filter(Boolean)
+        for (const name of names) {
+          if (!FIELD_RE.test(name)) throw new Error(`字段名不合法：${name}`)
+        }
+        const clauses = [`id ILIKE $3 ESCAPE '\\'`, ...names.map(name => (
+          `COALESCE(payload->>'${name}', '') ILIKE $3 ESCAPE '\\'`
+        ))]
+        const [row] = await client.$queryRawUnsafe(
+          `SELECT COUNT(*)::int AS n FROM ap_kv
+            WHERE collection = $1 AND owner = $2 AND (${clauses.join(' OR ')})`,
+          collection, owner, like,
         )
         return Number(row?.n) || 0
       }

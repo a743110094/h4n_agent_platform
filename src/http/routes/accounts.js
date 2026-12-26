@@ -26,6 +26,7 @@ import { normalizeLimit } from '../../persistence/page.js'
 import { assertSegment } from '../../persistence/paths.js'
 import { DEFAULT_TIMEZONE } from '../../telemetry/quota.js'
 import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
+import { createUserDirectory } from '../../identity/user-directory.js'
 
 /**
  * @param {object} deps createServer 注入进来的那些
@@ -34,8 +35,36 @@ import { handleAdminConnectorGrants, handleAdminMcp } from './mcp.js'
  */
 export function createAccountRoutes({
   config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings = null, mailer = null, audit = null,
-  menu = null, features = () => ({}),
+  menu = null, features = () => ({}), logger = console,
 }) {
+  const userDirectory = createUserDirectory({ users, logger })
+
+  async function withUsageIdentities(summary) {
+    const rows = Array.isArray(summary?.users) ? summary.users : []
+    const models = Array.isArray(summary?.models) ? summary.models : []
+    const ids = [
+      ...rows.map(row => row.username),
+      ...models.flatMap(row => (row.users || []).map(user => user.username)),
+    ]
+    const identities = await userDirectory.resolve(ids)
+    const withIdentity = row => ({
+      ...row,
+      identity: identities.get(row.username)
+        || { id: row.username || '', displayName: '未知用户', avatarUrl: '' },
+    })
+    return {
+      ...summary,
+      ...(Array.isArray(summary?.users)
+        ? { users: rows.map(withIdentity) }
+        : {}),
+      ...(Array.isArray(summary?.models)
+        ? { models: models.map(row => ({
+          ...row,
+          ...(Array.isArray(row.users) ? { users: row.users.map(withIdentity) } : {}),
+        })) }
+        : {}),
+    }
+  }
   /**
    * 用量接口要用的价目表 + 币种，查一次拼成参数。
    *
@@ -72,7 +101,7 @@ export function createAccountRoutes({
   async function operator() {
     if (operatorMemo) return operatorMemo
     const me = await users.get(subject.username).catch(() => null)
-    operatorMemo = { id: subject.username, name: me?.nickname || subject.username }
+    operatorMemo = { id: subject.username, name: me?.displayName || '未知用户' }
     return operatorMemo
   }
   /* ─────────────── 账号（改密 / 管理）─────────────── */
@@ -85,7 +114,7 @@ export function createAccountRoutes({
    * 见下面 /v1/auth/password 那段的注释）；这边前缀一宽只会让新的 /v1/admin/*
    * 自动继承"必须是管理员"这条判定，而那正是我们要的默认值。
    */
-  if (url.pathname === '/v1/auth/password' || url.pathname.startsWith('/v1/admin/')) {
+  if (url.pathname === '/v1/auth/password' || url.pathname === '/v1/auth/profile' || url.pathname.startsWith('/v1/admin/')) {
     if (!users) throw Errors.notFound('本部署未启用账号存储（AUTH_MODE 不是 password）')
 
     /**
@@ -141,13 +170,36 @@ export function createAccountRoutes({
       }
     }
 
+    if (req.method === 'PATCH' && url.pathname === '/v1/auth/profile') {
+      const body = await readJsonBody(req, config.limits.bodyLimitBytes)
+      const editable = new Set(['nickname', 'fullName', 'phone', 'avatarUrl'])
+      const keys = Object.keys(body || {})
+      const denied = keys.find(key => !editable.has(key))
+      if (denied) throw Errors.badRequest(`不能在本人资料接口修改字段：${denied}`)
+      if (!keys.length) throw Errors.badRequest('没有可更新的资料字段')
+      try {
+        const updated = await users.updateProfile({
+          username: subject.username,
+          patch: body,
+        })
+        if (!updated) throw Errors.notFound('用户不存在')
+        return sendJson(res, 200, { ok: true, user: updated })
+      } catch (error) {
+        if (error instanceof AppError) throw error
+        throw Errors.badRequest(error.message)
+      }
+    }
+
     /* ── 以下要管理员 ── */
     const me = await users.get(subject.username)
     if (me?.role !== 'admin') throw Errors.forbidden('需要管理员权限')
     const diagnosticRun = /^\/v1\/admin\/runs\/([^/]+)\/diagnostics$/.exec(url.pathname)
     if (req.method === 'GET' && diagnosticRun && diagnostics) return sendJson(res, 200, await diagnostics.page(diagnosticRun[1], null, url.searchParams))
     if (url.pathname === '/v1/admin/connector-allowed-urls') return handleAdminConnectorGrants({ req, res, mcp, config, sendJson, readJsonBody })
-    if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({ req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username, mcp, config, sendJson, readJsonBody })
+    if (url.pathname === '/v1/admin/mcp' || url.pathname === '/v1/admin/connectors') return handleAdminMcp({
+      req, res, allowOffline: url.pathname === '/v1/admin/connectors', username: subject.username,
+      mcp, config, sendJson, readJsonBody, userDirectory,
+    })
 
     if (url.pathname === '/v1/admin/settings') {
       if (!settings) throw Errors.notFound('本部署未启用系统配置')
@@ -222,16 +274,23 @@ export function createAccountRoutes({
       const from = url.searchParams.get('from') || ''
       const to = url.searchParams.get('to') || ''
       if ((from && !Number.isFinite(Date.parse(from))) || (to && !Number.isFinite(Date.parse(to)))) throw Errors.badRequest('时间筛选格式无效')
-      return sendJson(res, 200, { events: await audit.page({ actor: url.searchParams.get('actor') || '', action: url.searchParams.get('action') || '', from, to, cursor: url.searchParams.get('cursor') || '', limit }) })
-    }
-
-    if (req.method === 'GET' && url.pathname === '/v1/admin/audit') {
-      if (!audit) throw Errors.notFound('审计存储未启用')
-      const limit = Number(url.searchParams.get('limit')) || 50
-      const from = url.searchParams.get('from') || ''
-      const to = url.searchParams.get('to') || ''
-      if ((from && !Number.isFinite(Date.parse(from))) || (to && !Number.isFinite(Date.parse(to)))) throw Errors.badRequest('时间筛选格式无效')
-      return sendJson(res, 200, { events: await audit.page({ actor: url.searchParams.get('actor') || '', action: url.searchParams.get('action') || '', from, to, cursor: url.searchParams.get('cursor') || '', limit }) })
+      const events = await audit.page({
+        actor: url.searchParams.get('actor') || '',
+        action: url.searchParams.get('action') || '',
+        from,
+        to,
+        cursor: url.searchParams.get('cursor') || '',
+        limit,
+      })
+      const identities = await userDirectory.resolve(events.map(event => event.actor))
+      return sendJson(res, 200, {
+        events: events.map(event => ({
+          ...event,
+          actorIdentity: event.actor
+            ? identities.get(event.actor) || { id: event.actor, displayName: '未知用户', avatarUrl: '' }
+            : null,
+        })),
+      })
     }
 
     if (req.method === 'GET' && url.pathname === '/v1/admin/users') {
@@ -264,6 +323,10 @@ export function createAccountRoutes({
           username: body.username,
           password: body.password,
           role: body.role,
+          nickname: body.nickname,
+          fullName: body.fullName,
+          phone: body.phone,
+          avatarUrl: body.avatarUrl,
           /**
            * 邮箱选填。管理员建的账号**一律直接可用**（create 默认 activated=true）——
            * 让他去等一封验证码没有意义：他人就在管理员面前，身份已经被确认过了。
@@ -304,7 +367,7 @@ export function createAccountRoutes({
       if (!usage?.enabled) {
         return sendJson(res, 200, { enabled: false, users: [], models: [], total: null, hasMore: false, nextCursor: '' })
       }
-      return sendJson(res, 200, await usage.summary({
+      const summary = await usage.summary({
         /**
          * 账号那一侧传的是**两个回调**，不是一份取好的清单。
          *
@@ -321,7 +384,8 @@ export function createAccountRoutes({
         cursor: url.searchParams.get('cursor') || '',
         limit: normalizeLimit(url.searchParams.get('limit')),
         ...(await pricingArgs()),
-      }))
+      })
+      return sendJson(res, 200, await withUsageIdentities(summary))
     }
 
     /**
@@ -364,7 +428,10 @@ export function createAccountRoutes({
        * 全是 0 的表，看起来像"这个人没用过"。
        */
       if (!trend.total.runs && !(await users.get(who))) throw Errors.notFound('用户不存在')
-      return sendJson(res, 200, trend)
+      return sendJson(res, 200, {
+        ...trend,
+        identity: await userDirectory.resolveOne(who, { missingLabel: '未知用户' }),
+      })
     }
 
     if (req.method === 'GET' && url.pathname.startsWith('/v1/admin/usage/model/')) {
@@ -689,7 +756,23 @@ export function createAccountRoutes({
           })
           if (!updated) throw Errors.notFound('用户不存在')
         }
-        if (!updated) throw Errors.badRequest('没有可更新的字段（disabled / role / newPassword / groupId）')
+        const profilePatch = {}
+        for (const field of ['nickname', 'fullName', 'email', 'phone', 'avatarUrl']) {
+          if (Object.hasOwn(body, field)) profilePatch[field] = body[field]
+        }
+        if (Object.keys(profilePatch).length) {
+          updated = await users.updateProfile({
+            username: target,
+            patch: profilePatch,
+            allowEmail: true,
+            trustEmail: true,
+            actor: await operator(),
+          })
+          if (!updated) throw Errors.notFound('用户不存在')
+        }
+        if (!updated) {
+          throw Errors.badRequest('没有可更新的字段（disabled / role / newPassword / groupId / nickname / fullName / email / phone / avatarUrl）')
+        }
 
         /**
          * 改完就把这个人的账号状态缓存踢掉。

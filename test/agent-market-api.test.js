@@ -32,10 +32,21 @@ test('authenticated market: publication ownership, current admin role, safe fiel
   const privateDraft = await agents.create({ username: 'owner', name: 'Private' })
   const marketId = `market_${draft.id}`, publication = `/v1/agents/${draft.id}/publication`
   const roles = new Map([['mod', 'admin']])
+  const profiles = new Map([
+    ['owner', { username: 'owner', nickname: '作者小艾', fullName: '艾丽丝', email: 'owner@example.com' }],
+    ['viewer', { username: 'viewer', fullName: '普通访客' }],
+    ['mod', { username: 'mod', fullName: '市场管理员' }],
+  ])
+  const userStore = {
+    get: username => profiles.get(username) ? { ...profiles.get(username), role: roles.get(username) || 'user' } : null,
+    getMany: async usernames => usernames.map(username => (
+      profiles.has(username) ? { ...profiles.get(username), role: roles.get(username) || 'user' } : null
+    )).filter(Boolean),
+  }
   const store = createMemorySessionStore()
   await store.save({ username: 'viewer', sessionKey: 's', sessionId: 'sid', jsonl: '', entryCount: 0 })
   const app = createServer({ config, agents, store, logger, runService: { snapshot: () => ({ activeRuns: 0 }) },
-    users: { get: username => ({ role: roles.get(username) || 'user' }) },
+    users: userStore,
     identity: { resolve(req) {
       if (!req.headers.authorization) throw Errors.unauthenticated('Login required')
       return { username: req.headers.authorization, role: 'admin' } // subject role is NOT authoritative
@@ -77,8 +88,9 @@ test('authenticated market: publication ownership, current admin role, safe fiel
   assert.equal(data.usageHistoryPartial, true)
   assert.equal(data.agents.length, 2)
   const [preset, published] = data.agents
-  assert.deepEqual(published, { id: marketId, sourceAgentId: draft.id, author: 'owner', name: 'Writer', domain: '', tags: [], description: '', taskExample: 'public', createdAt: now - fortnight, currentVersion: 1, usageCount: 0, hot: true, featured: true, isNew: true, isMine: true })
-  assert.deepEqual(preset, { id: '', sourceAgentId: '', author: '平台', name: '通用智能体', domain: '日常办公', tags: ['内容整理', '写作', '任务拆解'], description: '把零散信息整理成清晰的文稿、待办或行动建议。', taskExample: '把这段会议纪要整理成行动清单，列出负责人和待确认事项。', createdAt: null, currentVersion: 0, usageCount: 1, hot: true, featured: true, isNew: false, isMine: false })
+  assert.deepEqual(published, { id: marketId, sourceAgentId: draft.id, author: 'owner', authorIdentity: { id: 'owner', displayName: '作者小艾', avatarUrl: '' }, name: 'Writer', domain: '', tags: [], description: '', taskExample: 'public', createdAt: now - fortnight, currentVersion: 1, usageCount: 0, hot: true, featured: true, isNew: true, isMine: true })
+  assert.deepEqual(preset, { id: '', sourceAgentId: '', author: '平台', authorIdentity: { id: '', displayName: '平台', avatarUrl: '' }, name: '通用智能体', domain: '日常办公', tags: ['内容整理', '写作', '任务拆解'], description: '把零散信息整理成清晰的文稿、待办或行动建议。', taskExample: '把这段会议纪要整理成行动清单，列出负责人和待确认事项。', createdAt: null, currentVersion: 0, usageCount: 1, hot: true, featured: true, isNew: false, isMine: false })
+  assert.equal('email' in published.authorIdentity, false)
   for (const [stamp, isNew] of [[now + 1, false], [now - fortnight, true], [now - fortnight - 1, false]]) {
     clock.mock.mockImplementation(() => stamp)
     const card = (await call(directory + '?username=owner', 'viewer')).data.agents[1]
