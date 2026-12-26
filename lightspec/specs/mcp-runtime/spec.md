@@ -96,7 +96,7 @@ MCP 能力 SHALL 由配置开关控制；关闭时系统行为与本次变更前
 - **THEN** 不进行令牌交换、不覆盖原有请求头
 
 #### Scenario: 连接器级 opt-in
-- **WHEN** 配置了 `mcp.token_exchange.servers` allowlist 且当前连接器不在其中
+- **WHEN** `mcp.token_exchange.servers` 为空，或 allowlist 不含当前连接器且不是 `*`
 - **THEN** 不注入交换令牌，行为与未开启令牌交换一致
 
 #### Scenario: 交换不可用时回落

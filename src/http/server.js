@@ -1103,6 +1103,12 @@ export function createServer({
       })
     }
 
+    // 登出：清掉该用户留存的 IdP 令牌（自动授权凭证），前端随后清本地会话
+    if (req.method === 'POST' && url.pathname === '/v1/auth/logout') {
+      await mcp?.tokenBroker?.clearUserTokens?.(subject.username)
+      return sendJson(res, 200, { ok: true })
+    }
+
     /* ─────────────── 侧栏菜单 ─────────────── */
     /**
      * 这个人的侧栏该有哪些入口。**前端一个菜单项都不写死**，全看这份清单：

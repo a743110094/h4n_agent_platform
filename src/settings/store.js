@@ -95,7 +95,7 @@ export const SCHEMA = [
     ['mcp.token_exchange.enabled','mcp','bool','false','MCP_TOKEN_EXCHANGE_ENABLED','连接器令牌自动交换开关'],
     ['mcp.token_exchange.audience','mcp','string','','MCP_TOKEN_EXCHANGE_AUDIENCE','连接器令牌交换目标 audience（Keycloak 共享 client）'],
     ['mcp.token_exchange.scope','mcp','string','','MCP_TOKEN_EXCHANGE_SCOPE','连接器令牌交换 scope（可选）'],
-    ['mcp.token_exchange.servers','mcp','list','','MCP_TOKEN_EXCHANGE_SERVERS','启用令牌交换的连接器 code（逗号分隔，空=全部）'],
+    ['mcp.token_exchange.servers','mcp','list','','MCP_TOKEN_EXCHANGE_SERVERS','启用令牌交换的连接器 code（逗号分隔；* = 全部，空 = 禁用）'],
     ['genui.enabled','features','bool','false',null,'Agent 结构化交互（表单 / 提问）开关'],['genui.allow_users','features','list','','','结构化交互 username 白名单（空为不限）'],
     ['memory.enabled','features','bool','true','MEMORY_ENABLED','长期记忆开关'],['memory.capture','features','bool','false','MEMORY_CAPTURE','自动记忆开关'],['memory.capture_quiet_ms','features','int','180000','MEMORY_CAPTURE_QUIET_MS','记忆攒批静默毫秒'],['memory.capture_max_turns','features','int','10','MEMORY_CAPTURE_MAX_TURNS','记忆最大攒批轮数'],
     ['projects.enabled','features','bool','true','PROJECTS_ENABLED','项目功能开关'],['agents.enabled','features','bool','true','AGENTS_ENABLED','智能体功能开关'],['sessions.auto_title','features','bool','true','SESSION_AUTO_TITLE','自动生成会话标题'],

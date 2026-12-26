@@ -311,6 +311,7 @@ export const api = {
   getMcp: () => request('/v1/admin/connectors'),
   putMcp: (body) => request('/v1/admin/connectors', { method: 'PUT', body }),
   health: () => request('/healthz'),
+  logout: () => request('/v1/auth/logout', { method: 'POST' }),
   login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
   /**
    * 注册。`email` 只在部署要求时才有值（healthz 的 features.registerEmail）。

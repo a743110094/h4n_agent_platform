@@ -13,7 +13,7 @@ function config(overrides = {}) {
   return {
     llm: { configSecret: 'test-secret' },
     auth: { oidc: { enabled: true, issuer, clientId: 'agentpod', clientSecret: 's3cret', redirectUri: 'https://app.example/v1/auth/oidc/callback', scopes: 'openid profile email' } },
-    mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', scope: 'connectors' } },
+    mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', scope: 'connectors', servers: ['*'] } },
     ...overrides,
   }
 }
@@ -182,6 +182,64 @@ test('IdP 临时失败有负缓存，短时间内的后续请求快速回落', a
   clock += 31_000
   await assert.rejects(broker.accessToken('alice'))
   assert.equal(calls.length, 2)
+})
+
+test('连接器 allowlist：空=禁用，* 或具体 code 才注入', async () => {
+  const none = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: [] } } }), storage: memoryStorage(), logger: silent })
+  assert.equal(none.allows('docs'), false)
+  assert.equal(await none.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh' }), false)
+
+  const one = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['docs'] } } }), storage: memoryStorage(), logger: silent })
+  assert.equal(one.allows('docs'), true)
+  assert.equal(one.allows('other'), false)
+
+  const all = createConnectorTokenBroker({ config: config(), storage: memoryStorage(), logger: silent })
+  assert.equal(all.allows('any-server'), true)
+})
+
+test('密钥轮换后旧记录读不到并被清理', async () => {
+  const firstStorage = memoryStorage()
+  const first = createConnectorTokenBroker({ config: config(), storage: firstStorage, logger: silent })
+  assert.equal(await first.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 }), true)
+
+  const rotated = createConnectorTokenBroker({
+    config: config({ llm: { configSecret: 'rotated-secret' } }), storage: firstStorage, logger: silent,
+  })
+  assert.equal(await rotated.accessToken('alice'), '')
+  assert.equal(firstStorage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('账号清理（generation 变化）后在途 refresh 结果不会写回', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let releaseRefresh
+  const refreshGate = new Promise(resolve => { releaseRefresh = resolve })
+  let tokenCalls = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: tokenEndpoint, jwks_uri: `${issuer}/keys` })
+    }
+    if (String(url) === tokenEndpoint) {
+      const body = Object.fromEntries(new URLSearchParams(init.body))
+      if (body.grant_type === 'refresh_token') {
+        await refreshGate
+        return Response.json({ access_token: 'user-access-2', refresh_token: 'refresh-2', expires_in: 300, token_type: 'Bearer' })
+      }
+      tokenCalls++
+      return Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
+    }
+    throw new Error(`unexpected provider request: ${url}`)
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() - 1000 })
+
+  const pending = broker.accessToken('alice')
+  await broker.clearUserTokens('alice')
+  releaseRefresh()
+  assert.equal(await pending, '')
+  assert.equal(tokenCalls, 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
 })
 
 test('没有加密密钥时 fail closed：不保存、不交换', async t => {

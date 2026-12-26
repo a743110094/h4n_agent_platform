@@ -141,10 +141,11 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
   const base = { ...input, redirect: 'error' }
   const response = await fetchMcpResponse(url, requestWithToken(base, approved.headers, token), logger, runId)
   if (response.status !== 401) return response
+  // 无论是否重试，401 都先让缓存失效，避免后续请求继续用同一张过期令牌
+  tokenBroker.invalidate?.(username)
   // 非安全/不可重放请求（如 tools/call、流式体）保留原始 401，交给上层 OAuth challenge 流程
   if (!replayableRequest(input)) return response
 
-  tokenBroker.invalidate?.(username)
   let fresh = ''
   try {
     fresh = await tokenBroker.accessToken(username)
@@ -153,7 +154,11 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
   }
   if (!fresh || fresh === token) return response
   try { await response.body?.cancel?.() } catch { /* 旧响应已无用，取消失败不影响重试 */ }
-  return fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+  const retried = await fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+  if (retried.ok) return retried
+  // 二次失败只附加上下文，不让它覆盖第一次 401（那才是认证问题的原始证据）
+  try { await retried.body?.cancel?.() } catch { /* 忽略 */ }
+  return response
 }
 
 export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, tokenBroker = null, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {

@@ -80,6 +80,14 @@ const bool = (value, fallback = false) => {
   // 与系统设置的 parseBool 保持同一口径，避免 MCP_TOKEN_EXCHANGE_ENABLED=yes/on 被静默当成 false
   return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase())
 }
+/** 只给新开关用：非法值在启动时直接报错，不静默当成 false */
+const strictBool = (value, fallback, name) => {
+  if (value === undefined || value === '') return fallback
+  const raw = String(value).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(raw)) return true
+  if (['0', 'false', 'no', 'off'].includes(raw)) return false
+  throw new Error(`${name} 只能是 true/false（也接受 1/0、yes/no、on/off），当前 ${value}`)
+}
 const str = (value, fallback = '') => String(value ?? fallback).trim()
 const list = (value) => str(value).split(':').map((v) => v.trim()).filter(Boolean)
 /**
@@ -531,7 +539,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
        * 关闭/失败时回落到现有 MCP OAuth 流程。
        */
       tokenExchange: {
-        enabled: bool(env.MCP_TOKEN_EXCHANGE_ENABLED, false),
+        enabled: strictBool(env.MCP_TOKEN_EXCHANGE_ENABLED, false, 'MCP_TOKEN_EXCHANGE_ENABLED'),
         audience: str(env.MCP_TOKEN_EXCHANGE_AUDIENCE, ''),
         scope: str(env.MCP_TOKEN_EXCHANGE_SCOPE, ''),
         /** 逗号分隔的 connector code；空 = 全部连接器。连接器级 opt-in，降低共享 audience 的重放面 */
@@ -942,6 +950,11 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
     else if (!/^[A-Za-z0-9._:-]{1,128}$/.test(audience)) errors.push('MCP_TOKEN_EXCHANGE_AUDIENCE 只能包含字母、数字、点、下划线、冒号、连字符')
     const scope = String(config.mcp.tokenExchange.scope || '').trim()
     if (scope && !/^[A-Za-z0-9._:/-]+(?: [A-Za-z0-9._:/-]+)*$/.test(scope)) errors.push('MCP_TOKEN_EXCHANGE_SCOPE 格式不合法')
+    const servers = Array.isArray(config.mcp.tokenExchange.servers) ? config.mcp.tokenExchange.servers : []
+    if (!servers.length) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须配置 MCP_TOKEN_EXCHANGE_SERVERS（* 表示全部连接器）')
+    else if (servers.some(server => server !== '*' && !/^[a-z0-9_]{1,40}$/.test(String(server)))) {
+      errors.push('MCP_TOKEN_EXCHANGE_SERVERS 只能包含 * 或 1–40 位小写字母、数字、下划线')
+    }
   }
 
   }

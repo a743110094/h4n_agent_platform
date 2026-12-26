@@ -25,3 +25,7 @@
 - [x] 4.9 新增可选 `MCP_TOKEN_SECRET` 专用密钥（未配置时回落 `LLM_CONFIG_SECRET` 并告警）。
 - [x] 4.10 refresh 结果保存前重读存储，发现他副本已轮换则采用新值，避免覆盖。
 - [x] 4.11 `tools/call` 与流式请求体收到 401 不自动重试，保留原始 401 交给上层 OAuth challenge。
+- [x] 4.12 令牌记录更新/清理改为 JSONB payload CAS；in-flight refresh 用 config epoch + user generation 丢弃旧结果。
+- [x] 4.13 新增服务端 `POST /v1/auth/logout` 清理 IdP 令牌，前端登出调用；broker 每 6h 清理 30 天未更新记录。
+- [x] 4.14 记录增加 keyId；密钥变化时清理旧记录，`diagnostics()` 暴露非敏感密钥来源与缓存状态。
+- [x] 4.15 allowlist 语义收紧为空=禁用、`*`=全部；`MCP_TOKEN_EXCHANGE_ENABLED` 非法值启动即报错。

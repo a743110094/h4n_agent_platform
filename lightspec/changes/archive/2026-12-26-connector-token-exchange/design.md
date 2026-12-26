@@ -41,6 +41,9 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - 可用 `mcp.token_exchange.servers` 做连接器级 opt-in；未配置时才对全部无静态凭据连接器生效。
 - 建议配置 `MCP_TOKEN_SECRET` 作为专用加密密钥；未配置时回落 `LLM_CONFIG_SECRET` 并告警。
 - IdP 临时故障进入 30s 负缓存，避免每个 MCP 请求重复等待超时；配置热切换清空进程内缓存。
+- 令牌记录带 keyId；密钥轮换后旧记录读到时清理，专用密钥来源可在诊断中区分。
+- 落库更新/删除走 payload CAS；config epoch 与用户 generation 保证配置切换、禁用、登出后在途 refresh 不写回。
+- 服务端提供 `POST /v1/auth/logout` 清理 IdP 令牌，broker 每 6h 清理 30 天未更新记录。
 
 回落：
 

@@ -495,6 +495,8 @@ export async function resendActivationCode(username) {
 }
 
 export function logout() {
+  // 先让服务端清理 IdP 令牌（用当前登录态发请求），再清本地会话
+  api.logout().catch(() => {})
   resetModelIdentity()
   setAuthToken('')
   state.user = null
