@@ -4,6 +4,7 @@ import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { copyToClipboard } from '@/lib/debug-bundle.js'
 import { embedUrl } from '@/lib/route.js'
+import AgentAvatar from '@/components/AgentAvatar.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
 import ResourceMigration from '@/components/ResourceMigration.vue'
@@ -117,7 +118,7 @@ async function changePublication(agent, remove = false) {
   <main class="agents-page">
     <header>
       <button v-if="state.sidebarCollapsed" class="icon-btn" title="展开会话列表" @click="state.sidebarCollapsed = false"><AppIcon name="panel-open" :size="17" /></button>
-      <AppIcon name="sparkle" :size="16" />智能体应用
+      <AgentAvatar :size="18" />智能体应用
     </header>
     <div class="viewport"><div class="content">
       <AgentPanel v-if="editing" :agent-id="editing" @done="editing = ''" />
@@ -126,7 +127,7 @@ async function changePublication(agent, remove = false) {
         <div class="toolbar">
           <div class="switch" role="group" aria-label="智能体目录">
             <button :aria-pressed="!mine" @click="mine = false"><AppIcon name="store" :size="16" />智能体市场</button>
-            <button :aria-pressed="mine" @click="mine = true"><AppIcon name="sparkle" :size="16" />我的智能体</button>
+            <button :aria-pressed="mine" @click="mine = true"><AgentAvatar :size="16" />我的智能体</button>
           </div>
           <div v-if="mine" class="actions">
             <ResourceMigration kind="agent" :resources="state.agents" />
@@ -148,7 +149,7 @@ async function changePublication(agent, remove = false) {
               <span v-if="agent.isNew" class="badge new">新上</span><span v-if="agent.isMine" class="badge own">我的</span>
             </div>
             <div class="card-title">
-              <span class="mark" aria-hidden="true"><span v-if="mine">{{ Array.from(agent.name)[0] }}</span><AppIcon v-else name="sparkle" :size="23" filled /></span>
+              <AgentAvatar :size="46" />
               <div><h2>{{ agent.name }}</h2><div class="badges"><span class="badge source">{{ mine ? '个人智能体' : agent.id ? '市场智能体' : '平台预置' }}</span><span v-if="agent.domain" class="badge domain">{{ agent.domain }}</span></div></div>
             </div>
             <ul v-if="agent.tags?.length" class="tags" aria-label="专长标签"><li v-for="(tag, i) in agent.tags" :key="i" class="badge skill">{{ tag }}</li></ul>
@@ -216,9 +217,6 @@ article.personal { --tone: #487b77; }
 .card-title, footer, .meta, .chat-action { display: flex; align-items: center; gap: 8px; }
 .card-title { gap: 12px; } .card-title > div { min-width: 0; }
 h2 { font-size: 18px; line-height: 1.35; font-weight: 650; }
-.mark { position: relative; isolation: isolate; overflow: hidden; display: grid; place-items: center; flex: 0 0 46px; height: 46px; border-radius: 14px; background: var(--tone); color: white; font-size: 19px; font-weight: 600; }
-.mark::before, .mark::after { content: ''; position: absolute; z-index: -1; border: 1px solid rgb(255 255 255 / 38%); border-radius: 50%; width: 55px; height: 55px; top: -36px; right: -20px; }
-.mark::after { inset: auto auto -40px -18px; width: 66px; height: 66px; background: rgb(255 255 255 / 10%); }
 small, .meta { color: var(--muted-foreground); font-size: 12px; }
 .summary { margin: 0; color: var(--foreground); font-size: 14px; line-height: 1.6; }
 .badges, .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }

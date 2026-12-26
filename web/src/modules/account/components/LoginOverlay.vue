@@ -22,7 +22,7 @@
  */
 import { computed, onUnmounted, ref } from 'vue'
 
-import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import { platformName } from '@/lib/platform.js'
 import { activateAccount, login, register, resendActivationCode, state } from '@/stores/app.js'
 import { loginMethods, startOidcLogin } from '@/lib/api.js'
@@ -137,7 +137,7 @@ async function onResend() {
   <div class="login-overlay">
     <form class="login-card" @submit.prevent="onSubmit">
       <div class="login-brand">
-        <span class="brand-mark"><AppIcon name="sparkle" :size="18" filled /></span>
+        <span class="brand-mark"><BrandMark /></span>
         <span class="brand-name">{{ platformName }}</span>
       </div>
 
@@ -229,6 +229,10 @@ async function onResend() {
   border-radius: 8px;
   background: var(--brand-accent);
   color: #fff;
+}
+.login-brand .brand-mark :deep(.brand-mark-svg) {
+  width: 84%;
+  height: 84%;
 }
 
 .login-tabs {

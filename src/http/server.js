@@ -108,6 +108,7 @@ const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
@@ -974,6 +975,9 @@ export function createServer({
         const assetsDir = path.join(webDir, 'assets')
         if (url.pathname.startsWith('/assets/')
           && (await serveStatic(res, url.pathname, { webDir, confineTo: assetsDir }))) return
+        const licensesDir = path.join(webDir, 'licenses')
+        if (url.pathname.startsWith('/licenses/')
+          && (await serveStatic(res, url.pathname, { webDir, confineTo: licensesDir }))) return
         // favicon 这类 Vite 放在产物根目录的静态文件
         if (url.pathname === '/favicon.svg' && (await serveStatic(res, url.pathname, { webDir }))) return
 

@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import { formatTime } from '@/lib/format.js'
@@ -69,7 +70,7 @@ function pickAll() {
     <header class="mk-head">
       <template v-if="props.standalone">
         <a class="mk-brand" href="/" :title="platformName">
-          <span class="brand-mark"><AppIcon name="sparkle" :size="13" filled /></span>
+          <span class="brand-mark"><BrandMark /></span>
           <span>{{ platformName }}</span>
         </a>
       </template>
@@ -240,8 +241,12 @@ function pickAll() {
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--brand-accent) 16%, transparent);
-  color: var(--brand-accent);
+  background: var(--brand-accent);
+  color: #fff;
+}
+.brand-mark :deep(.brand-mark-svg) {
+  width: 84%;
+  height: 84%;
 }
 .head-count {
   color: var(--muted-foreground);
