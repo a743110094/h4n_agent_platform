@@ -157,7 +157,6 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
     logger?.warn?.('连接器令牌重换失败', { runId, err: error?.message })
   }
   if (!fresh || fresh === token) return response
-  try { await response.body?.cancel?.() } catch { /* 旧响应已无用，取消失败不影响重试 */ }
   let retried
   try {
     retried = await fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
@@ -165,7 +164,11 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
     // 二次请求网络错误不能覆盖第一次 401 —— 那才是认证问题的原始证据
     return response
   }
-  if (retried.ok) return retried
+  if (retried.ok) {
+    // 只有重试成功才丢弃原始 401 body；失败时要保留它作为完整证据
+    try { await response.body?.cancel?.() } catch { /* 取消失败不影响成功结果 */ }
+    return retried
+  }
   // 第二次也是 401：说明新令牌同样被拒，立即失效，别让后续请求继续命中
   if (retried.status === 401) tokenBroker.invalidate?.(username)
   // 二次失败只附加上下文，不让它覆盖第一次 401（那才是认证问题的原始证据）

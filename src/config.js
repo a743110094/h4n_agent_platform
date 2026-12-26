@@ -546,6 +546,8 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
         servers: csvExact(env.MCP_TOKEN_EXCHANGE_SERVERS),
         /** 专用加密密钥；未配置时回落到 LLM_CONFIG_SECRET（启动时告警） */
         secret: str(env.MCP_TOKEN_SECRET, ''),
+        /** IdP 无 revocation endpoint 时是否允许只删本地记录（默认否，避免“假登出”） */
+        allowLocalLogout: strictBool(env.MCP_TOKEN_ALLOW_LOCAL_LOGOUT, false, 'MCP_TOKEN_ALLOW_LOCAL_LOGOUT'),
       },
     },
 
@@ -947,6 +949,7 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
    * 所以放在 deploymentOnly 分支之外，不随部署期校验一起跳过。
    */
   if (config.mcp.tokenExchange?.enabled) {
+    if (config.mcp.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 MCP_ENABLED')
     if (config.auth.oidc?.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 OIDC 登录')
     if (!String(config.auth.oidc?.issuer || '').trim() || !String(config.auth.oidc?.clientId || '').trim()) {
       errors.push('开启连接器令牌交换前必须配置 OIDC issuer 与 client_id')

@@ -7,14 +7,15 @@
  * 已经证明了这个用户是谁，这里就用登录时留存的 IdP 令牌向 Keycloak 换一张
  * **目标 audience** 的短时令牌，运行时直接作为 Bearer 发给连接器 —— 用户无感。
  *
- * ── 安全边界（fail closed） ─────────────────────────────────────────────
+ * ── 安全与并发边界 ──────────────────────────────────────────────────────
  *
- *   - 用户令牌（access/refresh）按 username 加密存库（`oidc-tokens`），由 OIDC 回调写入；
- *   - **只有交换开关、OIDC、allowlist 和加密密钥全部就绪才保存/使用令牌**；
- *     缺密钥时直接不工作，绝不退化成 `plain:` 明文落库；
- *   - 换来的连接器令牌只在进程内存缓存，不落库、不下发浏览器、不写日志；
- *   - 记录带 keyId 与 generation：密钥换过、账号禁用/登出、配置热切换后在途 refresh
- *     不得写回；落库更新走 payload CAS，避免跨副本覆盖轮换后的 refresh token。
+ *   - 只有交换开关、MCP 总开关、OIDC、allowlist 和加密密钥全部就绪才保存/使用令牌；
+ *     缺密钥时 fail closed，绝不退化成 `plain:` 明文落库；
+ *   - 连接器令牌只在进程内存缓存，不落库、不下发浏览器、不写日志；
+ *   - refresh/callback/logout 按 username+issuer+client 获取 PostgreSQL advisory lock，
+ *     锁内的全部 token store 读写都用**同一个事务连接**，不额外占用共享连接池；
+ *   - 记录带 keyId / updatedAt / refreshExpiresAt；generation/epoch 让在途旧结果失效；
+ *   - 登出/禁用先撤销 Keycloak refresh token，撤销失败保留本地记录并报错。
  */
 import crypto from 'node:crypto'
 import { createSecretBox } from '../credentials/secret-box.js'
@@ -73,11 +74,12 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     const clientId = String(oidc.clientId || '').trim()
     const servers = Array.isArray(exchange.servers) ? exchange.servers : []
     return {
-      enabled: exchange.enabled === true && oidc.enabled === true && box.enabled
+      mcpEnabled: cfg?.mcp?.enabled === true,
+      enabled: cfg?.mcp?.enabled === true && exchange.enabled === true && oidc.enabled === true && box.enabled
         && Boolean(audience) && Boolean(issuer && clientId) && servers.length > 0,
-      audience, scope, issuer, clientId,
-      servers,
+      audience, scope, issuer, clientId, servers,
       clientSecret: String(oidc.clientSecret || ''),
+      allowLocalLogout: exchange.allowLocalLogout === true,
     }
   }
 
@@ -86,6 +88,74 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       throw new Error('Authenticated username required')
     }
     return storage.mapFor(COLLECTION, username)
+  }
+
+  /** 事务内只用 tx 的 kv，事务外才用共享 pool；避免持锁事务再向池里借第二条连接 */
+  function recordStore(tx = null) {
+    if (tx?.kv) {
+      const where = username => ({ collection_owner_id: { collection: COLLECTION, owner: username, id: KEY } })
+      return {
+        async get(username) {
+          const row = await tx.kv.findUnique({ where: where(username), select: { payload: true } })
+          return row?.payload ?? null
+        },
+        async put(username, payload) {
+          await tx.kv.upsert({ where: where(username), create: { collection: COLLECTION, owner: username, id: KEY, payload }, update: { payload } })
+        },
+        async take(username) {
+          await tx.kv.deleteMany({ where: { collection: COLLECTION, owner: username, id: KEY } })
+        },
+        async casPut(username, expectedSealed, sealed) {
+          const result = await tx.kv.updateMany({
+            where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
+            data: { payload: { sealed } },
+          })
+          return result.count === 1
+        },
+        async casTake(username, expectedSealed) {
+          const result = await tx.kv.deleteMany({
+            where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
+          })
+          return result.count === 1
+        },
+      }
+    }
+    const client = storage.client
+    return {
+      async get(username) { return mapFor(username).get(KEY) },
+      async put(username, payload) { await mapFor(username).put(KEY, payload) },
+      async take(username) { await mapFor(username).take(KEY) },
+      async casPut(username, expectedSealed, sealed) {
+        if (!client?.kv?.updateMany) { await mapFor(username).put(KEY, { sealed }); return true }
+        const result = await client.kv.updateMany({
+          where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
+          data: { payload: { sealed } },
+        })
+        return result.count === 1
+      },
+      async casTake(username, expectedSealed) {
+        if (!client?.kv?.deleteMany) { await mapFor(username).take(KEY); return true }
+        const result = await client.kv.deleteMany({
+          where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
+        })
+        return result.count === 1
+      },
+    }
+  }
+
+  /**
+   * 按 username + issuer + client 串行化跨副本 refresh/callback/logout。
+   * 锁内所有 token store 操作都用事务连接（tx），不会额外占用共享 pool。
+   */
+  async function withRefreshLock(username, cfg, fn) {
+    const client = storage.client
+    if (!client?.$transaction) return fn(recordStore())
+    const lockKey = `oidc-token:${username}:${cfg.issuer}:${cfg.clientId}`
+    return client.$transaction(async tx => {
+      // 64 位 hash 降低碰撞；void 列 Prisma 反序列化不了，显式转 text
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`
+      return fn(recordStore(tx))
+    }, { timeout: 30_000, maxWait: 15_000 })
   }
 
   /** 缓存键带 IdP/client/audience/scope：配置变化时旧身份令牌不会被复用 */
@@ -105,73 +175,32 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     return guard.epoch === configEpoch && guard.generation === generationOf(username)
   }
 
-  /**
-   * 按 username + issuer + client 串行化跨副本 refresh/callback/logout。
-   * 协作式 Postgres advisory lock：所有 broker 都先拿锁再读写；不拿锁的进程不受影响。
-   */
-  async function withRefreshLock(username, cfg, fn) {
-    const client = storage.client
-    if (!client?.$transaction) return fn()
-    const lockKey = `oidc-token:${username}:${cfg.issuer}:${cfg.clientId}`
-    return client.$transaction(async tx => {
-      // void 列 Prisma 反序列化不了，显式转成 text
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))::text AS locked`
-      return fn()
-    }, { timeout: 30_000, maxWait: 10_000 })
-  }
-
-  /** 跨副本 CAS：只在存储里的 payload 仍是自己读到的值时更新/删除 */
-  async function casPut(username, expectedSealed, sealed) {
-    const client = storage.client
-    if (!client?.kv?.updateMany) {
-      await mapFor(username).put(KEY, { sealed })
-      return true
-    }
-    const result = await client.kv.updateMany({
-      where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
-      data: { payload: { sealed } },
-    })
-    return result.count === 1
-  }
-
-  async function casTake(username, expectedSealed) {
-    const client = storage.client
-    if (!client?.kv?.deleteMany) {
-      await mapFor(username).take(KEY)
-      return true
-    }
-    const result = await client.kv.deleteMany({
-      where: { collection: COLLECTION, owner: username, id: KEY, payload: { equals: { sealed: expectedSealed } } },
-    })
-    return result.count === 1
-  }
-
-  async function loadUserTokens(username, cfg) {
-    const record = await mapFor(username).get(KEY)
+  async function loadUserTokens(store, username, cfg) {
+    const record = await store.get(username)
     if (!record || typeof record.sealed !== 'string') return null
     let saved
     try { saved = JSON.parse(box.open(record.sealed)) } catch (error) {
       logger?.warn?.('OIDC 令牌记录无法解密，自动授权暂不可用', { username, err: error?.message })
       // 多半是密钥轮换/配置漂移；只删除自己读到的那一版，别误删并发写入的新记录
-      await casTake(username, record.sealed)
+      await store.casTake(username, record.sealed)
       invalidate(username)
       return null
     }
     if (!saved || typeof saved !== 'object') return null
     if (saved.keyId !== keyId) {
-      await casTake(username, record.sealed)
+      await store.casTake(username, record.sealed)
       invalidate(username)
       return null
     }
-    // 长期无请求 / 已失效的凭证：读到时清理，避免 refresh token 永久残留
-    if (Number(saved.updatedAt) && now() - Number(saved.updatedAt) > MAX_AGE_MS) {
-      await casTake(username, record.sealed)
+    const staleAt = Number(saved.updatedAt) || (Number(saved.refreshExpiresAt) || 0) || 0
+    if (!staleAt || now() - staleAt > MAX_AGE_MS) {
+      await store.casTake(username, record.sealed)
       invalidate(username)
       return null
     }
     // 换了 IdP / 换了 client 之后旧令牌不再是这个用户的身份凭证
     if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) {
-      await casTake(username, record.sealed)
+      await store.casTake(username, record.sealed)
       invalidate(username)
       return null
     }
@@ -189,7 +218,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
    * 登录回调落库。令牌只在服务端加密保存，接口与日志都不回显。
    * 交换关闭/无 allowlist/没有加密密钥时直接不写（fail closed），返回 false。
    */
-  async function saveUserTokens(username, tokens, { expectedSealed = '', guard = null } = {}) {
+  async function saveUserTokens(username, tokens, { expectedSealed = '', guard = null, store = null } = {}) {
     if (!tokens || (!tokens.accessToken && !tokens.refreshToken)) return false
     if (guard && !guardValid(username, guard)) return false
     if (!box.enabled) {
@@ -215,16 +244,22 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     const sealed = box.seal(JSON.stringify(record))
     if (!sealed.startsWith('gcm1:')) throw new Error('OIDC 令牌必须加密保存')
     if (Buffer.byteLength(sealed) > MAX_BYTES) throw new Error('OIDC 令牌记录超出上限')
-    if (expectedSealed) {
-      const ok = await casPut(username, expectedSealed, sealed)
+
+    const write = async target => {
+      if (expectedSealed) return target.casPut(username, expectedSealed, sealed)
+      await target.put(username, { sealed })
+      return true
+    }
+    if (store) {
+      const ok = await write(store)
       if (ok) negative.delete(cacheKey(username, cfg))
       return ok
     }
     // 登录回调写入与 refresh/logout 串行，避免并发 callback/logout 互相覆盖
-    return withRefreshLock(username, cfg, async () => {
-      await mapFor(username).put(KEY, { sealed })
-      invalidate(username)
-      return true
+    return withRefreshLock(username, cfg, async txStore => {
+      const ok = await write(txStore)
+      if (ok) negative.delete(cacheKey(username, cfg))
+      return ok
     })
   }
 
@@ -234,22 +269,28 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     for (const key of negative.keys()) if (key.startsWith(prefix)) negative.delete(key)
   }
 
-  async function clearUserTokens(username, { revoke = true } = {}) {
+  async function clearUserTokens(username) {
     const cfg = settings()
-    // 先撤销远端 refresh token，再删除本地记录；任何一步失败都保留记录并抛给调用方
-    await withRefreshLock(username, cfg, async () => {
-      const record = await mapFor(username).get(KEY)
+    await withRefreshLock(username, cfg, async store => {
+      const record = await store.get(username)
       let saved = null
       if (record?.sealed) {
         try { saved = JSON.parse(box.open(record.sealed)) } catch { saved = null }
       }
-      if (revoke && saved?.refreshToken && cfg.issuer && cfg.clientId) {
-        await revokeOidcToken({
+      if (saved?.refreshToken) {
+        if (!cfg.issuer || !cfg.clientId) throw new Error('缺少 OIDC 配置，无法撤销 IdP 令牌')
+        if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) {
+          throw new Error('OIDC 配置已切换，无法撤销旧签发方的令牌')
+        }
+        const revoked = await revokeOidcToken({
           issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
           token: saved.refreshToken,
         })
+        if (!revoked && !cfg.allowLocalLogout) {
+          throw new Error('IdP 未提供 revocation endpoint，已保留本地令牌')
+        }
       }
-      await mapFor(username).take(KEY)
+      await store.take(username)
     })
     // 撤销/删除成功后才推进 generation，失败不会留下“本地以为已撤销”的假象
     generations.set(username, generationOf(username) + 1)
@@ -261,24 +302,25 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     if (!storage.usernames) return 0
     let removed = 0
     let owners = []
-    try { owners = await storage.usernames(COLLECTION) } catch { return 0 }
+    try { owners = await storage.usernames(COLLECTION) } catch (error) {
+      logger?.warn?.('OIDC 令牌清理扫描失败', { err: error?.message })
+      return 0
+    }
+    const store = recordStore()
     for (const username of owners) {
       try {
-        const record = await mapFor(username).get(KEY)
+        const record = await store.get(username)
         if (!record?.sealed) continue
         let saved
         try {
           saved = JSON.parse(box.open(record.sealed))
         } catch {
-          // 解密失败的记录（旧密钥/坏数据）只条件删除自己读到的那一版
-          await casTake(username, record.sealed)
-          invalidate(username)
-          removed += 1
+          if (await store.casTake(username, record.sealed)) { invalidate(username); removed += 1 }
           continue
         }
         const staleAt = Number(saved?.updatedAt) || (Number(saved?.refreshExpiresAt) || 0) || 0
         if (!staleAt || now() - staleAt > MAX_AGE_MS) {
-          if (await casTake(username, record.sealed)) { invalidate(username); removed += 1 }
+          if (await store.casTake(username, record.sealed)) { invalidate(username); removed += 1 }
         }
       } catch (error) {
         logger?.warn?.('OIDC 令牌清理失败', { username, err: error?.message })
@@ -286,12 +328,12 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     }
     return removed
   }
-  const pruneTimer = setInterval(() => { pruneExpired().catch(() => {}) }, PRUNE_INTERVAL_MS)
+  const pruneTimer = setInterval(() => { pruneExpired().catch((error) => logger?.warn?.('OIDC 令牌周期清理失败', { err: error?.message })) }, PRUNE_INTERVAL_MS)
   pruneTimer.unref?.()
   // 启动后带抖动清一轮：多副本同时启动时不至于一起扫全表
   setTimeout(() => { pruneExpired().catch((error) => logger?.warn?.('OIDC 令牌启动清理失败', { err: error?.message })) }, 5_000 + Math.floor(Math.random() * 25_000)).unref?.()
 
-  async function refreshStored(username, stored, cfg, guard) {
+  async function refreshStored(store, username, stored, cfg, guard) {
     try {
       const refreshed = await refreshOidcTokens({
         issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
@@ -299,39 +341,45 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       })
       if (!refreshed.accessToken) return null
       // 另一个副本可能已经轮换成功：只认存储里更新后的 refresh token，绝不覆盖
-      const latest = await loadUserTokens(username, cfg)
+      const latest = await loadUserTokens(store, username, cfg)
       if (latest?.refreshToken && latest.refreshToken !== stored.refreshToken) return latest
       const next = {
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken || stored.refreshToken,
         expiresAt: refreshed.expiresAt,
+        refreshExpiresAt: refreshed.refreshExpiresAt || stored.refreshExpiresAt || 0,
         scope: refreshed.scope || stored.scope,
         updatedAt: now(),
       }
-      const saved = await saveUserTokens(username, next, { expectedSealed: stored.sealed, guard })
+      const saved = await saveUserTokens(username, next, { expectedSealed: stored.sealed, guard, store })
       if (saved) return next
       // CAS 失败说明他副本已改/已删：以存储为准，旧结果直接丢弃
-      const latestAfterSave = await loadUserTokens(username, cfg)
+      const latestAfterSave = await loadUserTokens(store, username, cfg)
       return latestAfterSave && latestAfterSave.expiresAt - EXPIRY_SKEW_MS > now() ? latestAfterSave : null
     } catch (error) {
       if (!terminalGrantError(error)) throw error
-      const latest = await loadUserTokens(username, cfg)
+      const latest = await loadUserTokens(store, username, cfg)
       if (latest?.refreshToken && latest.refreshToken !== stored.refreshToken) return latest
       // 只删除自己读到的那一版，TOCTOU 里他副本刚写入的新记录不会被误删
-      await casTake(username, stored.sealed)
+      await store.casTake(username, stored.sealed)
       invalidate(username)
       return null
     }
   }
 
-  async function ensureUserAccessToken(username, stored, cfg, guard, { force = false } = {}) {
+  async function ensureUserAccessToken(store, username, stored, cfg, guard, { force = false } = {}) {
+    if (stored.refreshExpiresAt && stored.refreshExpiresAt <= now()) {
+      await store.casTake(username, stored.sealed)
+      invalidate(username)
+      return null
+    }
     if (!force && stored.accessToken && stored.expiresAt - EXPIRY_SKEW_MS > now()) return stored
     if (!stored.refreshToken) return null
-    return refreshStored(username, stored, cfg, guard)
+    return refreshStored(store, username, stored, cfg, guard)
   }
 
-  async function exchangeForUser(username, cfg, stored, guard, { forceRefresh = false } = {}) {
-    const usable = await ensureUserAccessToken(username, stored, cfg, guard, { force: forceRefresh })
+  async function exchangeForUser(store, username, cfg, stored, guard, { forceRefresh = false } = {}) {
+    const usable = await ensureUserAccessToken(store, username, stored, cfg, guard, { force: forceRefresh })
     if (!usable) return ''
     const exchanged = await exchangeAccessToken({
       issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
@@ -352,13 +400,13 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
   }
 
   return {
-    /** 当前配置是否足以进行自动交换（开关、OIDC、audience、加密密钥全部就绪） */
+    /** 当前配置是否足以进行自动交换（MCP/开关/OIDC/audience/allowlist/密钥全部就绪） */
     enabled: () => settings().enabled,
 
     saveUserTokens,
     clearUserTokens,
     pruneExpired,
-    /** 给健康检查/排障用的非敏感状态；不包含任何令牌内容 */
+    /** 给健康检查/排障用的非敏感状态；不包含任何令牌内容或密钥指纹 */
     diagnostics: () => ({
       enabled: settings().enabled,
       secretSource,
@@ -386,29 +434,27 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       if (pending) return pending
 
       const guard = guardFor(username)
-      const task = (async () => {
-        return withRefreshLock(username, cfg, async () => {
+      const task = withRefreshLock(username, cfg, async store => {
+        try {
+          const stored = await loadUserTokens(store, username, cfg)
+          if (!stored) return ''
           try {
-            const stored = await loadUserTokens(username, cfg)
-            if (!stored) return ''
-            try {
-              const token = await exchangeForUser(username, cfg, stored, guard)
-              if (token) negative.delete(key)
-              return token
-            } catch (error) {
-              // subject token 可能被上游撤销（仍显示未过期）：强制 refresh 后再试一次
-              if (!terminalGrantError(error)) throw error
-              const token = await exchangeForUser(username, cfg, stored, guard, { forceRefresh: true })
-              if (token) negative.delete(key)
-              return token
-            }
+            const token = await exchangeForUser(store, username, cfg, stored, guard)
+            if (token) negative.delete(key)
+            return token
           } catch (error) {
-            // IdP 临时故障/超时：短时间内快速回落，别让每个 MCP 请求都等满超时
-            if (guardValid(username, guard)) negative.set(key, now() + NEGATIVE_TTL_MS)
-            throw error
+            // subject token 可能被上游撤销（仍显示未过期）：强制 refresh 后再试一次
+            if (!terminalGrantError(error)) throw error
+            const token = await exchangeForUser(store, username, cfg, stored, guard, { forceRefresh: true })
+            if (token) negative.delete(key)
+            return token
           }
-        })
-      })()
+        } catch (error) {
+          // IdP 临时故障/超时：短时间内快速回落，别让每个 MCP 请求都等满超时
+          if (guardValid(username, guard)) negative.set(key, now() + NEGATIVE_TTL_MS)
+          throw error
+        }
+      })
       inflight.set(key, task)
       try { return await task } finally { inflight.delete(key) }
     },

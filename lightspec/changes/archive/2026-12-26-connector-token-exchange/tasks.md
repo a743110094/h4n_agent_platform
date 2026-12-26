@@ -39,3 +39,8 @@
 - [x] 4.23 令牌交换交叉校验移出 deploymentOnly 分支，系统设置热更新同样拦截非法配置。
 - [x] 4.24 401 重试白名单仅限只读 JSON-RPC 方法；二次 401/网络错误保留原始 401 并再次失效缓存。
 - [x] 4.25 保存 refreshExpiresAt；prune 处理缺失 updatedAt、记录失败并带启动抖动。
+- [x] 4.26 advisory lock 内所有 token store 读写改走事务连接 tx；新增共享 Prisma pool 10/20 用户并发回归并本地实测通过。
+- [x] 4.27 IdP 无 revocation endpoint 时默认 fail closed（保留记录 + 502）；`MCP_TOKEN_ALLOW_LOCAL_LOGOUT=1` 才允许 local-only。
+- [x] 4.28 账号禁用 revocation 失败映射为上游 502，而不是 400。
+- [x] 4.29 refresh 轮换写回 refreshExpiresAt，并在 accessToken 入口按真实 refresh TTL 提前失效。
+- [x] 4.30 401 重试成功后才丢弃原始 401 body；二次失败保留完整原始响应。

@@ -13,7 +13,7 @@ function config(overrides = {}) {
   return {
     llm: { configSecret: 'test-secret' },
     auth: { oidc: { enabled: true, issuer, clientId: 'agentpod', clientSecret: 's3cret', redirectUri: 'https://app.example/v1/auth/oidc/callback', scopes: 'openid profile email' } },
-    mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', scope: 'connectors', servers: ['*'] } },
+    mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', scope: 'connectors', servers: ['*'], allowLocalLogout: true } },
     ...overrides,
   }
 }
@@ -149,7 +149,7 @@ test('开关关闭时不交换；交换失败抛错且不缓存坏结果', async
     ? Response.json({ error: 'access_denied', error_description: 'Client not allowed to exchange' }, { status: 403 })
     : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
 
-  const disabled = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: false, audience: 'mcp-connectors' } } }), storage: memoryStorage(), logger: silent })
+  const disabled = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: false, audience: 'mcp-connectors' } } }), storage: memoryStorage(), logger: silent })
   assert.equal(await disabled.saveUserTokens('alice', { accessToken: 'user-access', expiresAt: Date.now() + 300_000 }), false)
   assert.equal(disabled.enabled(), false)
   assert.equal(await disabled.accessToken('alice'), '')
@@ -185,11 +185,11 @@ test('IdP 临时失败有负缓存，短时间内的后续请求快速回落', a
 })
 
 test('连接器 allowlist：空=禁用，* 或具体 code 才注入', async () => {
-  const none = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: [] } } }), storage: memoryStorage(), logger: silent })
+  const none = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: [], allowLocalLogout: true } } }), storage: memoryStorage(), logger: silent })
   assert.equal(none.allows('docs'), false)
   assert.equal(await none.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh' }), false)
 
-  const one = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['docs'] } } }), storage: memoryStorage(), logger: silent })
+  const one = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['docs'], allowLocalLogout: true } } }), storage: memoryStorage(), logger: silent })
   assert.equal(one.allows('docs'), true)
   assert.equal(one.allows('other'), false)
 

@@ -52,6 +52,13 @@ test('MCP OAuth authorize checks catalog access and callback uses the configured
   const calls = []
   const mcp = {
     enabled: true,
+    tokenBroker: {
+      fail: false, cleared: [],
+      async clearUserTokens(username) {
+        if (this.fail) throw new Error('revocation unavailable')
+        this.cleared.push(username)
+      },
+    },
     async loadForRun({ ids }) { return ids[0] === 'allowed' ? { docs: { url: endpoint } } : {} },
     oauth: {
       callbackUrl: config.mcp.oauthCallbackUrl,
@@ -94,4 +101,11 @@ test('MCP OAuth authorize checks catalog access and callback uses the configured
   res = await fetch(`${origin}/custom/callback?error=access_denied&state=state1234567890123456`, { redirect: 'manual' })
   assert.equal(res.status, 302)
   assert.equal(res.headers.get('location'), '/connectors?mcp_oauth=error')
+
+  res = await fetch(`${origin}/v1/auth/logout`, { method: 'POST', headers: { 'x-username': 'alice' } })
+  assert.equal(res.status, 200)
+  assert.deepEqual(mcp.tokenBroker.cleared, ['alice'])
+  mcp.tokenBroker.fail = true
+  res = await fetch(`${origin}/v1/auth/logout`, { method: 'POST', headers: { 'x-username': 'alice' } })
+  assert.equal(res.status, 502)
 })
