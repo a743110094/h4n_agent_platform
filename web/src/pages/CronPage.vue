@@ -125,11 +125,11 @@ onMounted(() => refreshCrons())
         </section>
 
         <div class="toolbar">
-          <label class="search">
+          <label class="search" data-control-boundary>
             <AppIcon name="search" :size="16" />
             <input v-model="query" type="search" aria-label="搜索定时任务" placeholder="搜索任务名或内容" />
           </label>
-          <button type="button" class="primary-btn" :disabled="!state.features.cron" @click="openCreate">
+          <button v-if="state.crons.length" type="button" class="primary-btn" :disabled="!state.features.cron" @click="openCreate">
             <AppIcon name="plus" :size="16" />新建定时任务
           </button>
           <button
@@ -187,7 +187,7 @@ onMounted(() => refreshCrons())
           <p v-if="query">换个关键词试试，或者先清空搜索。</p>
           <p v-else>点「新建定时任务」，或者直接在对话里说「以后每天九点帮我…」。</p>
           <button v-if="query" type="button" class="ghost-btn" @click="query = ''">清除搜索</button>
-          <button v-else type="button" class="primary-btn" @click="openCreate">
+          <button v-else type="button" class="primary-btn" :disabled="!state.features.cron" @click="openCreate">
             <AppIcon name="plus" :size="16" />新建定时任务
           </button>
         </div>

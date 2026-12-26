@@ -1,6 +1,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
+import MenuIcon from '@/components/MenuIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
 import {
@@ -91,7 +94,7 @@ function onDevUsernameChange(event) {
   >
     <div class="brand">
       <div class="brand-lockup">
-        <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
+        <span class="brand-mark"><BrandMark /></span>
         <span class="brand-name" :title="platformName">{{ platformName }}</span>
       </div>
       <!--
@@ -255,7 +258,14 @@ function onDevUsernameChange(event) {
         :aria-current="isMenuActive(item) ? 'page' : undefined"
         @click="openMenuItem(item)"
       >
-        <AppIcon :name="item.icon" :size="16" /><span>{{ item.label }}</span>
+        <MenuIcon
+          class="nav-agent"
+          :item-id="item.id"
+          :icon="item.icon"
+          :size="item.id === 'agents' ? 18 : 16"
+          :solid="isMenuActive(item)"
+        />
+        <span class="nav-label">{{ item.label }}</span>
         <span v-if="menuBadge(item) !== null" class="pill">{{ menuBadge(item) }}</span>
       </button>
 
@@ -287,7 +297,7 @@ function onDevUsernameChange(event) {
             title="我的账号 / 修改密码"
             @click="togglePanel('account')"
           >
-            <AppIcon name="user" :size="14" />{{ identityName() }}
+            <UserIdentity :user="state.account" :fallback="identityName()" />
             <span v-if="isAdmin()" class="admin-dot" title="管理员" />
           </button>
           <button type="button" class="icon-btn" title="退出登录" @click="logout">
@@ -295,7 +305,7 @@ function onDevUsernameChange(event) {
           </button>
         </template>
         <span v-else-if="identityName()" class="identity-name">
-          <AppIcon name="user" :size="14" />{{ identityName() }}
+          <UserIdentity :user="state.account" :fallback="identityName()" />
         </span>
         <span v-else />
 
@@ -445,6 +455,10 @@ function onDevUsernameChange(event) {
   border-radius: 6px;
   background: var(--brand-accent);
   color: #fff;
+}
+.brand-mark :deep(.brand-mark-svg) {
+  width: 86%;
+  height: 86%;
 }
 .brand-name {
   overflow: hidden;
@@ -652,7 +666,10 @@ function onDevUsernameChange(event) {
   background: var(--secondary);
   color: var(--foreground);
 }
-.navrow span:not(.pill) {
+.navrow .nav-agent {
+  flex: 0 0 auto;
+}
+.navrow > .nav-label {
   flex: 1;
   min-width: 0;
 }

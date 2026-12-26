@@ -16,6 +16,7 @@ import { normalizeAttachments } from '../agent/attachments.js'
 import { AppError, Errors, toAppError } from '../errors.js'
 import { validateCredentials, signToken } from '../identity/password-auth.js'
 import * as oidcModule from '../identity/oidc.js'
+import { createUserDirectory } from '../identity/user-directory.js'
 import { toPublicModels } from '../models/llminfo-client.js'
 import { createRateLimiter, clientIp } from './rate-limit.js'
 import { createAccountRoutes } from './routes/accounts.js'
@@ -107,6 +108,7 @@ const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
@@ -255,6 +257,7 @@ export function createServer({
   auditOperations = null, auditTaskRuns = null, genuiStore = null,
 }) {
   const webDir = config.webDir || DEFAULT_WEB_DIR
+  const userDirectory = createUserDirectory({ users, logger })
 
   // 历史和重连必须共用当前持久化状态；读取失败时不能相信缓存中的 pending。
   async function refreshGenui(messages, username) {
@@ -311,6 +314,7 @@ export function createServer({
    */
   const accountRoutes = createAccountRoutes({
     config, identity, users, groups, modelStore, usage, diagnostics, mcp, settings, mailer, audit, menu,
+    logger,
     // 菜单配置页要拿它判断"本部署有没有启用这一项"，与 healthz 宣告的是同一份
     features: featureFlags,
   })
@@ -325,6 +329,9 @@ export function createServer({
     return users.resolveOidc({ issuer: info.claims.iss, sub: info.sub,
       usernameHint: info.claims[oidcCfg.usernameClaim || 'preferred_username'],
       nickname: info.nickname,
+      fullName: info.fullName,
+      phone: info.phone,
+      avatarUrl: info.avatarUrl,
       oidcId: info.oidcId,
       verifiedEmail: info.claims.email_verified === true ? info.email : '', auto: oidcCfg.provisioning === 'auto' })
   }
@@ -341,11 +348,15 @@ export function createServer({
    * **必须在 accountRoutes 之前**：那一块收 `/v1/admin/` 整个前缀，
    * 排在后面的话这两条会被它当成"没有这个接口"回 404。
    */
-  const auditRoutes = createAuditRoutes({ operations: auditOperations, taskRuns: auditTaskRuns, users })
+  const auditRoutes = createAuditRoutes({
+    operations: auditOperations, taskRuns: auditTaskRuns, users, userDirectory, logger,
+  })
   const artifactRoutes = createArtifactRoutes({ artifacts, shares, config, audit })
   const projectRoutes = createProjectRoutes({ projects, store, config })
   const mcpRoutes = createMcpRoutes({ mcp, config })
-  const agentRoutes = createAgentRoutes({ agents, config, users, mcp, diagnostics, runService, logger })
+  const agentRoutes = createAgentRoutes({
+    agents, config, users, userDirectory, mcp, diagnostics, runService, logger,
+  })
   const cronRoutes = createCronRoutes({ crons, scheduler, cronVault, config, audit })
 
   /**
@@ -570,12 +581,23 @@ export function createServer({
             redirectUri: oidcCfg.redirectUri, currentUrl: fullUrl,
             state: saved.state, nonce: saved.nonce, codeVerifier: saved.v,
             nicknameClaim: oidcCfg.nicknameClaim,
+            fullNameClaim: oidcCfg.fullNameClaim,
+            phoneClaim: oidcCfg.phoneClaim,
+            avatarClaim: oidcCfg.avatarClaim,
             idClaim: oidcCfg.idClaim,
           })
           const resolved = await resolveOidcUser({ info, oidcCfg })
           if (!resolved) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
           const state = await users.authState(resolved.username, { issuer: info.claims.iss, sub: info.sub })
           if (!state || state.disabled) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
+          // 保存 IdP 令牌，供服务端换取连接器令牌（自动授权）。失败不影响登录本身。
+          if (mcp?.tokenBroker?.enabled?.() && (info.tokens?.accessToken || info.tokens?.refreshToken)) {
+            try {
+              await mcp?.tokenBroker?.saveUserTokens?.(resolved.username, info.tokens)
+            } catch (error) {
+              reqLogger.warn('OIDC 令牌保存失败，连接器自动授权暂不可用', { username: resolved.username, err: error?.message })
+            }
+          }
           const oidcTtlSec = config.auth.password.sessionTtlHours * 3600
           const { token, expiresAt } = signToken(resolved.username, identity.passwordSecret, oidcTtlSec, state?.tokenVersion || 0)
           const browser = randomUUID()
@@ -953,6 +975,9 @@ export function createServer({
         const assetsDir = path.join(webDir, 'assets')
         if (url.pathname.startsWith('/assets/')
           && (await serveStatic(res, url.pathname, { webDir, confineTo: assetsDir }))) return
+        const licensesDir = path.join(webDir, 'licenses')
+        if (url.pathname.startsWith('/licenses/')
+          && (await serveStatic(res, url.pathname, { webDir, confineTo: licensesDir }))) return
         // favicon 这类 Vite 放在产物根目录的静态文件
         if (url.pathname === '/favicon.svg' && (await serveStatic(res, url.pathname, { webDir }))) return
 
@@ -991,11 +1016,18 @@ export function createServer({
 
       if (req.method === 'GET' && url.pathname === '/v1/public/market') {
         if (!shares.marketEnabled) throw Errors.notFound('本部署未启用作品市场（ARTIFACT_MARKET_ENABLED=0）')
+        const items = await shares.listMarket({
+          q: url.searchParams.get('q') || '',
+          kind: url.searchParams.get('kind') || '',
+          resolveAuthors: ids => userDirectory.resolve(ids),
+        })
+        const identities = await userDirectory.resolve(items.map(item => item.author))
         return sendJson(res, 200, {
-          items: await shares.listMarket({
-            q: url.searchParams.get('q') || '',
-            kind: url.searchParams.get('kind') || '',
-          }),
+          items: items.map(item => ({
+            ...item,
+            authorIdentity: identities.get(item.author)
+              || { id: item.author || '', displayName: '未知用户', avatarUrl: '' },
+          })),
         })
       }
 
@@ -1025,8 +1057,10 @@ export function createServer({
         // 计数放在真的要回内容的这一支里，且不 await：它是"顺便"的东西，
         // 一次写盘失败不该让访客看不成作品（见 shares.js 的 countView）
         shares.countView(current.share.token)
+        const authorIdentity = await userDirectory.resolveOne(current.share.author)
         return sendJson(res, 200, {
           ...current,
+          share: { ...current.share, authorIdentity },
           // 与登录态那条清单接口同一个理由：前端拿它拼预览 iframe 的 CSP，
           // 自己硬编一份的话，改了服务端配置而前端没跟上，两边谁也看不出来
           preview: { allowedOrigins: config.artifacts.allowedOrigins },
@@ -1071,6 +1105,16 @@ export function createServer({
         // 该用户此刻是否在 GenUI 灰度内（前端据此决定是否启用 GenUI 渲染与提交）
         genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
       })
+    }
+
+    // 登出：清掉该用户留存的 IdP 令牌（自动授权凭证），前端随后清本地会话
+    if (req.method === 'POST' && url.pathname === '/v1/auth/logout') {
+      try {
+        await mcp?.tokenBroker?.clearUserTokens?.(subject.username)
+      } catch {
+        throw Errors.upstream('服务端登出清理失败，请重试')
+      }
+      return sendJson(res, 200, { ok: true })
     }
 
     /* ─────────────── 侧栏菜单 ─────────────── */

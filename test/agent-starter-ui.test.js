@@ -43,7 +43,8 @@ try {
   const late = []; const writes=[]; let conflict=false, created=null, deleted=null
   let head = {id:'b', name:'B', currentVersion:2, version:2, welcomeWords:'Hello', starterPrompts:['One','Two'], knowledgeBaseIds:['kb']}
   const a={id:'a',name:'A',currentVersion:1}
-  const list=()=>[{...head,author:'owner',usageCount:2,resources:{connectors:['工单系统'],skills:['内容整理'],knowledgeBaseIds:['kb1','kb2','kb3','kb4']}},a,...(created ? [created] : [])]
+  const ownerIdentity={id:'owner',displayName:'作者小艾',avatarUrl:''}
+  const list=()=>[{...head,author:'owner',authorIdentity:ownerIdentity,usageCount:2,resources:{connectors:['工单系统'],skills:['内容整理'],knowledgeBaseIds:['kb1','kb2','kb3','kb4']}},a,...(created ? [created] : [])]
   state.features.agents=true; state.agents=list(); state.agentId='a'; state.view='agents'
   api.sessionObservability=async()=>({items:[]})
   api.getAgent = async (id,v) => id==='a' ? new Promise(r=>late.push(()=>r({agent:{id,name:'Wrong',welcomeWords:'Wrong'}}))) : {agent:id==='new' ? created : v===1 ? {id,name:'Legacy',domain:'Archive',tags:['Original'],currentVersion:head.currentVersion,version:1} : head}
@@ -53,9 +54,9 @@ try {
     head={...head,...patch,currentVersion:patch.version+1,version:patch.version+1}
   }
   let published, marketDown=false; const releases=[], privateReads=[]
-  const preset={id:'',name:'通用智能体',author:'平台'}
+  const preset={id:'',name:'通用智能体',author:'平台',authorIdentity:{id:'',displayName:'平台',avatarUrl:''}}
   api.agentMarket=async()=>{if(marketDown) throw Error('offline');return {agents:[preset,...(published?[published]:[])],usageHistoryPartial:true}}
-  api.publishAgent=async(id,version)=>{releases.push([id,version]);published={id:'market_'+id,sourceAgentId:id,name:'Public B',currentVersion:version,author:'owner',taskExample:'Market prompt',welcomeDesign:head.welcomeDesign,featured:true,hot:true,isNew:true,isMine:true,usageCount:3}}
+  api.publishAgent=async(id,version)=>{releases.push([id,version]);published={id:'market_'+id,sourceAgentId:id,name:'Public B',currentVersion:version,author:'owner',authorIdentity:ownerIdentity,taskExample:'Market prompt',welcomeDesign:head.welcomeDesign,featured:true,hot:true,isNew:true,isMine:true,usageCount:3}}
   api.unpublishAgent=async id=>{check(id==='b','unpublish target');published=null}
   api.listAgents = async () => ({agents:list()})
   const privateRead=api.getAgent;api.getAgent=async(id,v)=>{privateReads.push(id);return privateRead(id,v)}
@@ -71,7 +72,7 @@ try {
   createApp({render:()=>h('div',[h(Chat),h(Agents)])}).mount('#app'); await tick()
   check(cardFor('通用智能体') && button('智能体市场').getAttribute('aria-pressed')==='true' && !button('编辑'),'default market')
   await click('我的智能体'); const card=cardFor('B');
-  check(['作者 · owner','你已使用 2 次','工单系统','内容整理','ID: kb1'].every(text=>card.innerText.includes(text)),'owner, usage and visible resource names');
+  check(['作者小艾','你已使用 2 次','工单系统','内容整理','ID: kb1'].every(text=>card.innerText.includes(text)),'owner, usage and visible resource names');
   check(card.lastElementChild.tagName==='FOOTER' && q('.overview p').textContent.includes('用户发布'),'footer follows publication controls; overview describes market')
   await click('发布到市场',card);check(dialog.open && dialog.message.includes('v2') && !dialog.message.includes('kb1'),'confirm public snapshot');cancelDialog();await tick();check(!releases.length,'cancel publish')
   await click('发布到市场',card);confirmDialog();await tick();check(releases[0].join()==='b,2','publish exact version')

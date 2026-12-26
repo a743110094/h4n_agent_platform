@@ -18,14 +18,22 @@
   --muted: #fafafa;
   --muted-foreground: #71717a;
   --border: #e4e4e7;
+  /*
+    交互控件需要靠边界识别自己，不能和普通分隔线共用同一档低对比灰。
+    对最亮的 --secondary 也要超过 3:1；hover 再提高一档，不回落成 --border。
+  */
+  --control-border: #8b8b8f;
+  --control-border-hover: #77777b;
   --accent: #6366f1;
   --destructive: #b42318;
   --success: #15803d;
   --warning: #a16207;
 
   /* ── 品牌 ── */
-  --brand-accent: #4f46e5;
-  --brand-mark: "✦";
+  --brand-accent: #735dd1;
+  --brand-accent-2: #3f7fba;
+  --brand-node: #f3b96a;
+  --avatar-radius: 8px;
 
   /* ── 排版 ── */
   --app-font: "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, -apple-system,
@@ -71,12 +79,16 @@
   --muted: #141417;
   --muted-foreground: #a1a1aa;
   --border: #27272b;
+  --control-border: #737375;
+  --control-border-hover: #929296;
   --accent: #818cf8;
   --destructive: #f97066;
   --success: #4ade80;
   --warning: #fbbf24;
 
-  --brand-accent: #818cf8;
+  --brand-accent: #8f7deb;
+  --brand-accent-2: #4a86bd;
+  --brand-node: #f3c37a;
 
   color-scheme: dark;
 }

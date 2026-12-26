@@ -374,10 +374,17 @@ export function deleteGroup(id, name) {
   )
 }
 
-export function setUserGroup(username, groupId) {
+function userTarget(user) {
+  return typeof user === 'string'
+    ? { username: user, displayName: '该用户' }
+    : { username: user.username, displayName: user.displayName || '未知用户' }
+}
+
+export function setUserGroup(user, groupId) {
+  const target = userTarget(user)
   return runAdminAction(
-    () => api.adminPatchUser(username, { groupId }),
-    groupId ? `${username} 的分组已更新` : `${username} 已退出分组`,
+    () => api.adminPatchUser(target.username, { groupId }),
+    groupId ? `${target.displayName} 的分组已更新` : `${target.displayName} 已退出分组`,
   )
 }
 
@@ -810,30 +817,54 @@ async function runAdminAction(call, okNote) {
  * 建账号。`groupId` 不传 = 进默认分组（服务端去查哪个组标了默认），
  * 传空串 = 明确不进任何分组。两者不能混成一个值 —— 混了就没法表达"就是不要分组"。
  */
-export function createUser({ username, password, role, groupId }) {
+export function createUser({
+  username, password, role, groupId, nickname, fullName, email, phone, avatarUrl,
+}) {
+  const label = nickname?.trim() || fullName?.trim() || '新用户'
   return runAdminAction(
-    () => api.adminCreateUser({ username, password, role, ...(groupId === undefined ? {} : { groupId }) }),
-    `已创建账号 ${username}`,
+    () => api.adminCreateUser({
+      username,
+      password,
+      role,
+      ...(groupId === undefined ? {} : { groupId }),
+      ...(nickname?.trim() ? { nickname: nickname.trim() } : {}),
+      ...(fullName?.trim() ? { fullName: fullName.trim() } : {}),
+      ...(email?.trim() ? { email: email.trim() } : {}),
+      ...(phone?.trim() ? { phone: phone.trim() } : {}),
+      ...(avatarUrl?.trim() ? { avatarUrl: avatarUrl.trim() } : {}),
+    }),
+    `已创建账号 ${label}`,
   )
 }
 
-export function setUserDisabled(username, disabled) {
+export function updateUserProfile(user, profile) {
+  const target = userTarget(user)
   return runAdminAction(
-    () => api.adminPatchUser(username, { disabled }),
-    disabled ? `${username} 已禁用（数据保留，随时可以启用）` : `${username} 已启用`,
+    () => api.adminPatchUser(target.username, profile),
+    `${target.displayName} 的资料已更新`,
   )
 }
 
-export function setUserRole(username, role) {
+export function setUserDisabled(user, disabled) {
+  const target = userTarget(user)
   return runAdminAction(
-    () => api.adminPatchUser(username, { role }),
-    role === 'admin' ? `${username} 已设为管理员` : `${username} 已改回普通用户`,
+    () => api.adminPatchUser(target.username, { disabled }),
+    disabled ? `${target.displayName} 已禁用（数据保留，随时可以启用）` : `${target.displayName} 已启用`,
   )
 }
 
-export function resetUserPassword(username, newPassword) {
+export function setUserRole(user, role) {
+  const target = userTarget(user)
   return runAdminAction(
-    () => api.adminPatchUser(username, { newPassword }),
-    `${username} 的密码已重置 —— 请通过可靠渠道告诉他，并让他登录后自行修改`,
+    () => api.adminPatchUser(target.username, { role }),
+    role === 'admin' ? `${target.displayName} 已设为管理员` : `${target.displayName} 已改回普通用户`,
+  )
+}
+
+export function resetUserPassword(user, newPassword) {
+  const target = userTarget(user)
+  return runAdminAction(
+    () => api.adminPatchUser(target.username, { newPassword }),
+    `${target.displayName} 的密码已重置 —— 请通过可靠渠道告诉他，并让他登录后自行修改`,
   )
 }

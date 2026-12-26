@@ -311,6 +311,7 @@ export const api = {
   getMcp: () => request('/v1/admin/connectors'),
   putMcp: (body) => request('/v1/admin/connectors', { method: 'PUT', body }),
   health: () => request('/healthz'),
+  logout: () => request('/v1/auth/logout', { method: 'POST' }),
   login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
   /**
    * 注册。`email` 只在部署要求时才有值（healthz 的 features.registerEmail）。
@@ -325,6 +326,7 @@ export const api = {
   /** 改自己的密码。**必须带旧密码** —— 只凭令牌就能改密等于把"临时借用"变成"永久接管" */
   changePassword: (oldPassword, newPassword) =>
     request('/v1/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
+  updateProfile: (body) => request('/v1/auth/profile', { method: 'PATCH', body }),
   me: (options) => request('/v1/auth/me', options),
 
   /**

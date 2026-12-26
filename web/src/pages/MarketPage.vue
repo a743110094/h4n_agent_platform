@@ -2,6 +2,8 @@
 import { computed, onMounted } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import { formatTime } from '@/lib/format.js'
 import { KIND_META, kindIcon } from '@/modules/artifacts/artifact-view.js'
@@ -68,7 +70,7 @@ function pickAll() {
     <header class="mk-head">
       <template v-if="props.standalone">
         <a class="mk-brand" href="/" :title="platformName">
-          <span class="brand-mark"><AppIcon name="sparkle" :size="13" filled /></span>
+          <span class="brand-mark"><BrandMark /></span>
           <span>{{ platformName }}</span>
         </a>
       </template>
@@ -91,7 +93,7 @@ function pickAll() {
       <span v-if="state.marketItems.length" class="head-count">共 {{ state.marketItems.length }} 份</span>
 
       <div class="head-right">
-        <div class="search">
+        <div class="search" data-control-boundary>
           <AppIcon name="search" :size="14" />
           <input
             v-model="state.marketSearch"
@@ -161,7 +163,7 @@ function pickAll() {
           <h3>{{ item.title }}</h3>
           <p v-if="item.summary" class="card-summary">{{ item.summary }}</p>
           <p class="card-meta">
-            <span class="by"><AppIcon name="user" :size="11" />{{ item.author }}</span>
+            <span class="by"><UserIdentity :user="item.authorIdentity" fallback="未知用户" small /></span>
             <span class="dot">·</span>{{ item.fileCount }} 个文件
             <span class="views"><AppIcon name="eye" :size="11" />{{ item.views }}</span>
           </p>
@@ -239,8 +241,12 @@ function pickAll() {
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--brand-accent) 16%, transparent);
-  color: var(--brand-accent);
+  background: var(--brand-accent);
+  color: #fff;
+}
+.brand-mark :deep(.brand-mark-svg) {
+  width: 84%;
+  height: 84%;
 }
 .head-count {
   color: var(--muted-foreground);
@@ -392,7 +398,7 @@ function pickAll() {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 0;
+  margin: auto 0 0;
   color: var(--muted-foreground);
   font-size: 11.5px;
 }
@@ -474,6 +480,30 @@ function pickAll() {
   }
 }
 @media (max-width: 560px) {
+  .market:not(.standalone) .mk-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+  .market:not(.standalone) .mk-head h1,
+  .market:not(.standalone) .head-count {
+    white-space: nowrap;
+  }
+  .market:not(.standalone) .head-right {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search {
+    flex: 1;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
   .standalone .mk-head {
     flex-wrap: wrap;
     height: auto;

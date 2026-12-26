@@ -37,6 +37,35 @@ select {
   color: inherit;
 }
 
+/*
+  普通分隔线保持低对比；只增强用户需要识别边界的表单控件。
+  默认与 hover 都用可控的边界 token；焦点、错误和禁用态仍由组件表达。
+*/
+input:not([type="checkbox"]):not([type="radio"]):not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled),
+select:not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled),
+textarea:not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled) {
+  border-color: var(--control-border) !important;
+}
+input:not([type="checkbox"]):not([type="radio"]):hover:not(:focus):not([aria-invalid="true"]):not(:disabled),
+select:hover:not(:focus):not([aria-invalid="true"]):not(:disabled),
+textarea:hover:not(:focus):not([aria-invalid="true"]):not(:disabled) {
+  border-color: var(--control-border-hover) !important;
+}
+
+/* 外层容器负责可见边框的组合控件，例如图标加无边框输入框的搜索框。 */
+[data-control-boundary]:not(:focus-within):not(:has([aria-invalid="true"])):not(:has(:disabled)) {
+  border-color: var(--control-border) !important;
+}
+[data-control-boundary]:hover:not(:focus-within):not(:has([aria-invalid="true"])):not(:has(:disabled)) {
+  border-color: var(--control-border-hover) !important;
+}
+[data-control-boundary]:focus-within:not(:has([aria-invalid="true"])) {
+  border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border)) !important;
+}
+[data-control-boundary]:has([aria-invalid="true"]) {
+  border-color: color-mix(in srgb, var(--destructive) 55%, var(--border)) !important;
+}
+
 /* 细滚动条。默认那根在侧栏这种窄容器里占比过大，视觉上比内容还抢眼 */
 * {
   scrollbar-width: thin;
@@ -124,6 +153,15 @@ select {
 .ghost-btn.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--destructive) 10%, transparent);
   color: var(--destructive);
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .primary-btn {

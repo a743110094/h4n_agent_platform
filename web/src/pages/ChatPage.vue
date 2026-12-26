@@ -3,6 +3,7 @@ import SessionObservability from '@/components/SessionObservability.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import WelcomeHero from '@/components/WelcomeHero.vue'
 import { chatWelcomeDesign } from '@/lib/chat-welcome.js'
 import AssistantMessage from '@/modules/chat/components/AssistantMessage.vue'
@@ -260,7 +261,7 @@ function usePrompt(prompt) {
       </div>
 
       <div v-else-if="!turns.length" class="hero">
-        <div class="hero-logo"><AppIcon name="sparkle" :size="26" filled /></div>
+        <div class="hero-logo"><BrandMark /></div>
         <h2>{{ starter?.welcomeWords || '有什么可以帮你？' }}</h2>
         <p>会话、技能与沙盒执行都在服务端，换台设备打开还是这些对话。</p>
         <div v-if="starter?.starterPrompts?.length" class="hero-grid">
@@ -479,6 +480,10 @@ function usePrompt(prompt) {
   border-radius: 16px;
   background: var(--brand-accent);
   color: #fff;
+}
+.hero-logo :deep(.brand-mark-svg) {
+  width: 76%;
+  height: 76%;
 }
 .hero h2 {
   margin: 0 0 8px;

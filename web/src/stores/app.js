@@ -296,8 +296,8 @@ export async function loadSkills() {
 }
 
 export function identityName() {
-  // 只呈现一个名字的地方优先显示昵称，空则回退登录名（回退只在展示层，不写库）
-  return state.account?.nickname || state.user?.fullname || state.user?.username || ''
+  // 展示名由服务端统一派生；这里绝不再从登录 ID 猜一个名字。
+  return state.account?.displayName || state.user?.fullname || '未命名用户'
 }
 
 /* ═══════════════ 账号 ═══════════════ */
@@ -380,6 +380,26 @@ export async function changePassword(oldPassword, newPassword) {
   }
 }
 
+/** 保存本人的非登录资料。邮箱不在这里修改，服务端也会拒绝。 */
+export async function saveProfile(profile) {
+  state.accountBusy = true
+  state.accountNote = ''
+  state.accountNoteWarn = false
+  try {
+    const result = await api.updateProfile(profile)
+    state.account = result?.user || state.account
+    state.accountNote = '个人资料已更新'
+    state.accountNoteWarn = false
+    return true
+  } catch (error) {
+    state.accountNote = error.message
+    state.accountNoteWarn = true
+    return false
+  } finally {
+    state.accountBusy = false
+  }
+}
+
 /**
  * 管理员控制台（账号 / 分组 / 模型 / 用量）搬到了 ./admin.js。
  *
@@ -394,7 +414,7 @@ export {
   refreshUsage, loadMoreUsage, setUsageDays, setUsageGroup, openUsageRow,
   refreshModels, loadMoreModels, createModel, updateModel, setModelEnabled, deleteModel,
   refreshGroups, loadMoreGroups, createGroup, updateGroup, deleteGroup, setUserGroup,
-  setAdminTab, createUser, setUserDisabled, setUserRole, resetUserPassword,
+  setAdminTab, createUser, updateUserProfile, setUserDisabled, setUserRole, resetUserPassword,
   refreshSettings, saveSetting, clearSetting, resetSetting, testSettingsEmail,
   refreshAudit, refreshAuditOperations, refreshAuditTaskRuns, refreshAuditSettings,
   setAuditMode, setAuditPage,
@@ -474,7 +494,15 @@ export async function resendActivationCode(username) {
   }
 }
 
-export function logout() {
+export async function logout() {
+  // 先让服务端清理 IdP 令牌（用当前登录态发请求）；失败要明确告知，不能静默当成已登出
+  let logoutError = ''
+  try {
+    await api.logout()
+  } catch (error) {
+    // showLogin() 会清 banner，所以错误必须交给登录页的错误态，而不是 showBanner
+    logoutError = `服务端登出清理失败：${error?.message || '请稍后重试'}`
+  }
   resetModelIdentity()
   setAuthToken('')
   state.user = null
@@ -525,7 +553,7 @@ export function logout() {
   state.composerContext = null
   state.composerError = ''
   state.compacting = false
-  showLogin()
+  showLogin(logoutError)
 }
 
 export { getDevUsername, setDevUsername }

@@ -57,7 +57,7 @@ export function createTaskRunAuditStore({ client }) {
    * 而它一变两边就会不一致。这里翻译。
    */
   async function page({
-    taskId = '', taskType = '', status = '', operator = '', start = null, end = null, page, pageSize,
+    taskId = '', taskType = '', status = '', operator = '', operatorIds = [], start = null, end = null, page, pageSize,
   } = {}) {
     // 与 operations.page 同一个理由：内部调用方可能不传分页参数
     const paging = page || normalizePage({ page, pageSize })
@@ -69,16 +69,25 @@ export function createTaskRunAuditStore({ client }) {
      * 没有结果 —— 它的 status 是 `running`，不在契约的两档里。跑完之后它自己会
      * 变成 success 或 failed，那时才该被看见。
      */
+    const operatorClauses = []
+    if (operator) {
+      operatorClauses.push(
+        { triggeredBy: { contains: operator, mode: 'insensitive' } },
+        { username: { contains: operator, mode: 'insensitive' } },
+      )
+    }
+    const matchedIds = [...new Set((operatorIds || []).map(String).filter(Boolean))]
+    if (matchedIds.length) {
+      operatorClauses.push(
+        { triggeredBy: { in: matchedIds } },
+        { username: { in: matchedIds } },
+      )
+    }
     const where = {
       taskType: taskType ? taskType : { not: null },
       AND: [{ NOT: { status: 'running' } }, ...statusClauses(status)],
       ...(taskId ? { taskId: { contains: taskId, mode: 'insensitive' } } : {}),
-      ...(operator ? {
-        OR: [
-          { triggeredBy: { contains: operator, mode: 'insensitive' } },
-          { username: { contains: operator, mode: 'insensitive' } },
-        ],
-      } : {}),
+      ...(operatorClauses.length ? { OR: operatorClauses } : {}),
       ...(start || end ? {
         startedAt: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) },
       } : {}),

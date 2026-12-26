@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import ArtifactViewer from '@/modules/artifacts/components/ArtifactViewer.vue'
 import { publicApi } from '@/lib/api.js'
@@ -129,7 +131,7 @@ function onKeydown(event) {
           aria-label="展开作品信息"
           @click="open = true"
         >
-          <AppIcon name="sparkle" :size="14" filled />
+          <span class="sp-brand-icon"><BrandMark /></span>
         </button>
 
         <!-- ── 摊开时：谁做的、什么时候的、要不要看源码 ── -->
@@ -148,8 +150,7 @@ function onKeydown(event) {
           </p>
 
           <p class="sp-by">
-            <span class="sp-avatar"><AppIcon name="user" :size="12" /></span>
-            由 <strong>{{ share.author }}</strong> 分享
+            由 <strong><UserIdentity :user="share.authorIdentity" fallback="未知用户" small /></strong> 分享
             <span class="sp-dot">·</span>
             <AppIcon name="eye" :size="12" />{{ share.views || 0 }}
             <span v-if="share.market" class="sp-tag">已在市场</span>
@@ -184,7 +185,7 @@ function onKeydown(event) {
               <AppIcon name="store" :size="12" />作品市场
             </a>
             <a class="sp-home" href="/">
-              <AppIcon name="sparkle" :size="12" filled />用 {{ platformName }} 做一份自己的
+              <span class="sp-brand-icon"><BrandMark /></span>用 {{ platformName }} 做一份自己的
             </a>
           </footer>
         </section>
@@ -230,13 +231,18 @@ function onKeydown(event) {
   height: 34px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--background);
-  color: var(--brand-accent);
+  border-radius: var(--radius-md);
+  background: var(--brand-accent);
+  color: #fff;
   opacity: 0.45;
   cursor: pointer;
   box-shadow: 0 3px 12px color-mix(in srgb, var(--foreground) 16%, transparent);
   transition: opacity 0.15s linear, transform 0.15s ease;
+}
+.sp-brand-icon {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
 }
 .sp-mark:hover,
 .sp-mark:focus-visible {
@@ -378,6 +384,10 @@ function onKeydown(event) {
 .sp-foot .sp-home {
   margin-left: auto;
   color: var(--brand-accent);
+}
+.sp-foot .sp-brand-icon {
+  width: 14px;
+  height: 14px;
 }
 
 /* ═══════════════ 打不开的时候 ═══════════════ */

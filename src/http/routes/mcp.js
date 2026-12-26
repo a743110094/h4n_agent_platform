@@ -39,12 +39,36 @@ export async function handleAdminConnectorGrants({ req, res, mcp, config, sendJs
 }
 
 // Dispatched by accountRoutes only after the database-backed admin role check.
-export async function handleAdminMcp({ req, res, username, mcp, config, sendJson, readJsonBody, allowOffline = false }) {
+export async function handleAdminMcp({
+  req, res, username, mcp, config, sendJson, readJsonBody, userDirectory = null, allowOffline = false,
+}) {
   if (!mcp || (!allowOffline && !mcp.enabled)) throw Errors.notFound('本部署未启用 MCP')
-  if (req.method === 'GET') sendJson(res, 200, await mcp.get())
+  async function withOwners(doc) {
+    if (!userDirectory || !doc?.mcpServers) return doc
+    const identities = await userDirectory.resolve(
+      Object.values(doc.mcpServers).map(server => server.owner_id),
+    )
+    return {
+      ...doc,
+      mcpServers: Object.fromEntries(Object.entries(doc.mcpServers).map(([code, server]) => [
+        code,
+        server.owner_id
+          ? {
+            ...server,
+            ownerIdentity: identities.get(server.owner_id)
+              || { id: server.owner_id, displayName: '未知用户', avatarUrl: '' },
+          }
+          : server,
+      ])),
+    }
+  }
+  if (req.method === 'GET') sendJson(res, 200, await withOwners(await mcp.get()))
   else if (req.method === 'PUT') {
     const body = await readJsonBody(req, config.limits.bodyLimitBytes)
-    try { sendJson(res, 200, await mcp.put({ username, version: body.version, mcpServers: body.mcpServers })) }
+    try {
+      const saved = await mcp.put({ username, version: body.version, mcpServers: body.mcpServers })
+      sendJson(res, 200, await withOwners(saved))
+    }
     catch (error) {
       if (error instanceof McpVersionConflictError) throw Errors.conflict(error.message, { version: error.currentVersion })
       throw Errors.badRequest(error.message)

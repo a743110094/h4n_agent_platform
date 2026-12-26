@@ -4,9 +4,11 @@ import { api } from '@/lib/api.js'
 import { askConfirm } from '@/lib/dialog.js'
 import { copyToClipboard } from '@/lib/debug-bundle.js'
 import { embedUrl } from '@/lib/route.js'
+import AgentAvatar from '@/components/AgentAvatar.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import CreateAgentDialog from '@/components/CreateAgentDialog.vue'
 import ResourceMigration from '@/components/ResourceMigration.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import AgentPanel from '@/modules/panels/components/AgentPanel.vue'
 import { refreshAgents, state, switchAgent } from '@/stores/app.js'
 
@@ -79,7 +81,7 @@ async function changePublication(agent, remove = false) {
   const version = agent.currentVersion
   const title = remove ? '下架智能体' : '发布智能体'
   const message = remove ? `从市场移除「${agent.name}」？` : [
-    `公开版本：v${version}`, `名称：${agent.name}`, `作者：${agent.author || '未知'}`,
+    `公开版本：v${version}`, `名称：${agent.name}`, `作者：${agent.authorIdentity?.displayName || '未知用户'}`,
     `描述：${agent.description || '—'}`, `领域：${agent.domain || '—'}`,
     `专长标签：${agent.tags?.join('、') || '—'}`, `示例：${agent.taskExample || '—'}`,
     '其他用户将能使用此版本。市场卡片不会显示私有指令和配置资源。',
@@ -116,7 +118,7 @@ async function changePublication(agent, remove = false) {
   <main class="agents-page">
     <header>
       <button v-if="state.sidebarCollapsed" class="icon-btn" title="展开会话列表" @click="state.sidebarCollapsed = false"><AppIcon name="panel-open" :size="17" /></button>
-      <AppIcon name="sparkle" :size="16" />智能体应用
+      <AgentAvatar :size="18" />智能体应用
     </header>
     <div class="viewport"><div class="content">
       <AgentPanel v-if="editing" :agent-id="editing" @done="editing = ''" />
@@ -125,14 +127,17 @@ async function changePublication(agent, remove = false) {
         <div class="toolbar">
           <div class="switch" role="group" aria-label="智能体目录">
             <button :aria-pressed="!mine" @click="mine = false"><AppIcon name="store" :size="16" />智能体市场</button>
-            <button :aria-pressed="mine" @click="mine = true"><AppIcon name="sparkle" :size="16" />我的智能体</button>
+            <button :aria-pressed="mine" @click="mine = true"><AgentAvatar :size="16" />我的智能体</button>
           </div>
           <div v-if="mine" class="actions">
             <ResourceMigration kind="agent" :resources="state.agents" />
             <button class="primary-btn" @click="createDialog.open()">新建智能体应用</button>
           </div>
         </div>
-        <p v-if="state.agentMarketStatus === 'unavailable'" role="status">智能体市场暂不可用。 <button @click="refreshAgents">重试</button></p>
+        <p v-if="state.agentMarketStatus === 'unavailable'" class="market-status" role="status">
+          <span>智能体市场暂不可用。</span>
+          <button type="button" class="ghost-btn" @click="refreshAgents">重试</button>
+        </p>
         <p v-if="note" role="alert">{{ note }}</p>
         <p v-if="!mine && ['idle','loading'].includes(state.agentMarketStatus)" role="status">正在加载智能体市场…</p>
         <p v-if="!mine && state.agentMarketStatus === 'ready' && !state.marketAgents.length">暂无已发布的智能体。</p>
@@ -144,7 +149,7 @@ async function changePublication(agent, remove = false) {
               <span v-if="agent.isNew" class="badge new">新上</span><span v-if="agent.isMine" class="badge own">我的</span>
             </div>
             <div class="card-title">
-              <span class="mark" aria-hidden="true"><span v-if="mine">{{ Array.from(agent.name)[0] }}</span><AppIcon v-else name="sparkle" :size="23" filled /></span>
+              <AgentAvatar :size="46" />
               <div><h2>{{ agent.name }}</h2><div class="badges"><span class="badge source">{{ mine ? '个人智能体' : agent.id ? '市场智能体' : '平台预置' }}</span><span v-if="agent.domain" class="badge domain">{{ agent.domain }}</span></div></div>
             </div>
             <ul v-if="agent.tags?.length" class="tags" aria-label="专长标签"><li v-for="(tag, i) in agent.tags" :key="i" class="badge skill">{{ tag }}</li></ul>
@@ -156,7 +161,10 @@ async function changePublication(agent, remove = false) {
                   <span v-if="items == null" class="none">目录暂不可用</span>
                   <span v-else-if="!items.length" class="none">{{ label === '知识库' ? '未配置' : '无可见配置' }}</span>
                   <span v-for="(item, i) in items?.slice(0, 3)" :key="i" class="resource-tag">{{ item }}</span>
-                  <details v-if="items?.length > 3"><summary>更多 {{ items.length - 3 }} 项</summary><span v-for="(item, i) in items.slice(3)" :key="i" class="resource-tag">{{ item }}</span></details>
+              <details v-if="items?.length > 3">
+                <summary><AppIcon name="chevron-right" :size="11" class="details-caret" />更多 {{ items.length - 3 }} 项</summary>
+                <span v-for="(item, i) in items.slice(3)" :key="i" class="resource-tag">{{ item }}</span>
+              </details>
                 </dd>
               </div>
             </dl>
@@ -168,7 +176,7 @@ async function changePublication(agent, remove = false) {
             </div>
             <footer>
               <div class="meta">
-                <span>作者 · {{ agent.author || '未知' }}</span>
+                <span>作者 · <UserIdentity :user="agent.authorIdentity" fallback="未知用户" small /></span>
                 <span>{{ agent.usageCount == null ? '使用统计暂不可用' : '你已使用 ' + agent.usageCount + ' 次' }}<template v-if="(mine ? state.usageHistoryPartial : state.marketUsageHistoryPartial) && agent.usageCount != null">（不含未归属历史）</template></span>
                 <span v-if="agent.currentVersion" :aria-label="`版本 ${agent.currentVersion}`">v{{ agent.currentVersion }}</span>
               </div>
@@ -203,15 +211,12 @@ h1, h2 { margin: 0; } h1 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.
 .switch { gap: 3px; padding: 3px; border-radius: var(--radius-md); background: var(--secondary); }
 .switch button { padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted-foreground); }
 .switch button[aria-pressed=true] { color: var(--foreground); background: var(--background); border-color: var(--border); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; }
 article { position: relative; --tone: #6272ad; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px; overflow-wrap: anywhere; border-radius: 16px; border: 1px solid var(--border); background: var(--background); box-shadow: 0 3px 12px -7px rgb(24 31 50 / 20%); }
 article.personal { --tone: #487b77; }
 .card-title, footer, .meta, .chat-action { display: flex; align-items: center; gap: 8px; }
 .card-title { gap: 12px; } .card-title > div { min-width: 0; }
 h2 { font-size: 18px; line-height: 1.35; font-weight: 650; }
-.mark { position: relative; isolation: isolate; overflow: hidden; display: grid; place-items: center; flex: 0 0 46px; height: 46px; border-radius: 14px; background: var(--tone); color: white; font-size: 19px; font-weight: 600; }
-.mark::before, .mark::after { content: ''; position: absolute; z-index: -1; border: 1px solid rgb(255 255 255 / 38%); border-radius: 50%; width: 55px; height: 55px; top: -36px; right: -20px; }
-.mark::after { inset: auto auto -40px -18px; width: 66px; height: 66px; background: rgb(255 255 255 / 10%); }
 small, .meta { color: var(--muted-foreground); font-size: 12px; }
 .summary { margin: 0; color: var(--foreground); font-size: 14px; line-height: 1.6; }
 .badges, .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
@@ -231,10 +236,12 @@ small, .meta { color: var(--muted-foreground); font-size: 12px; }
 .resources dt, .none { color: var(--muted-foreground); font-size: 12px; }
 .resources dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; margin: 0; }
 .resource-tag { display: inline-block; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--muted); font-size: 12px; max-width: 100%; }
-.resources details { min-width: 0; font-size: 12px; } .resources summary { cursor: pointer; color: var(--brand-accent); } .resources details .resource-tag { margin: 4px 4px 0 0; }
-footer { padding-top: 10px; border-top: 1px solid var(--border); }
+.resources details { min-width: 0; font-size: 12px; } .resources summary { display: inline-flex; align-items: center; gap: 3px; list-style: none; cursor: pointer; color: var(--brand-accent); } .resources summary::-webkit-details-marker { display: none; } .resources details[open] .details-caret { transform: rotate(90deg); } .resources details .resource-tag { margin: 4px 4px 0 0; }
+footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
 .meta { flex: 1; min-width: 0; flex-wrap: wrap; gap: 2px 8px; }
 footer button { flex: none; }
+.market-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.market-status .ghost-btn { padding: 4px 9px; }
 .card-menu { position: relative; flex: none; }
 .menu-popover { position: absolute; z-index: 20; right: 0; bottom: calc(100% + 6px); display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); box-shadow: 0 10px 28px -14px rgb(24 31 50 / 45%); }
 .menu-popover button { display: block; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--foreground); font-size: 13px; text-align: left; }

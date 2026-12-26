@@ -70,3 +70,97 @@
 - **AND** 热力矩阵采用 roving tabindex，并支持方向键、Home/End、Enter/Space、焦点移动和选中状态同步
 - **AND** 观测组件卸载时只恢复自身持有的 body 滚动锁，不覆盖应用外壳或其他组件恢复的滚动状态
 
+### Requirement: Evidence-based visual harmony audit
+The web frontend SHALL audit every in-scope route, page tab, shared overlay, viewport class, theme, and applicable state before changing visual presentation, and SHALL record each finding with reproducible evidence.
+
+#### Scenario: Complete a visual audit
+- **WHEN** the visual harmony work starts
+- **THEN** authenticated, public, embedded, dialog, and shared-shell surfaces are covered
+- **AND** each finding identifies its page, state, viewport, theme, exact location, objective symptom, impact, recommendation, and priority
+- **AND** the finding is classified as a defect, consistency drift, hierarchy or density issue, or subjective preference
+- **AND** duplicate findings caused by one shared rule are grouped under a shared root cause
+
+#### Scenario: Decide without runtime evidence
+- **WHEN** a route, state, role, or theme cannot be opened in a browser
+- **THEN** the gap is recorded explicitly as unverified
+- **AND** it is not presented as a confirmed visual defect
+
+### Requirement: Shared visual vocabulary before page exceptions
+The web frontend SHALL resolve confirmed repeated visual drifts through shared design tokens or shared control rules before applying page-specific exceptions.
+
+#### Scenario: Repeat the same visual drift across pages
+- **WHEN** two or more pages use the same semantic element with conflicting spacing, sizing, color, state, radius, or hierarchy
+- **THEN** the approved shared rule is corrected once and every affected use is reviewed
+- **AND** the fix preserves intentional product-specific exceptions
+- **AND** a page-local override is added only when the difference has a documented semantic reason
+
+#### Scenario: Preserve the visual baseline
+- **WHEN** visual harmony work changes a page
+- **THEN** it keeps the existing neutral surfaces, single brand accent, typography hierarchy, and density unless a confirmed finding requires a bounded adjustment
+- **AND** it does not become a rebrand, theme replacement, or wholesale information-architecture change
+
+### Requirement: Ordered frontend delivery batches
+Visual harmony changes SHALL be delivered in reviewable frontend batches ordered by shared impact, with explicit page ownership and dependencies.
+
+#### Scenario: Deliver the full page inventory
+- **WHEN** all approved visual batches are complete
+- **THEN** the authenticated shell and chat, core task pages, personal and operations pages, all admin tabs, shared dialogs and forms, login, public share, visitor market, and embedded chat are covered
+- **AND** each changed page can be traced to an approved finding and one delivery batch
+- **AND** repeated findings are fixed before page-local exceptions
+
+#### Scenario: Coordinate shared files
+- **WHEN** multiple visual batches touch global styles, the application shell, or the admin page
+- **THEN** shared files have one active writer at a time
+- **AND** the two admin batches are applied serially
+- **AND** a later need to change shared presentation returns to the shared batch and includes regression of prior consumers
+
+### Requirement: Bounded and behavior-preserving visual changes
+Visual harmony changes MUST preserve existing navigation, permissions, persistence, media, keyboard operation, focus, scrolling, and data semantics.
+
+#### Scenario: Reflow a dense or responsive surface
+- **WHEN** a toolbar, card, table, form, dialog, or panel is visually reflowed
+- **THEN** every existing operation remains reachable at supported viewports
+- **AND** labels, errors, warnings, selected state, disabled state, and dangerous actions remain distinguishable
+- **AND** no content is hidden, removed, or duplicated merely to make the layout simpler
+- **AND** no endpoint, schema, permission rule, or business workflow changes
+
+#### Scenario: Apply shared styling to interactive controls
+- **WHEN** a shared button, input, tag, card, dialog, or state treatment is changed
+- **THEN** hover, focus, selected, disabled, loading, and error states remain perceivable in both themes
+- **AND** touch targets, keyboard order, focus restoration, and scroll-lock ownership are not regressed
+
+### Requirement: Before-and-after visual verification
+Each accepted visual batch SHALL be verified against fixed viewport, theme, role, data, and UI-state conditions and SHALL retain concise evidence before it is considered complete.
+
+#### Scenario: Verify a completed batch
+- **WHEN** a visual batch is proposed for completion
+- **THEN** its affected pages are compared before and after under matching viewport, theme, role, data, and state conditions
+- **AND** the result records the fixed findings and any findings deferred or rejected for a product decision
+- **AND** relevant build, lint, automated tests, and available browser regressions pass
+- **AND** missing browser verification is reported instead of being inferred from source or static DOM checks
+
+### Requirement: Collection card grids keep row geometry consistent
+
+多列卡片集合 SHALL 让同一行卡片保持等高，并在卡片具备页脚、元信息或主要操作时，将这些结束区域对齐到可用空间的共同底线。行高 MUST 由该行内容最高的卡片决定；实现 MUST NOT 为制造等高而设置固定高度、隐藏必要内容或裁切文字。
+
+#### Scenario: Browse mixed agent cards
+
+- **WHEN** 用户在智能体市场或“我的智能体”中以多列宽度浏览徽标、标签、简介、任务示例、资源或页脚内容长度不同的卡片
+- **THEN** 同一行卡片的顶部和底部边界对齐
+- **AND** 卡片页脚中的作者、使用量、版本、编辑、更多操作和“开始对话”位于共同底线
+- **AND** 展开资源或打开操作菜单时，本行随最高内容一起增长，后续行不受牵连
+
+#### Scenario: Browse other primary card collections
+
+- **WHEN** 用户在多列宽度查看生态连接器、技能、作品库或作品市场
+- **THEN** 同一行卡片外壳等高
+- **AND** 已存在的页脚、版本与文件信息、发布或分享状态、作者与浏览信息沿共同底线排列
+- **AND** 可选摘要或可选状态缺失时，卡片不会因此缩短或让底部信息上浮
+
+#### Scenario: Collapse to a single column or encounter long content
+
+- **WHEN** 视口变窄使卡片集合成为单列，或长文本与徽标换行使某张卡片变高
+- **THEN** 每张卡片保持由自身内容决定的自然高度，不同行不被迫等高
+- **AND** 卡片不设置统一最小高度来制造空白
+- **AND** 文字、按钮、菜单和焦点轮廓不被裁切，卡片网格及卡片内容不产生横向溢出
+

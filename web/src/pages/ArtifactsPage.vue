@@ -64,7 +64,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
       </span>
 
       <div class="head-right">
-        <div v-if="state.libraryArtifacts.length" class="search">
+        <div v-if="state.libraryArtifacts.length" class="search" data-control-boundary>
           <AppIcon name="search" :size="14" />
           <input v-model="state.librarySearch" type="search" placeholder="搜标题或文件名" />
         </div>
@@ -75,7 +75,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
           常驻。指引只画在空状态里的话，用户做出第一份之后就再也看不到了 ——
           于是"原来还能画流程图、还能写 Vue 组件"这件事永远没人知道。
         -->
-        <button type="button" class="primary-btn" title="选类型、写一句想要什么" @click="openWizard()">
+        <button v-if="state.libraryArtifacts.length" type="button" class="primary-btn" title="选类型、写一句想要什么" @click="openWizard()">
           <AppIcon name="plus" :size="14" />新建作品
         </button>
       </div>
@@ -131,19 +131,21 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
             <span class="card-time">{{ formatTime(item.updatedAt) }}</span>
           </div>
           <h3>{{ item.title }}</h3>
-          <p class="card-meta">
-            第 {{ item.version }} 版 · {{ fileCount(item) }} 个文件
-            <template v-if="sessionTitle(item.sessionKey)"> · 来自「{{ sessionTitle(item.sessionKey) }}」</template>
-          </p>
-          <!--
-            分享状态画在卡片上，而不是只藏在详情页里。
-            "我以为我没分享"是这个功能唯一真正要命的失误 —— 而作者最可能
-            重新审视这件事的时刻，就是他翻这个列表的时候。
-          -->
-          <p v-if="item.share" class="card-share">
-            <AppIcon :name="item.share.market ? 'store' : 'link'" :size="11" />
-            {{ item.share.market ? '已发布到市场' : '已生成分享链接' }}
-          </p>
+          <div class="card-footer">
+            <p class="card-meta">
+              第 {{ item.version }} 版 · {{ fileCount(item) }} 个文件
+              <template v-if="sessionTitle(item.sessionKey)"> · 来自「{{ sessionTitle(item.sessionKey) }}」</template>
+            </p>
+            <!--
+              分享状态画在卡片上，而不是只藏在详情页里。
+              "我以为我没分享"是这个功能唯一真正要命的失误 —— 而作者最可能
+              重新审视这件事的时刻，就是他翻这个列表的时候。
+            -->
+            <p v-if="item.share" class="card-share">
+              <AppIcon :name="item.share.market ? 'store' : 'link'" :size="11" />
+              {{ item.share.market ? '已发布到市场' : '已生成分享链接' }}
+            </p>
+          </div>
         </article>
 
         <p v-if="!shown.length" class="empty">没有匹配的作品。</p>
@@ -159,7 +161,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
         <div class="guide-logo"><AppIcon name="app-window" :size="26" /></div>
         <h2>还没有作品</h2>
         <p class="guide-lead">
-          作品是助手做出来的**成品**：网页、Vue 组件、文档、图、成段的代码。
+          作品是助手做出来的<strong>成品</strong>：网页、Vue 组件、文档、图、成段的代码。
           它不贴在对话里，而是单独存成一组文件，可以预览、切版本、下载，
           后续想改就在那条对话里接着说，助手会在原来那份上出新版本。
         </p>
@@ -368,22 +370,36 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
   white-space: nowrap;
 }
 .card-meta {
+  min-width: 0;
   margin: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.card-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  margin-top: auto;
 }
 
 /* 它是一句提醒，不是主信息 —— 认得出来就够，不该跟标题抢 */
 .card-share {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 4px;
   margin: 0;
   color: var(--brand-accent);
   font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .empty {
@@ -484,8 +500,29 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
 }
 
 @media (max-width: 760px) {
+  .lib-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+  .lib-head h1,
+  .head-count {
+    white-space: nowrap;
+  }
+  .head-right {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .search {
+    flex: 1;
+    min-width: 0;
+  }
   .search input {
-    width: 110px;
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>

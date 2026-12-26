@@ -23,6 +23,8 @@ import { Errors } from '../../errors.js'
 import { assertEnum, normalizePage, parseTimeRange, text } from '../../audit/query.js'
 import { ACTIONS, OBJECT_TYPES } from '../../audit/operations.js'
 import { TASK_TYPES } from '../../audit/task-runs.js'
+import { createUserDirectory } from '../../identity/user-directory.js'
+import { PAGE_MAX } from '../../persistence/page.js'
 
 const TASK_STATUSES = ['success', 'failed']
 
@@ -32,7 +34,74 @@ const TASK_STATUSES = ['success', 'failed']
  * @param {object|null} deps.taskRuns    src/audit/task-runs.js
  * @param {object} deps.users            账号存储。要它来判管理员，与其余管理接口同一个判据
  */
-export function createAuditRoutes({ operations = null, taskRuns = null, users = null }) {
+export function createAuditRoutes({
+  operations = null, taskRuns = null, users = null, userDirectory = null, logger = console,
+}) {
+  const directory = userDirectory || createUserDirectory({ users, logger })
+
+  async function withOperationIdentity(items) {
+    const ids = []
+    for (const item of items) {
+      if (item.operatorId) ids.push(item.operatorId)
+      if (String(item.objectType || '').startsWith('account') && item.objectId) ids.push(item.objectId)
+    }
+    const found = await directory.resolve(ids)
+    return items.map((item) => {
+      const currentOperator = found.get(item.operatorId)
+      const operatorName = item.operatorName && item.operatorName !== item.operatorId
+        ? item.operatorName
+        : currentOperator?.displayName || '未知用户'
+      const enriched = {
+        ...item,
+        operatorIdentity: {
+          id: item.operatorId || '',
+          displayName: operatorName,
+          avatarUrl: currentOperator?.avatarUrl || '',
+        },
+      }
+      if (String(item.objectType || '').startsWith('account') && item.objectId) {
+        const currentObject = found.get(item.objectId)
+        const objectName = item.objectName && item.objectName !== item.objectId
+          ? item.objectName
+          : currentObject?.displayName || '未知用户'
+        enriched.objectIdentity = {
+          id: item.objectId,
+          displayName: objectName,
+          avatarUrl: currentObject?.avatarUrl || '',
+        }
+      }
+      return enriched
+    })
+  }
+
+  async function withTaskRunIdentity(items) {
+    const ids = items.map(item => item.triggeredBy)
+      .filter(id => id && !['schedule', 'cloud'].includes(id))
+    const found = await directory.resolve(ids)
+    return items.map((item) => {
+      const special = item.triggeredBy === 'schedule' ? '定时触发'
+        : item.triggeredBy === 'cloud' ? '云端调度' : ''
+      const current = found.get(item.triggeredBy)
+      const operatorIdentity = special
+        ? { id: item.triggeredBy, displayName: special, avatarUrl: '' }
+        : current || { id: item.triggeredBy || '', displayName: '未知用户', avatarUrl: '' }
+      return { ...item, operatorName: operatorIdentity.displayName, operatorIdentity }
+    })
+  }
+
+  async function matchingUserIds(search) {
+    if (!search || typeof users?.page !== 'function') return []
+    const ids = []
+    let cursor = ''
+    for (;;) {
+      const found = await users.page({ cursor, limit: PAGE_MAX, search })
+      ids.push(...(found.items || []).map(user => user.username).filter(Boolean))
+      if (!found.hasMore || !found.nextCursor) break
+      cursor = found.nextCursor
+    }
+    return [...new Set(ids)]
+  }
+
   return async function handleAuditRoutes({ req, res, url, subject, sendJson }) {
     /**
      * 前缀匹配到这里是安全的：`/v1/admin/` 那一整块已经判过登录，
@@ -60,7 +129,8 @@ export function createAuditRoutes({ operations = null, taskRuns = null, users = 
         const found = await operations.get(decodeURIComponent(id))
         // 不区分"不存在"与"没有权限"：这一层只有管理员，没别的可区分
         if (!found) throw Errors.notFound('审计记录不存在')
-        return sendJson(res, 200, found)
+        const [enriched] = await withOperationIdentity([found])
+        return sendJson(res, 200, enriched)
       }
       const params = url.searchParams
       const { start, end } = parseTimeRange({
@@ -76,7 +146,9 @@ export function createAuditRoutes({ operations = null, taskRuns = null, users = 
         end,
         page: normalizePage({ page: params.get('page'), pageSize: params.get('pageSize') }),
       })
-      return sendJson(res, 200, listBody(found, params))
+      return sendJson(res, 200, listBody({
+        ...found, rows: await withOperationIdentity(found.rows),
+      }, params))
     }
 
     if (kind === 'task-runs') {
@@ -84,23 +156,28 @@ export function createAuditRoutes({ operations = null, taskRuns = null, users = 
       if (id) {
         const found = await taskRuns.get(decodeURIComponent(id))
         if (!found) throw Errors.notFound('运行记录不存在')
-        return sendJson(res, 200, found)
+        const [enriched] = await withTaskRunIdentity([found])
+        return sendJson(res, 200, enriched)
       }
       const params = url.searchParams
       const { start, end } = parseTimeRange({
         startTime: params.get('startTime'),
         endTime: params.get('endTime'),
       })
+      const operator = text(params.get('operator'))
       const found = await taskRuns.page({
         taskId: text(params.get('taskId')),
         taskType: assertEnum(params.get('taskType'), TASK_TYPES, 'taskType'),
         status: assertEnum(params.get('status'), TASK_STATUSES, 'status'),
-        operator: text(params.get('operator')),
+        operator,
+        operatorIds: await matchingUserIds(operator),
         start,
         end,
         page: normalizePage({ page: params.get('page'), pageSize: params.get('pageSize') }),
       })
-      return sendJson(res, 200, listBody(found, params))
+      return sendJson(res, 200, listBody({
+        ...found, rows: await withTaskRunIdentity(found.rows),
+      }, params))
     }
 
     throw Errors.notFound('没有这个接口')

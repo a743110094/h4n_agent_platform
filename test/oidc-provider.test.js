@@ -14,7 +14,7 @@ test('OIDC authorization and callback with a controlled provider', async t => {
   t.after(clearDiscoveryCache)
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const jwk = { ...key.publicKey.export({ format: 'jwk' }), kid: 'provider', alg: 'RS256' }
-  let nonce, corruptSignature, tokenRequests = []
+  let nonce, corruptSignature, invalidProfile, tokenRequests = []
   // Stub only HTTP transport; discovery, grant processing and JWKS verification are real.
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     switch (String(url)) {
@@ -28,18 +28,21 @@ test('OIDC authorization and callback with a controlled provider', async t => {
         const now = Math.floor(Date.now() / 1000)
         const claims = { iss: issuer, aud: clientId, iat: now, exp: now + 300, nonce,
           sub: 'subject', email: 'test@example.invalid', preferred_username: 'tester',
-          nickname: '测试员', employee_no: 'E001' }
+          nickname: '测试员', name: invalidProfile ? 42 : '测试姓名',
+          phone_number: invalidProfile ? 'not-a-phone' : '+86 138-0013-8000',
+          picture: invalidProfile ? 'http://insecure.invalid/avatar.png' : 'https://cdn.invalid/avatar.png',
+          employee_no: 'E001' }
         const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(claims)}`
         const signature = sign('RSA-SHA256', Buffer.from(payload), key.privateKey)
         if (corruptSignature) signature[0] ^= 1
-        return Response.json({ access_token: 'access', token_type: 'Bearer',
+        return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 300, token_type: 'Bearer',
           id_token: `${payload}.${signature.toString('base64url')}` })
       }
       default: throw new Error(`unexpected provider request: ${url}`)
     }
   })
 
-  for (const scenario of ['success', 'state', 'nonce', 'signature']) {
+  for (const scenario of ['success', 'invalid-profile', 'state', 'nonce', 'signature']) {
     await t.test(scenario, async () => {
       tokenRequests = []
       const auth = await buildAuthUrl(config)
@@ -53,17 +56,27 @@ test('OIDC authorization and callback with a controlled provider', async t => {
       }
       nonce = scenario === 'nonce' ? 'wrong-nonce' : auth.nonce
       corruptSignature = scenario === 'signature'
+      invalidProfile = scenario === 'invalid-profile'
       // Behind a proxy, the incoming URL need not have the registered origin or path.
       const currentUrl = new URL('http://internal.invalid/callback')
       currentUrl.search = new URLSearchParams({ code: 'test-code', state: scenario === 'state' ? 'wrong-state' : auth.state })
-      const result = handleCallback({ ...config, ...auth, nicknameClaim: 'nickname', idClaim: 'sub', currentUrl })
-      if (scenario === 'success') {
+      const result = handleCallback({
+        ...config, ...auth, nicknameClaim: 'nickname', idClaim: 'sub',
+        fullNameClaim: 'name', phoneClaim: 'phone_number', avatarClaim: 'picture', currentUrl,
+      })
+      if (['success', 'invalid-profile'].includes(scenario)) {
         const identity = await result
         assert.equal(identity.sub, 'subject')
         assert.equal(identity.email, 'test@example.invalid')
         assert.equal(identity.nickname, '测试员')
+        assert.equal(identity.fullName, scenario === 'success' ? '测试姓名' : '')
+        assert.equal(identity.phone, scenario === 'success' ? '+8613800138000' : '')
+        assert.equal(identity.avatarUrl, scenario === 'success' ? 'https://cdn.invalid/avatar.png' : '')
         assert.equal(identity.oidcId, 'subject')
         assert.equal(identity.claims.nonce, nonce)
+        assert.equal(identity.tokens.accessToken, 'access')
+        assert.equal(identity.tokens.refreshToken, 'refresh')
+        assert.ok(identity.tokens.expiresAt > Date.now())
       } else {
         await assert.rejects(result, err => new RegExp(scenario, 'i').test(`${err.message} ${err.cause?.message}`))
       }

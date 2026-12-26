@@ -119,7 +119,7 @@ function useSkill(skill) {
             <p v-if="state.skillsNote" class="note" :class="{ warn: state.skillsNoteWarn }" role="status">{{ state.skillsNote }}</p>
 
             <div class="toolbar">
-              <label class="search">
+              <label class="search" data-control-boundary>
                 <AppIcon name="search" :size="16" />
                 <input v-model="query" type="search" aria-label="搜索技能" placeholder="搜索技能名称或说明" />
               </label>
