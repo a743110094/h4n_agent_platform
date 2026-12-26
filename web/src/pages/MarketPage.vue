@@ -92,7 +92,7 @@ function pickAll() {
       <span v-if="state.marketItems.length" class="head-count">共 {{ state.marketItems.length }} 份</span>
 
       <div class="head-right">
-        <div class="search">
+        <div class="search" data-control-boundary>
           <AppIcon name="search" :size="14" />
           <input
             v-model="state.marketSearch"

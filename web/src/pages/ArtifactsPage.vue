@@ -64,7 +64,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
       </span>
 
       <div class="head-right">
-        <div v-if="state.libraryArtifacts.length" class="search">
+        <div v-if="state.libraryArtifacts.length" class="search" data-control-boundary>
           <AppIcon name="search" :size="14" />
           <input v-model="state.librarySearch" type="search" placeholder="搜标题或文件名" />
         </div>
