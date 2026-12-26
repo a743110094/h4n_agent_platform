@@ -3,7 +3,7 @@ export const avatarSize = 96
 export const avatarPrefix = 'data:image/png;base64,'
 export const avatarMaxBytes = 48 * 1024
 export const welcomeIcons = Object.freeze({
-  sparkle: '星光', tasks: '待办', chart: '统计', file: '文档',
+  sparkle: '智能体', tasks: '待办', chart: '统计', file: '文档',
   search: '查询', clock: '时间', book: '书本', folder: '文件夹',
 })
 export const welcomeLimits = Object.freeze({

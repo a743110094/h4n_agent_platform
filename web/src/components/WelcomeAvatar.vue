@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { validateWelcomeAvatar } from '../../../shared/welcome-design.js'
+import AgentAvatar from './AgentAvatar.vue'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps({
@@ -31,6 +32,7 @@ const icon = computed(() => props.design?.icon || 'sparkle')
   <span class="welcome-avatar" :class="{ small }" aria-hidden="true">
     <img v-if="photo && !failed" :src="photo" alt="" @error="failed = true" />
     <span v-else-if="initial">{{ initial }}</span>
+    <AgentAvatar v-else-if="icon === 'sparkle'" :size="small ? 36 : 52" />
     <AppIcon v-else :name="icon" :size="small ? 19 : 27" :filled="icon === 'sparkle'" />
   </span>
 </template>
@@ -53,4 +55,10 @@ const icon = computed(() => props.design?.icon || 'sparkle')
 }
 .small { width: 36px; height: 36px; border-radius: var(--radius-md); font-size: 18px; }
 img { display: block; width: 100%; height: 100%; object-fit: cover; background: var(--background); }
+.welcome-avatar :deep(.agent-avatar) {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  box-shadow: none;
+}
 </style>

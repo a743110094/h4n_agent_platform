@@ -52,20 +52,22 @@ const identity = computed(() => userIdentityView(props.user, props.fallback))
   flex: 0 0 auto;
   width: 24px;
   height: 24px;
-  border-radius: 50%;
+  border-radius: var(--avatar-radius);
   object-fit: cover;
   background: var(--secondary);
 }
 .avatar.fallback {
   display: grid;
   place-items: center;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--brand-accent) 74%, var(--foreground));
+  background: color-mix(in srgb, var(--brand-accent) 12%, var(--secondary));
   font-size: 11px;
   font-weight: 650;
 }
 .small .avatar {
   width: 18px;
   height: 18px;
+  border-radius: calc(var(--avatar-radius) * .72);
   font-size: 10px;
 }
 .copy {
@@ -83,10 +85,15 @@ const identity = computed(() => userIdentityView(props.user, props.fallback))
 }
 .id {
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .stacked .copy {
   flex-direction: column;

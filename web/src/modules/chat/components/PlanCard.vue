@@ -18,7 +18,7 @@ function statusOf(task) {
 <template>
   <div class="plan-card">
     <div class="plan-head">
-      <AppIcon name="tasks" :size="14" />
+      <AppIcon name="tasks" :size="14" :solid="tasks.length > 0 && completed === tasks.length" />
       <span class="plan-title">{{ props.plan.title || '任务清单' }}</span>
       <span class="plan-progress">{{ completed }}/{{ tasks.length }}</span>
     </div>

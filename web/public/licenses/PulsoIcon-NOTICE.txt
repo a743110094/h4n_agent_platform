@@ -1,0 +1,10 @@
+PulsoIcon
+Version: 7.0.0
+Package: pulsoicon-vue
+Author: CityPulso
+Repository: https://github.com/CityPulso/PulsoIcon-Package
+Website: https://pulsoicon.com
+License: ISC
+
+The full ISC license and bundled third-party notices are in
+PulsoIcon-LICENSE.txt next to this file.

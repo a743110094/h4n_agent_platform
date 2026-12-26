@@ -1,6 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, ref } from 'vue'
 
+import AgentAvatar from '@/components/AgentAvatar.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ArtifactCard from '@/modules/artifacts/components/ArtifactCard.vue'
 import AskNote from '@/modules/ask/AskNote.vue'
@@ -52,7 +53,7 @@ function traceStatus(trace) {
 <template>
   <article class="message-row assistant-row">
     <div class="assistant-head">
-      <span class="assistant-avatar"><AppIcon name="sparkle" :size="12" filled /></span>
+      <AgentAvatar :size="20" />
       <span class="assistant-name">智能助手</span>
       <span v-if="props.turn.meta" class="assistant-stats">{{ props.turn.meta }}</span>
     </div>
@@ -202,17 +203,6 @@ function traceStatus(trace) {
   align-items: center;
   gap: 7px;
   margin-bottom: 6px;
-}
-.assistant-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  border-radius: 6px;
-  background: var(--brand-accent);
-  color: #fff;
 }
 .assistant-name {
   color: var(--foreground);

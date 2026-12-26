@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#4f46e5"/>
-  <path fill="#fff" d="M15.02 5.1a1.03 1.03 0 0 1 1.96 0l1.72 6.66a3 3 0 0 0 2.15 2.15l6.65 1.71a1.03 1.03 0 0 1 0 1.99l-6.65 1.71a3 3 0 0 0-2.15 2.15l-1.72 6.66a1.03 1.03 0 0 1-1.96 0l-1.72-6.66a3 3 0 0 0-2.15-2.15l-6.65-1.71a1.03 1.03 0 0 1 0-1.99l6.65-1.71a3 3 0 0 0 2.15-2.15z"/>
+<svg xmlns="http://www.w3.org/2000/svg" data-brand-version="puzzle-c-v1" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="18" fill="#735dd1"/>
+  <rect x="9" y="9" width="25" height="25" rx="7" fill="#fff"/>
+  <rect x="30" y="30" width="25" height="25" rx="7" fill="#fff" opacity=".64"/>
+  <rect x="34" y="14" width="12" height="12" rx="3" fill="#f3b96a"/>
+  <rect x="20" y="35" width="11" height="14" rx="3" fill="#735dd1" opacity=".86"/>
 </svg>

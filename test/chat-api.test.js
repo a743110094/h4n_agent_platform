@@ -468,8 +468,10 @@ describe('静态资源', () => {
   before(async () => {
     webDir = await mkdtemp(path.join(tmpdir(), 'ap-webdist-'))
     await mkdir(path.join(webDir, 'assets'), { recursive: true })
+    await mkdir(path.join(webDir, 'licenses'), { recursive: true })
     await writeFile(path.join(webDir, 'index.html'), '<!doctype html><title>t</title><div id="app"></div>')
     await writeFile(path.join(webDir, 'assets', 'index-abc123.js'), 'export default 1\n')
+    await writeFile(path.join(webDir, 'licenses', 'THIRD-PARTY.txt'), 'PulsoIcon ISC\n')
     // 产物目录之外的东西：穿越用例要拿它当"取到了就算漏"的靶子
     await writeFile(path.join(webDir, '..', 'ap-webdist-secret.js'), 'secret\n')
     server = await startServer({ store: createMemoryStore(), config: buildConfig({ webDir }) })
@@ -489,6 +491,21 @@ describe('静态资源', () => {
     const script = await fetch(`${server.base}/assets/index-abc123.js`)
     assert.equal(script.status, 200)
     assert.match(script.headers.get('content-type'), /javascript/)
+  })
+
+  test('第三方许可证随发行物公开可访问，且不越过 licenses/', async () => {
+    const license = await fetch(`${server.base}/licenses/THIRD-PARTY.txt`)
+    assert.equal(license.status, 200)
+    assert.match(license.headers.get('content-type'), /text\/plain/)
+    assert.equal(await license.text(), 'PulsoIcon ISC\n')
+
+    for (const path of [
+      '/licenses/%2e%2e%2findex.html',
+      '/licenses/%2e%2e%2fassets%2findex-abc123.js',
+      '/licenses/%2e%2e%2f%2e%2e%2fap-webdist-secret.js',
+    ]) {
+      assert.equal((await fetch(`${server.base}${path}`)).status, 404, path)
+    }
   })
 
   /**

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import ConnectorsPanel from '@/modules/admin/ConnectorsPanel.vue'
 import DiagnosticsPanel from '@/modules/admin/DiagnosticsPanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import MenuIcon from '@/components/MenuIcon.vue'
 import UserIdentity from '@/components/UserIdentity.vue'
 import SettingsPanel from '@/modules/admin/SettingsPanel.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
@@ -2023,7 +2024,7 @@ function partialNote(row) {
               </button>
             </div>
 
-            <span class="menu-label"><AppIcon :name="item.icon" :size="15" />{{ item.label }}</span>
+            <span class="menu-label"><MenuIcon :item-id="item.id" :icon="item.icon" :size="15" />{{ item.label }}</span>
 
             <span class="menu-hint">
               {{ item.hint }}

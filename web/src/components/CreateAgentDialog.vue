@@ -1,5 +1,6 @@
 <script setup>
 import { nextTick, ref } from 'vue'
+import AgentAvatar from './AgentAvatar.vue'
 import AppIcon from './AppIcon.vue'
 import McpBindings from './McpBindings.vue'
 import { createAgent } from '@/stores/app.js'
@@ -65,7 +66,7 @@ defineExpose({ open })
   >
     <form v-if="opened" :aria-busy="busy" @submit.prevent="submit">
       <header>
-        <span class="title-icon" aria-hidden="true"><AppIcon name="sparkle" :size="18" filled /></span>
+        <AgentAvatar :size="32" />
         <div class="title-copy">
           <h2 id="create-agent-title">新建智能体应用</h2>
           <p id="create-agent-description">为智能体命名，并按需绑定连接器。</p>
@@ -128,16 +129,6 @@ header {
   flex: 0 0 auto;
   padding: 15px 14px 15px 18px;
   border-bottom: 1px solid var(--border);
-}
-.title-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--brand-accent) 12%, transparent);
-  color: var(--brand-accent);
 }
 .title-copy {
   flex: 1;
