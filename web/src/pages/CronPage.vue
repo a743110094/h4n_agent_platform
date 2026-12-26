@@ -125,7 +125,7 @@ onMounted(() => refreshCrons())
         </section>
 
         <div class="toolbar">
-          <label class="search">
+          <label class="search" data-control-boundary>
             <AppIcon name="search" :size="16" />
             <input v-model="query" type="search" aria-label="搜索定时任务" placeholder="搜索任务名或内容" />
           </label>
