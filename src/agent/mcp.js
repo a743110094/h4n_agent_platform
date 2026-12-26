@@ -154,7 +154,13 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
   }
   if (!fresh || fresh === token) return response
   try { await response.body?.cancel?.() } catch { /* 旧响应已无用，取消失败不影响重试 */ }
-  const retried = await fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+  let retried
+  try {
+    retried = await fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+  } catch {
+    // 二次请求网络错误不能覆盖第一次 401 —— 那才是认证问题的原始证据
+    return response
+  }
   if (retried.ok) return retried
   // 二次失败只附加上下文，不让它覆盖第一次 401（那才是认证问题的原始证据）
   try { await retried.body?.cancel?.() } catch { /* 忽略 */ }

@@ -1105,7 +1105,11 @@ export function createServer({
 
     // 登出：清掉该用户留存的 IdP 令牌（自动授权凭证），前端随后清本地会话
     if (req.method === 'POST' && url.pathname === '/v1/auth/logout') {
-      await mcp?.tokenBroker?.clearUserTokens?.(subject.username)
+      try {
+        await mcp?.tokenBroker?.clearUserTokens?.(subject.username)
+      } catch {
+        throw Errors.upstream('服务端登出清理失败，请重试')
+      }
       return sendJson(res, 200, { ok: true })
     }
 

@@ -137,18 +137,21 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     let saved
     try { saved = JSON.parse(box.open(record.sealed)) } catch (error) {
       logger?.warn?.('OIDC 令牌记录无法解密，自动授权暂不可用', { username, err: error?.message })
-      // 多半是密钥轮换/配置漂移；旧记录已不可用，清掉避免永久残留
-      await clearUserTokens(username)
+      // 多半是密钥轮换/配置漂移；只删除自己读到的那一版，别误删并发写入的新记录
+      await casTake(username, record.sealed)
+      invalidate(username)
       return null
     }
     if (!saved || typeof saved !== 'object') return null
     if (saved.keyId !== keyId) {
-      await clearUserTokens(username)
+      await casTake(username, record.sealed)
+      invalidate(username)
       return null
     }
     // 长期无请求 / 已失效的凭证：读到时清理，避免 refresh token 永久残留
     if (Number(saved.updatedAt) && now() - Number(saved.updatedAt) > MAX_AGE_MS) {
-      await clearUserTokens(username)
+      await casTake(username, record.sealed)
+      invalidate(username)
       return null
     }
     // 换了 IdP / 换了 client 之后旧令牌不再是这个用户的身份凭证
@@ -203,9 +206,8 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
   async function clearUserTokens(username) {
     generations.set(username, generationOf(username) + 1)
     invalidate(username)
-    try { await mapFor(username).take(KEY) } catch (error) {
-      logger?.warn?.('清理 OIDC 令牌失败', { username, err: error?.message })
-    }
+    // 登出/禁用是显式的用户级操作，允许无条件删除；失败必须抛给调用方处理
+    await mapFor(username).take(KEY)
   }
 
   /** 周期清理长期未更新的记录；由 broker 创建时挂一个 6h unref 定时器 */
@@ -219,10 +221,17 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         const record = await mapFor(username).get(KEY)
         if (!record?.sealed) continue
         let saved
-        try { saved = JSON.parse(box.open(record.sealed)) } catch { continue }
-        if (Number(saved?.updatedAt) && now() - Number(saved.updatedAt) > MAX_AGE_MS) {
-          await clearUserTokens(username)
+        try {
+          saved = JSON.parse(box.open(record.sealed))
+        } catch {
+          // 解密失败的记录（旧密钥/坏数据）只条件删除自己读到的那一版
+          await casTake(username, record.sealed)
+          invalidate(username)
           removed += 1
+          continue
+        }
+        if (Number(saved?.updatedAt) && now() - Number(saved.updatedAt) > MAX_AGE_MS) {
+          if (await casTake(username, record.sealed)) { invalidate(username); removed += 1 }
         }
       } catch { /* 单个用户清理失败不影响其余用户 */ }
     }
@@ -230,6 +239,8 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
   }
   const pruneTimer = setInterval(() => { pruneExpired().catch(() => {}) }, PRUNE_INTERVAL_MS)
   pruneTimer.unref?.()
+  // 启动后立刻清一轮，不必等第一个 6h 周期
+  pruneExpired().catch(() => {})
 
   async function refreshStored(username, stored, cfg, guard) {
     try {

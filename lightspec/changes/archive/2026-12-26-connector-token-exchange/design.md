@@ -44,6 +44,8 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - 令牌记录带 keyId；密钥轮换后旧记录读到时清理，专用密钥来源可在诊断中区分。
 - 落库更新/删除走 payload CAS；config epoch 与用户 generation 保证配置切换、禁用、登出后在途 refresh 不写回。
 - 服务端提供 `POST /v1/auth/logout` 清理 IdP 令牌，broker 每 6h 清理 30 天未更新记录。
+- 内部清理（keyId/过期/解密失败/prune）一律条件删除自己读到的版本；只有登出/禁用允许无条件清理且失败向上抛出。
+- 真实 Postgres 双连接 CAS 回归由 `MCP_PG_INTEGRATION=1` 开启，使用独立容器，不读取外部数据库地址。
 
 回落：
 

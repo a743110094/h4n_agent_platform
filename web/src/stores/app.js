@@ -494,9 +494,13 @@ export async function resendActivationCode(username) {
   }
 }
 
-export function logout() {
-  // 先让服务端清理 IdP 令牌（用当前登录态发请求），再清本地会话
-  api.logout().catch(() => {})
+export async function logout() {
+  // 先让服务端清理 IdP 令牌（用当前登录态发请求）；失败要明确告知，不能静默当成已登出
+  try {
+    await api.logout()
+  } catch (error) {
+    showBanner(`服务端登出清理失败：${error?.message || '请稍后重试'}`)
+  }
   resetModelIdentity()
   setAuthToken('')
   state.user = null
