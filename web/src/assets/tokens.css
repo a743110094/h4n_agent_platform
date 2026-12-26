@@ -30,8 +30,10 @@
   --warning: #a16207;
 
   /* ── 品牌 ── */
-  --brand-accent: #4f46e5;
-  --brand-mark: "✦";
+  --brand-accent: #735dd1;
+  --brand-accent-2: #3f7fba;
+  --brand-node: #f3b96a;
+  --avatar-radius: 8px;
 
   /* ── 排版 ── */
   --app-font: "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, -apple-system,
@@ -84,7 +86,9 @@
   --success: #4ade80;
   --warning: #fbbf24;
 
-  --brand-accent: #818cf8;
+  --brand-accent: #8f7deb;
+  --brand-accent-2: #4a86bd;
+  --brand-node: #f3c37a;
 
   color-scheme: dark;
 }
