@@ -7,14 +7,18 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 服务端数据流：
 
 1. OIDC 回调：`handleCallback` 在验签后一并返回 `access_token` / `refresh_token` / 过期时间；
-   `server.js` 把令牌按 username 加密存入 `oidc-tokens` 集合（`secret-box`，`LLM_CONFIG_SECRET`）。
+   `server.js` 仅在交换开关开启且加密密钥可用时，把令牌按 username 加密存入 `oidc-tokens`
+   集合（`secret-box`，`LLM_CONFIG_SECRET`）；缺密钥时 fail closed，不写明文。
 2. 连接器令牌 broker（`src/mcp/token-exchange.js`）：
    - 读用户令牌；access_token 过期则用 refresh_token 走 refresh 授权，更新存储；
    - 用 `genericGrantRequest`（`openid-client` 原生支持 `urn:ietf:params:oauth:grant-type:token-exchange`）
      向 Keycloak 换目标 audience 令牌，携带 `subject_token`、`subject_token_type`、
      `requested_token_type`、`audience`、可选 `scope`；
    - 交换结果只放进程内缓存（含过期时间，提前 30s 视为过期），不落库、不出进程；
-   - `invalidate(username)` 清缓存，下次请求重新换。
+   - 同一用户的并发未命中走 single-flight；refresh `invalid_grant` 时先重读存储
+     兼容其他副本已轮换的新 refresh token，否则清理该用户记录并回落；
+   - `invalidate(username)` 清缓存，下次请求重新换；`clearUserTokens(username)`
+     在账号禁用等终态清理加密记录。
 3. MCP 运行时（`src/agent/mcp.js`）：`createTransport` 的 fetch 包装在每次请求前注入
    `Authorization: Bearer <交换令牌>`：
    - 连接器已配置静态 `Authorization` 或 `x-api-key` 时不注入、不覆盖；
@@ -30,8 +34,10 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 安全：
 
 - IdP/连接器令牌只存在服务端加密存储和进程内存；接口、SSE、日志、前端一律不出现令牌。
+- 加密密钥未配置时交换功能整体禁用（`enabled=false`），绝不退化成 `plain:` 明文落库。
 - 换取令牌短 TTL 且限定 audience，过期即重换；401 即视为失效。
 - 存储按 username 分区，不同用户之间互不可见（沿用 `storage.mapFor` 隔离）。
+- 共享 audience 只适用于同一信任域内的连接器；需要更强隔离时给高风险连接器单独拆 audience/client。
 
 回落：
 

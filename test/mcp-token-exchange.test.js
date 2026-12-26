@@ -150,7 +150,7 @@ test('开关关闭时不交换；交换失败抛错且不缓存坏结果', async
     : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
 
   const disabled = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: false, audience: 'mcp-connectors' } } }), storage: memoryStorage(), logger: silent })
-  await disabled.saveUserTokens('alice', { accessToken: 'user-access', expiresAt: Date.now() + 300_000 })
+  assert.equal(await disabled.saveUserTokens('alice', { accessToken: 'user-access', expiresAt: Date.now() + 300_000 }), false)
   assert.equal(disabled.enabled(), false)
   assert.equal(await disabled.accessToken('alice'), '')
   assert.equal(calls.length, 0)
@@ -162,4 +162,61 @@ test('开关关闭时不交换；交换失败抛错且不缓存坏结果', async
   fail = false
   assert.equal(await broker.accessToken('alice'), 'connector-token')
   assert.equal(calls.length, 2)
+})
+
+test('没有加密密钥时 fail closed：不保存、不交换', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  const calls = stubKeycloak(t, () => Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const warnings = []
+  const broker = createConnectorTokenBroker({
+    config: config({ llm: { configSecret: '' } }), storage,
+    logger: { warn: (...args) => warnings.push(args) },
+  })
+  assert.equal(broker.enabled(), false)
+  assert.equal(await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 }), false)
+  assert.equal(storage.maps.has('oidc-tokens\0alice'), false)
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(calls.length, 0)
+  assert.ok(warnings.some(([message]) => /LLM_CONFIG_SECRET/.test(message)))
+})
+
+test('同一用户并发未命中只交换一次（single-flight）', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let count = 0
+  const calls = stubKeycloak(t, () => Response.json({ access_token: `connector-${++count}`, token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 })
+
+  const [first, second] = await Promise.all([broker.accessToken('alice'), broker.accessToken('alice')])
+  assert.equal(first, 'connector-1')
+  assert.equal(second, 'connector-1')
+  assert.equal(calls.length, 1)
+})
+
+test('refresh_token 被撤销（invalid_grant）时清理记录并回落', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let refreshCalls = 0
+  const calls = stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') {
+      refreshCalls++
+      return Response.json({ error: 'invalid_grant', error_description: 'Token is not active' }, { status: 400 })
+    }
+    return Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'stale-refresh', expiresAt: Date.now() - 1000 })
+
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(refreshCalls, 1)
+  assert.equal(calls.length, 1)
+  // 终态记录已删除，后续请求不再打 IdP
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(refreshCalls, 1)
 })

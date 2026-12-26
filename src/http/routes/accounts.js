@@ -715,6 +715,8 @@ export function createAccountRoutes({
             throw Errors.badRequest('不能禁用自己 —— 那样就再没人能把它打开了')
           }
           updated = await users.setDisabled({ username: target, disabled: body.disabled, actor: await operator() })
+          // 账号被禁用时同时清掉该用户的 IdP 令牌，避免重新启用后复用旧凭证
+          if (body.disabled) await mcp?.tokenBroker?.clearUserTokens?.(target)
         }
         if (typeof body.role === 'string') {
           if (target === subject.username && body.role !== 'admin') {

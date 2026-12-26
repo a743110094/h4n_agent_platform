@@ -53,7 +53,8 @@ async function getConfig({ issuer, clientId, clientSecret }) {
   const key = `${issuer}|${clientId}|${clientSecret ? 's' : ''}`
   const cache = discoveryCache
   if (cache.has(key)) return cache.get(key)
-  const config = await oidc.discovery(new URL(issuer), clientId, clientSecret || undefined)
+  // 10s 上限：IdP discovery/token 端点卡住时不能把 MCP 请求和对话无限拖住
+  const config = await oidc.discovery(new URL(issuer), clientId, clientSecret || undefined, undefined, { timeout: 10 })
   oidc.enableNonRepudiationChecks(config)
   cache.set(key, config)
   return config

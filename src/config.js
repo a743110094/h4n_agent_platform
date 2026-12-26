@@ -927,8 +927,16 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
     errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
   }
-  if (config.mcp.tokenExchange?.enabled && !String(config.mcp.tokenExchange.audience || '').trim()) {
-    errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须设置 MCP_TOKEN_EXCHANGE_AUDIENCE')
+  if (config.mcp.tokenExchange?.enabled) {
+    if (config.auth.oidc?.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 OIDC 登录')
+    if (!String(config.auth.oidc?.issuer || '').trim() || !String(config.auth.oidc?.clientId || '').trim()) {
+      errors.push('开启连接器令牌交换前必须配置 OIDC issuer 与 client_id')
+    }
+    const audience = String(config.mcp.tokenExchange.audience || '').trim()
+    if (!audience) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须设置 MCP_TOKEN_EXCHANGE_AUDIENCE')
+    else if (!/^[A-Za-z0-9._:-]{1,128}$/.test(audience)) errors.push('MCP_TOKEN_EXCHANGE_AUDIENCE 只能包含字母、数字、点、下划线、冒号、连字符')
+    const scope = String(config.mcp.tokenExchange.scope || '').trim()
+    if (scope && !/^[A-Za-z0-9._:/-]+(?: [A-Za-z0-9._:/-]+)*$/.test(scope)) errors.push('MCP_TOKEN_EXCHANGE_SCOPE 格式不合法')
   }
 
   }

@@ -590,7 +590,7 @@ export function createServer({
           const state = await users.authState(resolved.username, { issuer: info.claims.iss, sub: info.sub })
           if (!state || state.disabled) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
           // 保存 IdP 令牌，供服务端换取连接器令牌（自动授权）。失败不影响登录本身。
-          if (info.tokens?.accessToken || info.tokens?.refreshToken) {
+          if (mcp?.tokenBroker?.enabled?.() && (info.tokens?.accessToken || info.tokens?.refreshToken)) {
             try {
               await mcp?.tokenBroker?.saveUserTokens?.(resolved.username, info.tokens)
             } catch (error) {

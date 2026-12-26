@@ -1,11 +1,19 @@
 ## ADDED Requirements
 
 ### Requirement: OIDC 登录令牌留存供连接器交换
-系统 SHALL 在 OIDC 回调验签通过后，把该用户的 IdP 令牌按用户隔离加密留存，仅用于服务端换取连接器令牌；令牌 MUST NOT 下发浏览器或写入日志。
+系统 SHALL 仅在连接器令牌自动交换开启、OIDC 登录验签通过且令牌加密密钥可用时，把该用户的 IdP 令牌按用户隔离加密留存，仅用于服务端换取连接器令牌；令牌 MUST NOT 下发浏览器或写入日志，MUST NOT 以明文形式落库。
 
 #### Scenario: 回调成功保存令牌
-- **WHEN** OIDC 回调验签通过且 IdP 返回 `access_token` / `refresh_token`
-- **THEN** 服务端按 username 加密存储令牌与过期时间，登录流程照常签发内部 JWT 并重定向
+- **WHEN** 连接器令牌交换已开启、OIDC 回调验签通过，且 IdP 返回 `access_token` / `refresh_token`
+- **THEN** 服务端按 username 用可用密钥加密存储令牌与过期时间，登录流程照常签发内部 JWT 并重定向
+
+#### Scenario: 交换未开启
+- **WHEN** 连接器令牌自动交换关闭
+- **THEN** 登录不保存任何 IdP 令牌，行为与改动前一致
+
+#### Scenario: 加密密钥不可用
+- **WHEN** 未配置令牌加密密钥（`LLM_CONFIG_SECRET` 为空）
+- **THEN** 跳过令牌留存并记录不含令牌内容的告警，不写入明文，登录照常成功
 
 #### Scenario: IdP 未返回 refresh_token
 - **WHEN** IdP 只返回 access_token（未配 `offline_access` 等）

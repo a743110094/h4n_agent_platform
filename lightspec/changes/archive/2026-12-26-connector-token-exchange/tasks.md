@@ -12,3 +12,11 @@
 - [x] 3.1 新增 `test/mcp-token-exchange.test.js`：交换请求参数、缓存、过期 refresh、失效重换、无令牌回落。
 - [x] 3.2 扩展 `test/oidc-provider.test.js`（回调返回令牌）与 `test/mcp-runtime.test.js`（注入/不覆盖静态凭据/交换失败回落）。
 - [x] 3.3 运行相关 `node --test`、`npm run lint` 与 `lightspec validate connector-token-exchange --strict`。
+
+## 4. 评审修复（PR #75）
+- [x] 4.1 无 `LLM_CONFIG_SECRET` 时 fail closed：不保存 IdP 令牌、不启用交换，禁止 `plain:` 明文落库。
+- [x] 4.2 交换开关默认关闭时不收集 IdP 令牌；`saveUserTokens` 仅在开关、OIDC、密钥全部就绪时写入。
+- [x] 4.3 同一用户并发未命中 single-flight；refresh `invalid_grant` 重读轮换后的记录，终态则清理存储并回落。
+- [x] 4.4 缓存键加入 issuer/client；配置校验要求 OIDC 开启及 issuer/client 就绪，并校验 audience/scope 格式。
+- [x] 4.5 IdP discovery/token 请求 10s 超时；账号禁用时清理该用户 IdP 令牌。
+- [x] 4.6 合并最新 develop 并解决 `auth-oidc` 规格冲突，重跑 `lightspec validate --all --strict`。
