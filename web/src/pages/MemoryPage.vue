@@ -170,7 +170,7 @@ watch(() => [state.projectId, state.activeKey], () => loadAllMemory(true))
         <p class="scope-hint">{{ current.hint }}</p>
 
         <div class="toolbar">
-          <label class="search">
+          <label class="search" data-control-boundary>
             <AppIcon name="search" :size="16" />
             <input v-model="query" type="search" aria-label="搜索记忆" placeholder="搜索这一层的记忆" />
           </label>

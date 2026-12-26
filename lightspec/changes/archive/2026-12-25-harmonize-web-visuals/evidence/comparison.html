@@ -62,7 +62,7 @@
   <header>
     <h1>视觉修正前后对比合集</h1>
     <span>同一夹具 · 同一角色 · 同一状态 · 同一视口 · 同一主题</span>
-    <strong>原始视觉专项 12 / 12 · PR 评审修复 3 / 3</strong>
+    <strong>原始视觉专项 12 / 12 · PR 复核 3 个自动回归</strong>
   </header>
   <nav aria-label="问题索引">
     <a href="#vh-001">VH-001</a><a href="#vh-002">VH-002</a><a href="#vh-003">VH-003</a>
@@ -71,10 +71,13 @@
     <a href="#vh-010">VH-010</a><a href="#vh-011">VH-011</a>
   </nav>
   <main>
+    <section class="issue">
+      <p class="result">2026-12-26 follow-up 更正：VH-005 的七页搜索容器、hover 和 muted 背景由 <a href="../../../update-visual-control-coverage/comparison.md">follow-up 对比合集</a> 补齐后才最终关闭；390px 自动验收已改为真实 CDP viewport。</p>
+    </section>
     <section class="issue narrow" id="vh-001">
       <div class="issue-head"><h2>VH-001 · 登录后作品库与市场保持完整操作</h2><span class="badge p1">P1</span></div>
       <p class="meta">/artifacts、登录后的 /market · 390×844 · 浅色</p>
-      <p class="result">验收：头部稳定两行；标题与数量不竖折；documentWidth = 390；主操作完整可见。</p>
+      <p class="result">验收：头部稳定两行；标题与数量不竖折；follow-up 已用真实 CDP viewport 断言 innerWidth = 390、documentWidth &lt;= 390；主操作完整可见。</p>
       <div class="pair"><h3>作品库</h3><div class="compare">
         <figure><figcaption>修正前</figcaption><img src="before/VH-001-artifacts.png" alt="作品库修正前"></figure>
         <figure><figcaption>修正后</figcaption><img src="after/VH-001-artifacts.png" alt="作品库修正后"></figure>
@@ -135,7 +138,7 @@
     <section class="issue" id="vh-008">
       <div class="issue-head"><h2>VH-008 · 分组规则不再形成两块全宽阅读墙</h2><span class="badge">P2</span></div>
       <p class="meta">/admin/groups · 1440×900 · 浅色</p>
-      <p class="result">验收：两块提示合并为一个受宽度约束的规则区，信息范围不变。</p>
+      <p class="result">验收：两块提示合并为一个受宽度约束的规则区；follow-up 恢复“每人各有 100 万”和“与用量页表格一致”。</p>
       <div class="compare"><figure><figcaption>修正前</figcaption><img src="before/VH-008-groups-guide.png" alt="分组说明修正前"></figure><figure><figcaption>修正后</figcaption><img src="after/VH-008-groups-guide.png" alt="分组说明修正后"></figure></div>
     </section>
 

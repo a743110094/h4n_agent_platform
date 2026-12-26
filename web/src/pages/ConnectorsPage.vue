@@ -267,7 +267,7 @@ function toggleAdded(item) {
           <template v-if="!standalonePreview">
             <p v-if="!state.features.mcp" class="empty">此部署已关闭 MCP 运行时，无法发现连接器，智能体应用也不会调用连接器。</p>
             <template v-else>
-              <div class="toolbar"><strong>可用连接器 · {{ catalog.length }}</strong><label class="search"><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器" placeholder="搜索连接器" /></label><button class="ghost-btn" :disabled="loading" @click="reload++">刷新</button></div>
+              <div class="toolbar"><strong>可用连接器 · {{ catalog.length }}</strong><label class="search" data-control-boundary><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器" placeholder="搜索连接器" /></label><button class="ghost-btn" :disabled="loading" @click="reload++">刷新</button></div>
               <p v-if="authMessage" role="status">{{ authMessage }}</p>
               <p v-if="loading" role="status">正在加载目录…</p>
               <p v-else-if="catalogError" role="alert">目录加载失败：{{ catalogError }}</p>
@@ -291,7 +291,7 @@ function toggleAdded(item) {
               <button type="button" :aria-pressed="view === 'market'" @click="showCollection('market')"><AppIcon name="store" :size="16" />连接器市场 <span>{{ market.length }}</span></button>
               <button type="button" :aria-pressed="view === 'mine'" @click="showCollection('mine')"><AppIcon name="plug" :size="16" />我的连接 <span>{{ mine.length }}</span></button>
             </div>
-            <label class="search"><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器或系统" placeholder="搜索连接器或系统" /></label>
+            <label class="search" data-control-boundary><AppIcon name="search" :size="16" /><input v-model="query" type="search" aria-label="搜索连接器或系统" placeholder="搜索连接器或系统" /></label>
           </div>
 
           <div class="filters" aria-label="按系统类型筛选" role="group">

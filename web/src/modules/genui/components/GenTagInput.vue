@@ -53,7 +53,7 @@ function onBlur() {
 
 <template>
   <GenField :for-id="inputId" :label="label" :required="required" :description="description" :error="error">
-    <div class="gen-tags" :aria-invalid="error ? 'true' : undefined">
+    <div class="gen-tags" data-control-boundary :aria-invalid="error ? 'true' : undefined">
       <span v-for="(item, index) in value" :key="`${item}-${index}`" class="gen-tag">
         <span>{{ item }}</span>
         <button type="button" class="chip-x" :aria-label="`移除 ${item}`" @click="remove(index)">×</button>
