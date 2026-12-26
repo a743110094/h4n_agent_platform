@@ -647,6 +647,85 @@ test('visual audit: artifact empty copy does not expose Markdown syntax', option
   document.body.dataset.result = 'passed'
 `, 500))
 
+test('visual review: invalid GenUI inputs keep their error border', options, () => checkView(`
+  import { createApp, h, nextTick } from 'vue'
+  import { StateProvider } from '@json-render/vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import '/src/modules/genui/genui.css'
+  import GenInput from '/src/modules/genui/components/GenInput.vue'
+
+  createApp({
+    render: () => h(StateProvider, { initialState: {} }, {
+      default: () => h('div', [
+        h(GenInput, { label: '正常字段', value: 'ok', binding: 'known' }),
+        h(GenInput, { label: '错误字段', error: '必须填写', binding: 'missing' }),
+      ]),
+    }),
+  }).mount('#app')
+  await nextTick(); await nextTick()
+  const inputs = document.querySelectorAll('.gen-input')
+  if (inputs.length !== 2) throw Error('GenUI fields did not render')
+  const normal = getComputedStyle(inputs[0]).borderTopColor
+  const invalid = getComputedStyle(inputs[1]).borderTopColor
+  if (inputs[1].getAttribute('aria-invalid') !== 'true') throw Error('invalid field lost its ARIA state')
+  if (invalid === normal) throw Error('invalid border was overwritten by the neutral control border')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual review: cron empty action respects a disabled cron capability', options, () => checkView(`
+  import { createApp } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import CronPage from '/src/pages/CronPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, features: { cron: false },
+    crons: [], cronsLoading: false, cronNote: '', cronNoteWarn: false,
+  })
+  createApp(CronPage).mount('#app')
+  await waitFor(() => document.querySelector('.cron .empty'), 'cron empty state did not render')
+  const action = Array.from(document.querySelectorAll('button')).find(button => button.textContent.includes('新建定时任务'))
+  if (!action) throw Error('cron empty action did not render')
+  if (!action.disabled) throw Error('cron empty action is enabled while the capability is off')
+  document.body.dataset.result = 'passed'
+`, 500))
+
+test('visual review: narrow audit details wrap long field values', options, () => checkView(`
+  import { createApp, nextTick } from 'vue'
+  import '/src/assets/tokens.css'
+  import '/src/assets/base.css'
+  import AdminPage from '/src/pages/AdminPage.vue'
+  import { state } from '/src/stores/app.js'
+
+  const before = { description: 'a'.repeat(260) }
+  const after = { description: 'b'.repeat(260) }
+  Object.assign(state, {
+    authReady: true, booted: true, needLogin: false, account: { username: 'admin', role: 'admin' }, features: {},
+    adminTab: 'audit', adminAuditMode: 'operations',
+    adminAuditLoaded: { operations: true, taskRuns: false, settings: false },
+    adminAuditLoading: { operations: false, taskRuns: false, settings: false },
+    adminAuditTotal: { operations: 1, taskRuns: 0, settings: 0 },
+    adminAuditItems: {
+      operations: [{ id: 'op-1', createdAt: '2026-12-26T00:00:00Z', operatorName: '管理员', action: 'role_change', objectType: 'account_role', objectName: '测试账号', result: 'success' }],
+      taskRuns: [], settings: [],
+    },
+    adminAuditOpen: 'operations:op-1',
+    adminAuditDetail: { operations: { 'op-1': { before, after } }, taskRuns: {}, settings: {} },
+  })
+  document.querySelector('#app').style.width = '390px'
+  createApp(AdminPage).mount('#app')
+  await nextTick(); await nextTick()
+  const cell = Array.from(document.querySelectorAll('.audit-diff td')).find(item => item.textContent.includes('aaaaaaaa'))
+  if (!cell) throw Error('expanded audit diff did not render')
+  const range = document.createRange()
+  range.selectNodeContents(cell)
+  const tops = new Set(Array.from(range.getClientRects()).filter(rect => rect.width > 1).map(rect => Math.round(rect.top)))
+  if (tops.size < 2) throw Error('long audit detail stayed on one line at 390px')
+  document.body.dataset.result = 'passed'
+`, 500))
+
 async function checkView(fixture, width = 800, virtualTimeBudget = 10000) {
   const { createServer } = await import(pathToFileURL(requireWeb.resolve('vite')).href)
   const profile = await mkdtemp(path.join(os.tmpdir(), 'web-ui-'))

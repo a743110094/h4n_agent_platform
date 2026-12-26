@@ -39,11 +39,11 @@ select {
 
 /*
   普通分隔线保持低对比；只增强用户需要识别边界的表单控件。
-  排除焦点态和禁用态，组件仍可分别表达 focus 与 disabled。
+  排除焦点、hover、错误和禁用态，组件仍可分别表达这些语义。
 */
-input:not([type="checkbox"]):not([type="radio"]):not(:focus):not(:disabled),
-select:not(:focus):not(:disabled),
-textarea:not(:focus):not(:disabled) {
+input:not([type="checkbox"]):not([type="radio"]):not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled),
+select:not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled),
+textarea:not(:focus):not(:hover):not([aria-invalid="true"]):not(:disabled) {
   border-color: var(--control-border) !important;
 }
 

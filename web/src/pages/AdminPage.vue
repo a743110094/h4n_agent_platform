@@ -3211,8 +3211,8 @@ function partialNote(row) {
   .users.usage {
     min-width: 680px;
   }
-  .users th,
-  .users td {
+  .users:not(.audit-diff) th,
+  .users:not(.audit-diff) > tbody > tr:not(.audit-detail-row) > td {
     white-space: nowrap;
   }
   .acts {
