@@ -33,4 +33,4 @@
 - [x] 5.2 使用项目 Chromium 运行完整 `test/web-ui-regression.test.js` 和 `web/test/card-grid-layout.test.js`，确认所有声明视口与 `innerWidth` 一致。
 - [x] 5.3 重新采集修正前后合集，核对页面、角色、数据夹具、主题、状态、viewport 与测量条件一致。
 - [x] 5.4 运行 `lightspec validate update-visual-control-coverage --strict --no-interactive`、全量 LightSpec 校验和 `git diff --check`。
-- [ ] 5.5 审核差异只包含本提案范围，提交修复 PR 到 `develop`，附上前后合集、归档更正和完整验证结果。
+- [x] 5.5 审核差异只包含本提案范围，提交修复 PR 到 `develop`，附上前后合集、归档更正和完整验证结果。[PR #77](https://github.com/a743110094/h4n_agent_platform/pull/77)
