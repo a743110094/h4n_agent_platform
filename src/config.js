@@ -77,7 +77,16 @@ const num = (value, fallback) => {
 }
 const bool = (value, fallback = false) => {
   if (value === undefined || value === '') return fallback
-  return value === '1' || String(value).toLowerCase() === 'true'
+  // 与系统设置的 parseBool 保持同一口径，避免 MCP_TOKEN_EXCHANGE_ENABLED=yes/on 被静默当成 false
+  return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase())
+}
+/** 只给新开关用：非法值在启动时直接报错，不静默当成 false */
+const strictBool = (value, fallback, name) => {
+  if (value === undefined || value === '') return fallback
+  const raw = String(value).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(raw)) return true
+  if (['0', 'false', 'no', 'off'].includes(raw)) return false
+  throw new Error(`${name} 只能是 true/false（也接受 1/0、yes/no、on/off），当前 ${value}`)
 }
 const str = (value, fallback = '') => String(value ?? fallback).trim()
 const list = (value) => str(value).split(':').map((v) => v.trim()).filter(Boolean)
@@ -524,6 +533,22 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
       oauthCallbackUrl: str(env.MCP_OAUTH_CALLBACK_URL, 'https://agent-test.emxee.vip/v1/mcp/oauth/callback'),
       oauthClientId: str(env.MCP_OAUTH_CLIENT_ID, 'emxee-connector-client'),
       oauthClientName: str(env.MCP_OAUTH_CLIENT_NAME, 'AgentPod'),
+      /**
+       * 连接器令牌自动交换（RFC 8693）：用 OIDC 登录留存的用户令牌向 Keycloak 换
+       * 目标 audience 的短时令牌，运行时直接注入连接器请求，用户无需手动点授权。
+       * 关闭/失败时回落到现有 MCP OAuth 流程。
+       */
+      tokenExchange: {
+        enabled: strictBool(env.MCP_TOKEN_EXCHANGE_ENABLED, false, 'MCP_TOKEN_EXCHANGE_ENABLED'),
+        audience: str(env.MCP_TOKEN_EXCHANGE_AUDIENCE, ''),
+        scope: str(env.MCP_TOKEN_EXCHANGE_SCOPE, ''),
+        /** 逗号分隔的 connector code；* = 全部，空 = 禁用。连接器级 opt-in，降低共享 audience 的重放面 */
+        servers: csvExact(env.MCP_TOKEN_EXCHANGE_SERVERS),
+        /** 专用加密密钥；未配置时回落到 LLM_CONFIG_SECRET（启动时告警） */
+        secret: str(env.MCP_TOKEN_SECRET, ''),
+        /** IdP 无 revocation endpoint 时是否允许只删本地记录（默认否，避免“假登出”） */
+        allowLocalLogout: strictBool(env.MCP_TOKEN_ALLOW_LOCAL_LOGOUT, false, 'MCP_TOKEN_ALLOW_LOCAL_LOGOUT'),
+      },
     },
 
     cron: {
@@ -917,7 +942,28 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
     errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
   }
+  }
 
+  /**
+   * 连接器令牌交换的交叉校验必须对“系统设置热更新”同样生效，
+   * 所以放在 deploymentOnly 分支之外，不随部署期校验一起跳过。
+   */
+  if (config.mcp.tokenExchange?.enabled) {
+    if (config.mcp.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 MCP_ENABLED')
+    if (config.auth.oidc?.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 OIDC 登录')
+    if (!String(config.auth.oidc?.issuer || '').trim() || !String(config.auth.oidc?.clientId || '').trim()) {
+      errors.push('开启连接器令牌交换前必须配置 OIDC issuer 与 client_id')
+    }
+    const audience = String(config.mcp.tokenExchange.audience || '').trim()
+    if (!audience) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须设置 MCP_TOKEN_EXCHANGE_AUDIENCE')
+    else if (!/^[A-Za-z0-9._:-]{1,128}$/.test(audience)) errors.push('MCP_TOKEN_EXCHANGE_AUDIENCE 只能包含字母、数字、点、下划线、冒号、连字符')
+    const scope = String(config.mcp.tokenExchange.scope || '').trim()
+    if (scope && !/^[A-Za-z0-9._:/-]+(?: [A-Za-z0-9._:/-]+)*$/.test(scope)) errors.push('MCP_TOKEN_EXCHANGE_SCOPE 格式不合法')
+    const servers = Array.isArray(config.mcp.tokenExchange.servers) ? config.mcp.tokenExchange.servers : []
+    if (!servers.length) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须配置 MCP_TOKEN_EXCHANGE_SERVERS（* 表示全部连接器）')
+    else if (servers.some(server => server !== '*' && !/^[a-z0-9_]{1,40}$/.test(String(server)))) {
+      errors.push('MCP_TOKEN_EXCHANGE_SERVERS 只能包含 * 或 1–40 位小写字母、数字、下划线')
+    }
   }
 
   if (config.userWorkspace.root && !path.isAbsolute(config.userWorkspace.root)) {

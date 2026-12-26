@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createMcpOAuthStore } from '../src/mcp/oauth-store.js'
 import { createServer } from '../src/http/server.js'
+import { createConnectorTokenBroker } from '../src/mcp/token-exchange.js'
+import { clearDiscoveryCache } from '../src/identity/oidc.js'
 
 const endpoint = 'https://docs.example.com/mcp'
 
@@ -52,6 +54,13 @@ test('MCP OAuth authorize checks catalog access and callback uses the configured
   const calls = []
   const mcp = {
     enabled: true,
+    tokenBroker: {
+      fail: false, cleared: [],
+      async clearUserTokens(username) {
+        if (this.fail) throw new Error('revocation unavailable')
+        this.cleared.push(username)
+      },
+    },
     async loadForRun({ ids }) { return ids[0] === 'allowed' ? { docs: { url: endpoint } } : {} },
     oauth: {
       callbackUrl: config.mcp.oauthCallbackUrl,
@@ -94,4 +103,60 @@ test('MCP OAuth authorize checks catalog access and callback uses the configured
   res = await fetch(`${origin}/custom/callback?error=access_denied&state=state1234567890123456`, { redirect: 'manual' })
   assert.equal(res.status, 302)
   assert.equal(res.headers.get('location'), '/connectors?mcp_oauth=error')
+
+  res = await fetch(`${origin}/v1/auth/logout`, { method: 'POST', headers: { 'x-username': 'alice' } })
+  assert.equal(res.status, 200)
+  assert.deepEqual(mcp.tokenBroker.cleared, ['alice'])
+  mcp.tokenBroker.fail = true
+  res = await fetch(`${origin}/v1/auth/logout`, { method: 'POST', headers: { 'x-username': 'alice' } })
+  assert.equal(res.status, 502)
+})
+
+test('HTTP logout returns 502 and keeps the record when revocation is impossible, 200 when expired', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  const issuer = 'https://kc.logout.invalid/realms/main'
+  const realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    if (String(target).startsWith('http://127.0.0.1:')) return realFetch(target, init)
+    if (String(target) === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/keys` })
+    }
+    throw new Error(`unexpected provider request: ${target}`)
+  })
+  const storage = memoryStorage()
+  const brokerConfig = {
+    llm: { configSecret: 'logout-test-secret' },
+    auth: { mode: 'dev', oidc: { enabled: true, issuer, clientId: 'agentpod', clientSecret: 'secret', redirectUri: 'https://app.invalid/v1/auth/oidc/callback' } },
+    mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: false } },
+  }
+  const broker = createConnectorTokenBroker({ config: brokerConfig, storage, logger: { info() {}, warn() {}, error() {} } })
+  const mcp = {
+    enabled: true,
+    tokenBroker: broker,
+    oauth: { callbackUrl: 'https://example.test/custom/callback', challenges: new Map(), async begin() {}, async complete() {} },
+    async loadForRun() { return {} },
+  }
+  const config = { ...brokerConfig, limits: { bodyLimitBytes: 65536 }, bridge: {} }
+  const logger = { child() { return this }, info() {}, error() {}, warn() {}, debug() {} }
+  const app = createServer({
+    config, mcp, logger,
+    users: { get: async () => ({ role: 'user' }) },
+    runService: { snapshot: () => ({ activeRuns: 0 }) },
+    identity: { resolve: async req => ({ username: req.headers['x-username'] || 'alice' }) },
+  })
+  await app.listen(0)
+  t.after(() => app.close({ timeoutMs: 500 }))
+  const origin = `http://127.0.0.1:${app.server.address().port}`
+  const logout = () => fetch(`${origin}/v1/auth/logout`, { method: 'POST', headers: { 'x-username': 'alice' } })
+
+  await broker.saveUserTokens('alice', { accessToken: 'valid', expiresAt: Date.now() + 300_000 })
+  let res = await logout()
+  assert.equal(res.status, 502)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+
+  await broker.saveUserTokens('alice', { accessToken: 'expired', expiresAt: Date.now() - 1000 })
+  res = await logout()
+  assert.equal(res.status, 200)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
 })

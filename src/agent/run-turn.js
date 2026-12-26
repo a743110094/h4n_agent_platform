@@ -225,6 +225,7 @@ export async function runTurn({
   mcpOnly = false,
   mcpAllowedUrls = [],
   mcpOAuth = null,
+  mcpTokenBroker = null,
   mcpStartupWaitMs,
   logger = console,
 }) {
@@ -375,6 +376,7 @@ export async function runTurn({
       runId,
       mcpServers,
       oauth: mcpOAuth,
+      tokenBroker: mcpTokenBroker,
       username,
       agentDir,
       startupWaitMs: mcpStartupWaitMs,
