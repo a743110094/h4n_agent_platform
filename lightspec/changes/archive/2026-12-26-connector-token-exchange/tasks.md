@@ -20,3 +20,8 @@
 - [x] 4.4 缓存键加入 issuer/client；配置校验要求 OIDC 开启及 issuer/client 就绪，并校验 audience/scope 格式。
 - [x] 4.5 IdP discovery/token 请求 10s 超时；账号禁用时清理该用户 IdP 令牌。
 - [x] 4.6 合并最新 develop 并解决 `auth-oidc` 规格冲突，重跑 `lightspec validate --all --strict`。
+- [x] 4.7 IdP 临时失败负缓存（30s），避免每个 MCP 请求都等满超时。
+- [x] 4.8 配置热切换清空进程内缓存；连接器级 `mcp.token_exchange.servers` opt-in allowlist。
+- [x] 4.9 新增可选 `MCP_TOKEN_SECRET` 专用密钥（未配置时回落 `LLM_CONFIG_SECRET` 并告警）。
+- [x] 4.10 refresh 结果保存前重读存储，发现他副本已轮换则采用新值，避免覆盖。
+- [x] 4.11 `tools/call` 与流式请求体收到 401 不自动重试，保留原始 401 交给上层 OAuth challenge。

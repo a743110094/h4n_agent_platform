@@ -77,7 +77,8 @@ const num = (value, fallback) => {
 }
 const bool = (value, fallback = false) => {
   if (value === undefined || value === '') return fallback
-  return value === '1' || String(value).toLowerCase() === 'true'
+  // 与系统设置的 parseBool 保持同一口径，避免 MCP_TOKEN_EXCHANGE_ENABLED=yes/on 被静默当成 false
+  return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase())
 }
 const str = (value, fallback = '') => String(value ?? fallback).trim()
 const list = (value) => str(value).split(':').map((v) => v.trim()).filter(Boolean)
@@ -533,6 +534,10 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
         enabled: bool(env.MCP_TOKEN_EXCHANGE_ENABLED, false),
         audience: str(env.MCP_TOKEN_EXCHANGE_AUDIENCE, ''),
         scope: str(env.MCP_TOKEN_EXCHANGE_SCOPE, ''),
+        /** 逗号分隔的 connector code；空 = 全部连接器。连接器级 opt-in，降低共享 audience 的重放面 */
+        servers: csvExact(env.MCP_TOKEN_EXCHANGE_SERVERS),
+        /** 专用加密密钥；未配置时回落到 LLM_CONFIG_SECRET（启动时告警） */
+        secret: str(env.MCP_TOKEN_SECRET, ''),
       },
     },
 

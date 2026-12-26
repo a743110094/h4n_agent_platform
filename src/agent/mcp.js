@@ -115,9 +115,19 @@ function requestWithToken(init, approvedHeaders, token) {
  * 连接器请求的 fetch 包装：没有静态凭据时自动带上 RFC 8693 交换来的短时令牌。
  * 交换未开启/用户没令牌/交换失败一律落回原路径（现有 MCP OAuth），不阻断这一轮。
  */
-export async function fetchWithConnectorToken(url, init, { approved, tokenBroker, username, runId, logger }) {
+/** 401 自动重试只对可安全重放的请求生效：流式请求体与 tools/call 一律交给上层处理 */
+function replayableRequest(init) {
+  if (typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream) return false
+  if (typeof init?.body === 'string') {
+    try { if (JSON.parse(init.body)?.method === 'tools/call') return false } catch { /* 非 JSON 请求体按可重放处理 */ }
+  }
+  return true
+}
+
+export async function fetchWithConnectorToken(url, init, { approved, tokenBroker, server, username, runId, logger }) {
   const input = init ?? {}
-  if (hasCredentialHeader(approved.headers) || hasCredentialHeader(input.headers) || tokenBroker?.enabled?.() !== true) {
+  if (hasCredentialHeader(approved.headers) || hasCredentialHeader(input.headers)
+    || tokenBroker?.enabled?.() !== true || tokenBroker?.allows?.(server) === false) {
     return fetchMcpResponse(url, input, logger, runId)
   }
   let token = ''
@@ -131,8 +141,8 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
   const base = { ...input, redirect: 'error' }
   const response = await fetchMcpResponse(url, requestWithToken(base, approved.headers, token), logger, runId)
   if (response.status !== 401) return response
-  // 流式请求体无法重放；仍交给上层按现有 OAuth challenge 流程处理
-  if (typeof ReadableStream !== 'undefined' && input.body instanceof ReadableStream) return response
+  // 非安全/不可重放请求（如 tools/call、流式体）保留原始 401，交给上层 OAuth challenge 流程
+  if (!replayableRequest(input)) return response
 
   tokenBroker.invalidate?.(username)
   let fresh = ''
@@ -173,7 +183,7 @@ export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth
         authProvider: oauth?.provider({ username, server: name, serverUrl: approved.url, onChallenge(challenge) { oauth.challenges.set(`${username}:${name}`, challenge) } }),
         fetch(url, init) {
           if (String(url) !== approved.url) throw new Error('Unapproved MCP request')
-          return fetchWithConnectorToken(url, init, { approved, tokenBroker, username, runId, logger })
+          return fetchWithConnectorToken(url, init, { approved, tokenBroker, server: name, username, runId, logger })
         },
       })
     },

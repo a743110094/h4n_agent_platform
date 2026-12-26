@@ -28,6 +28,10 @@ const EXPIRY_SKEW_MS = 30_000
 /** IdP 没给 expires_in 时给一个保守的缓存时间，到点重换 */
 const FALLBACK_TTL_MS = 60_000
 const MAX_BYTES = 64 * 1024
+/** 超过这个时间没有更新过，视为过期凭证，读到时顺手清理 */
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+/** IdP 临时失败后的负缓存，避免每个 MCP 请求都重新等一轮超时 */
+const NEGATIVE_TTL_MS = 30_000
 
 /** 终态授权错误：refresh token 被撤销/轮换后旧值已不可恢复，继续重试只会打爆 IdP */
 function terminalGrantError(error) {
@@ -36,11 +40,16 @@ function terminalGrantError(error) {
 
 export function createConnectorTokenBroker({ config, storage, logger = console, now = Date.now }) {
   requireStorage(storage, '连接器令牌交换')
-  const box = createSecretBox({ passphrase: config?.llm?.configSecret || '' })
+  const dedicatedSecret = String(config?.mcp?.tokenExchange?.secret || '').trim()
+  const box = createSecretBox({ passphrase: dedicatedSecret || config?.llm?.configSecret || '' })
   const cache = new Map()
   const inflight = new Map()
+  const negative = new Map()
   let warnedNoSecret = false
+  if (!dedicatedSecret && box.enabled) logger?.warn?.('MCP_TOKEN_SECRET 未配置，OIDC 令牌沿用 LLM_CONFIG_SECRET 加密')
   const current = () => config?.runtime?.configSnapshot?.() ?? config
+  // 配置热切换（关闭/开启、换 issuer/client/audience）时清空所有进程内缓存
+  config?.runtime?.subscribe?.(() => { cache.clear(); inflight.clear(); negative.clear() })
 
   function settings() {
     const cfg = current()
@@ -54,6 +63,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       enabled: exchange.enabled === true && oidc.enabled === true && box.enabled
         && Boolean(audience) && Boolean(issuer && clientId),
       audience, scope, issuer, clientId,
+      servers: Array.isArray(exchange.servers) ? exchange.servers : [],
       clientSecret: String(oidc.clientSecret || ''),
     }
   }
@@ -79,6 +89,11 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       return null
     }
     if (!saved || typeof saved !== 'object') return null
+    // 长期无请求 / 已失效的凭证：读到时清理，避免 refresh token 永久残留
+    if (Number(saved.updatedAt) && now() - Number(saved.updatedAt) > MAX_AGE_MS) {
+      await clearUserTokens(username)
+      return null
+    }
     // 换了 IdP / 换了 client 之后旧令牌不再是这个用户的身份凭证
     if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) return null
     return {
@@ -113,6 +128,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       refreshToken: typeof tokens.refreshToken === 'string' ? tokens.refreshToken : '',
       expiresAt: Number(tokens.expiresAt) || 0,
       scope: typeof tokens.scope === 'string' ? tokens.scope : '',
+      updatedAt: typeof tokens.updatedAt === 'number' ? tokens.updatedAt : now(),
     }
     const sealed = box.seal(JSON.stringify(record))
     if (!sealed.startsWith('gcm1:')) throw new Error('OIDC 令牌必须加密保存')
@@ -132,6 +148,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
   function invalidate(username) {
     const prefix = `${username}|`
     for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key)
+    for (const key of negative.keys()) if (key.startsWith(prefix)) negative.delete(key)
   }
 
   /**
@@ -145,11 +162,15 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         refreshToken: stored.refreshToken,
       })
       if (!refreshed.accessToken) return null
+      // 另一个副本可能已经轮换成功：只认存储里更新后的 refresh token，绝不覆盖
+      const latest = await loadUserTokens(username, cfg)
+      if (latest?.refreshToken && latest.refreshToken !== stored.refreshToken) return latest
       const next = {
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken || stored.refreshToken,
         expiresAt: refreshed.expiresAt,
         scope: refreshed.scope || stored.scope,
+        updatedAt: now(),
       }
       try { await saveUserTokens(username, next) } catch (error) {
         logger?.warn?.('OIDC 令牌续期后保存失败', { username, err: error?.message })
@@ -159,6 +180,9 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       if (!terminalGrantError(error)) throw error
       const latest = await loadUserTokens(username, cfg)
       if (latest?.refreshToken && latest.refreshToken !== stored.refreshToken) return latest
+      // 清理前再确认一次：TOCTOU 窗口里他副本刚写入的新 token 不能被误删
+      const confirmed = await loadUserTokens(username, cfg)
+      if (confirmed?.refreshToken && confirmed.refreshToken !== stored.refreshToken) return confirmed
       await clearUserTokens(username)
       return null
     }
@@ -192,6 +216,12 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     saveUserTokens,
     clearUserTokens,
 
+    /** 连接器级 opt-in：配置了 allowlist 时只对列出的 connector 注入令牌 */
+    allows(server) {
+      const servers = settings().servers
+      return servers.length === 0 || servers.includes(server)
+    },
+
     /**
      * 取该用户当前可用的连接器令牌；拿不到返回空串（调用方回落现有流程）。
      * 同一用户的并发未命中走 single-flight，避免多个请求同时旋转 refresh token。
@@ -202,18 +232,29 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       const key = cacheKey(username, cfg)
       const hit = cache.get(key)
       if (hit && hit.expiresAt - EXPIRY_SKEW_MS > now()) return hit.token
+      if (Number(negative.get(key)) > now()) return ''
       const pending = inflight.get(key)
       if (pending) return pending
 
       const task = (async () => {
-        const stored = await loadUserTokens(username, cfg)
-        if (!stored) return ''
         try {
-          return await exchangeForUser(username, cfg, stored)
+          const stored = await loadUserTokens(username, cfg)
+          if (!stored) return ''
+          try {
+            const token = await exchangeForUser(username, cfg, stored)
+            if (token) negative.delete(key)
+            return token
+          } catch (error) {
+            // subject token 可能被上游撤销（仍显示未过期）：强制 refresh 后再试一次
+            if (!terminalGrantError(error)) throw error
+            const token = await exchangeForUser(username, cfg, stored, { forceRefresh: true })
+            if (token) negative.delete(key)
+            return token
+          }
         } catch (error) {
-          // subject token 可能被上游撤销（仍显示未过期）：强制 refresh 后再试一次
-          if (!terminalGrantError(error)) throw error
-          return exchangeForUser(username, cfg, stored, { forceRefresh: true })
+          // IdP 临时故障/超时：短时间内快速回落，别让每个 MCP 请求都等满超时
+          negative.set(key, now() + NEGATIVE_TTL_MS)
+          throw error
         }
       })()
       inflight.set(key, task)

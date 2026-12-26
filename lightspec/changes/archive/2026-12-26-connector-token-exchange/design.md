@@ -38,6 +38,9 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - 换取令牌短 TTL 且限定 audience，过期即重换；401 即视为失效。
 - 存储按 username 分区，不同用户之间互不可见（沿用 `storage.mapFor` 隔离）。
 - 共享 audience 只适用于同一信任域内的连接器；需要更强隔离时给高风险连接器单独拆 audience/client。
+- 可用 `mcp.token_exchange.servers` 做连接器级 opt-in；未配置时才对全部无静态凭据连接器生效。
+- 建议配置 `MCP_TOKEN_SECRET` 作为专用加密密钥；未配置时回落 `LLM_CONFIG_SECRET` 并告警。
+- IdP 临时故障进入 30s 负缓存，避免每个 MCP 请求重复等待超时；配置热切换清空进程内缓存。
 
 回落：
 

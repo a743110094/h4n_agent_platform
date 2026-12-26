@@ -72,6 +72,19 @@ test('connector token injection: bearer, static credentials, 401 retry, exchange
   const fallback = await fetchWithConnectorToken(url, { method: 'POST', body: '{}' }, { approved: {}, tokenBroker: failing, username: 'alice', runId: 'r1', logger })
   assert.equal(fallback.status, 200)
   assert.equal(seen.at(-1).auth, null)
+
+  // 连接器不在 opt-in allowlist：不注入
+  const blocked = { enabled: () => true, allows: () => false, async accessToken() { throw new Error('should not run') }, invalidate() {} }
+  await fetchWithConnectorToken(url, { method: 'POST', body: '{}' }, { approved: {}, tokenBroker: blocked, server: 'docs', username: 'alice', runId: 'r1', logger })
+  assert.equal(seen.at(-1).auth, null)
+
+  // tools/call 有副作用：401 不自动重试，保留原始 401 交给上层
+  statuses = [401, 200]
+  const toolRetry = broker()
+  const toolBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  const tool401 = await fetchWithConnectorToken(url, { method: 'POST', body: toolBody }, { approved: {}, tokenBroker: toolRetry, server: 'docs', username: 'alice', runId: 'r1', logger })
+  assert.equal(tool401.status, 401)
+  assert.equal(toolRetry.n, 1)
 })
 
 test('MCP-only policy covers the market alias and the source without affecting unrelated agents', () => {

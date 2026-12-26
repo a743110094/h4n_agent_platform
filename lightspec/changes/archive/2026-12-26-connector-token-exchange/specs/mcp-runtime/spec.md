@@ -11,6 +11,10 @@
 - **WHEN** 连接器配置了静态 `Authorization` 或 `x-api-key` 头
 - **THEN** 不进行令牌交换、不覆盖原有请求头
 
+#### Scenario: 连接器级 opt-in
+- **WHEN** 配置了 `mcp.token_exchange.servers` allowlist 且当前连接器不在其中
+- **THEN** 不注入交换令牌，行为与未开启令牌交换一致
+
 #### Scenario: 交换不可用时回落
 - **WHEN** 令牌交换关闭、用户没有可用 IdP 令牌或交换请求失败
 - **THEN** 不注入令牌、不阻断本轮，沿用现有 MCP OAuth 流程

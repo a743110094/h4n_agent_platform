@@ -160,7 +160,27 @@ test('开关关闭时不交换；交换失败抛错且不缓存坏结果', async
   await assert.rejects(broker.accessToken('alice'), error => error?.error === 'access_denied')
   assert.equal(calls.length, 1)
   fail = false
+  broker.invalidate('alice')
   assert.equal(await broker.accessToken('alice'), 'connector-token')
+  assert.equal(calls.length, 2)
+})
+
+test('IdP 临时失败有负缓存，短时间内的后续请求快速回落', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  const calls = stubKeycloak(t, () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000 })
+
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(calls.length, 1)
+  // 负缓存窗口内不再打 IdP
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(calls.length, 1)
+  clock += 31_000
+  await assert.rejects(broker.accessToken('alice'))
   assert.equal(calls.length, 2)
 })
 
