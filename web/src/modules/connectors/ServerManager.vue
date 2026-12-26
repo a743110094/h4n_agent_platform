@@ -99,7 +99,13 @@ async function removeMcp(name) {
           <div class="create-row"><label class="wide">描述<input v-model="mcpDraft.description" /></label><label>暴露方式<select v-model="mcpDraft.exposure"><option :value="undefined">默认（direct）</option><option v-for="mode in ['direct','deferred','codemode','codemode-deferred','hidden']" :key="mode">{{ mode }}</option></select></label><label class="narrow">超时（秒）<input v-model.number="mcpDraft.timeout" type="number" min="1" max="600" /></label></div>
           <div class="create-row"><label v-for="field in mcpDraft.headerFields" :key="field.key">{{ field.key }}<input v-model="field.value" type="password" autocomplete="new-password" spellcheck="false" /></label></div>
           <p><small>保持掩码可保留原凭据；清空可移除。更换端点时须重新填写凭据。</small></p>
-          <div class="create-foot"><label class="switch"><input v-model="mcpDraft.enabled" type="checkbox" />启用服务器</label><button type="button" class="ghost-btn" :disabled="mcpBusy" @click="mcpDraft = null">取消</button><button class="primary-btn" type="submit" :disabled="mcpBusy">保存</button></div>
+          <div class="create-foot">
+            <label class="switch"><input v-model="mcpDraft.enabled" type="checkbox" />启用服务器</label>
+            <div class="form-actions">
+              <button type="button" class="ghost-btn" :disabled="mcpBusy" @click="mcpDraft = null">取消</button>
+              <button class="primary-btn" type="submit" :disabled="mcpBusy">保存</button>
+            </div>
+          </div>
         </form>
         <div v-if="mcpDoc && Object.keys(mcpDoc.mcpServers).length" class="mcp-list">
           <table class="users"><thead><tr><th>名称 / 代码</th><th>可见性 / 所有者</th><th>状态</th><th class="acts-col">操作</th></tr></thead>

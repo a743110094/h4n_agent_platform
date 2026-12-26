@@ -1805,20 +1805,22 @@ function partialNote(row) {
 
       <!-- ══════════ 分组 ══════════ -->
       <template v-else-if="state.adminTab === 'groups'">
-        <p class="note">
-          分组决定<strong>一个人能用哪些模型</strong>、<strong>能用多少 token</strong>。它不是角色（能不能管别人那是「账号」页的管理员开关），
-          也不是隔离边界 —— 会话、作品、记忆一直是按账号隔离的，与分组无关。
-          没有分组的人能用的是那些<strong>没有限制可用范围</strong>的模型，且不受额度限制。
-        </p>
         <!--
           这两句要写在页面上，不能只写在代码注释里 —— 它们是管理员**填之前**
           就必须知道的事，填完再从别处发现"原来是每人一份"就晚了。
         -->
-        <p class="note">
-          两个额度都是<strong>按人算</strong>的：填 100 万的意思是"组里每个人各有 100 万"，不是全组共用。
-          口径是<strong>输入 + 输出</strong>（不含缓存读入），与「用量」页那张表一致；
-          总额度<strong>永不重置</strong>，每日额度按 {{ state.adminQuotaTimezone || 'Asia/Shanghai' }} 的零点归零。留空或 0 = 不限。
-        </p>
+        <div class="note group-guide">
+          <ul>
+            <li>
+              <strong>分组只决定模型范围与额度</strong>，不改变管理员角色，也不是账号隔离边界；
+              无分组使用不限范围的模型，且不受额度限制。
+            </li>
+            <li>
+              <strong>额度按人计算</strong>，口径为输入 + 输出（不含缓存读入），总额度永不重置；
+              每日额度按 {{ state.adminQuotaTimezone || 'Asia/Shanghai' }} 的零点归零。留空或 0 表示不限。
+            </li>
+          </ul>
+        </div>
 
         <form v-if="state.adminGroupEditing === 'new'" class="create" @submit.prevent="onSubmitGroup">
           <div class="create-row">
@@ -2459,6 +2461,18 @@ function partialNote(row) {
 .note.warn {
   border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
   color: var(--warning);
+}
+.group-guide {
+  width: min(1080px, 100%);
+}
+.group-guide ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.25em;
+}
+.group-guide li {
+  padding-left: 2px;
 }
 
 /* ── 新建表单 ── */
@@ -3294,9 +3308,13 @@ function partialNote(row) {
 .menu-foot {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   max-width: 820px;
   margin-top: 14px;
+}
+.menu-foot .hint {
+  flex: 1 1 220px;
 }
 
 /*
@@ -3341,7 +3359,32 @@ function partialNote(row) {
   }
   .head-right .search { flex: 1 1 100%; }
   .head-right .ranges { flex: 0 0 auto; }
-  .ad-body { padding: 16px; }
+  .ad-body {
+    padding: 16px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  /*
+    数据表在手机宽度保留各列的真实含义，让横向滚动承担溢出；
+    不再通过压缩列宽把名称、说明和操作逐字竖排。
+  */
+  .users {
+    min-width: 760px;
+  }
+  .users.accounts,
+  .users.audit-table {
+    min-width: 960px;
+  }
+  .users.groups {
+    min-width: 820px;
+  }
+  .users.usage {
+    min-width: 680px;
+  }
+  .users:not(.audit-diff) th,
+  .users:not(.audit-diff) > tbody > tr:not(.audit-detail-row) > td {
+    white-space: nowrap;
+  }
   .acts {
     flex-wrap: wrap;
   }
