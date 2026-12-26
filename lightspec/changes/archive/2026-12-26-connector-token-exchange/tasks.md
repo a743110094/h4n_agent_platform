@@ -62,3 +62,6 @@
 - [x] 4.46 clearUserTokens/prune 对可解密但 keyId 不匹配的记录复检并隔离保留。
 - [x] 4.47 补 access-only 已过期删除、未过期 502 保留、local-only 删除测试。
 - [x] 4.48 补 prune issuer/client 不匹配隔离保留测试；修正任务历史旧文案。
+- [x] 4.49 confirmedExpired 改为严格过期；补 near-expiry 保留与真正过期删除测试。
+- [x] 4.50 补真实 broker + HTTP `/v1/auth/logout` 的 502 保留记录 / 200 删除记录端到端测试。
+- [x] 4.51 补 quarantine/prune 告警脱敏断言（不含 token、密文或 sealed payload）。

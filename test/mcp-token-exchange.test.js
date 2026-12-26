@@ -345,6 +345,50 @@ test('prune 跳过 issuer/client 不匹配的记录', async () => {
   assert.ok(warnings.some(([message, meta]) => /issuer\/client/.test(message) && meta?.username === 'alice'))
 })
 
+test('near-expiry 不能被当成已确认过期：保留记录并报错，真正过期后才删除', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  stubKeycloak(t, () => Response.json({ access_token: 'unused', token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: false } } }), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'about-to-expire', expiresAt: Date.now() + 5_000 })
+  await assert.rejects(broker.clearUserTokens('alice'), /revocation endpoint/)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+
+  await broker.saveUserTokens('alice', { accessToken: 'expired', expiresAt: Date.now() - 1000 })
+  await broker.clearUserTokens('alice')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('prune 对 near-expiry 记录保留，只有严格过期才删除', async () => {
+  const storage = memoryStorage()
+  const warnings = []
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: { warn: (...args) => warnings.push(args) } })
+  const stale = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await broker.saveUserTokens('alice', { accessToken: 'near', expiresAt: Date.now() + 5_000, updatedAt: stale })
+  assert.equal(await broker.pruneExpired(), 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+  const serialized = JSON.stringify(warnings)
+  assert.doesNotMatch(serialized, /gcm1:|accessToken|refreshToken|sealed/)
+})
+
+test('quarantine 告警不包含令牌或密文', async () => {
+  const storage = memoryStorage()
+  const box = createSecretBox({ passphrase: 'test-secret' })
+  const sealed = box.seal(JSON.stringify({
+    keyId: 'stale-key', issuer, clientId: 'agentpod',
+    accessToken: 'secret-access', refreshToken: 'secret-refresh', expiresAt: Date.now() - 1000, updatedAt: Date.now() - 40 * 24 * 60 * 60 * 1000,
+  }))
+  await storage.mapFor('oidc-tokens', 'alice').put('token', { sealed })
+  const warnings = []
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: { warn: (...args) => warnings.push(args) } })
+  await assert.rejects(broker.clearUserTokens('alice'), /keyId/)
+  await broker.pruneExpired()
+  const serialized = JSON.stringify(warnings)
+  assert.ok(serialized.includes('alice'))
+  assert.doesNotMatch(serialized, /secret-access|secret-refresh|gcm1:|sealed/)
+})
+
 test('force refresh 成功：access 仍有效时也会真正 refresh 并用新 token 交换', async t => {
   clearDiscoveryCache()
   t.after(clearDiscoveryCache)
@@ -496,7 +540,7 @@ test('force refresh 在 refresh 已过期时不会被有效 access 短路', asyn
   const storage = memoryStorage()
   const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
   await broker.saveUserTokens('alice', {
-    accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000, refreshExpiresAt: clock + 1,
+    accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000, refreshExpiresAt: clock - 1000,
   })
   assert.equal(await broker.accessToken('alice'), '')
   assert.equal(refreshCalls, 0)

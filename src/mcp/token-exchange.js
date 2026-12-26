@@ -177,9 +177,10 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
 
   /** access 与 refresh 都已确认过期（或没有 refresh）才允许不撤销直接本地删除 */
   function confirmedExpired(saved) {
-    const accessExpired = Number(saved?.expiresAt) > 0 && Number(saved.expiresAt) - EXPIRY_SKEW_MS <= now()
+    // 这里必须用严格过期：skew 只用于“提前停止使用”，不能当作“已确认过期”去跳过撤销
+    const accessExpired = Number(saved?.expiresAt) > 0 && Number(saved.expiresAt) <= now()
     const refreshExpired = !saved?.refreshToken
-      || (Number(saved?.refreshExpiresAt) > 0 && Number(saved.refreshExpiresAt) - EXPIRY_SKEW_MS <= now())
+      || (Number(saved?.refreshExpiresAt) > 0 && Number(saved.refreshExpiresAt) <= now())
     return accessExpired && refreshExpired
   }
 
@@ -405,7 +406,8 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
 
   async function ensureUserAccessToken(store, username, stored, cfg, guard, { force = false } = {}) {
     const accessUsable = Boolean(stored.accessToken && stored.expiresAt - EXPIRY_SKEW_MS > now())
-    const refreshExpired = Boolean(stored.refreshExpiresAt && stored.refreshExpiresAt - EXPIRY_SKEW_MS <= now())
+    // 严格过期才放弃 refresh；临近过期仍应尝试续期一次
+    const refreshExpired = Boolean(stored.refreshExpiresAt && stored.refreshExpiresAt <= now())
     if (force) {
       // 401 后的强制刷新不能被“access 仍有效”短路；refresh 已过期则只能失败清理
       if (!stored.refreshToken || refreshExpired) {
