@@ -96,7 +96,87 @@ export async function fetchMcpResponse(url, init, logger, runId) {
   return response
 }
 
-export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {
+/** 连接器是否已有静态凭据头（Authorization / X-API-Key）。有就不交换、不覆盖 */
+function hasCredentialHeader(headers) {
+  if (!headers) return false
+  const names = new Headers(headers)
+  return names.has('authorization') || names.has('x-api-key')
+}
+
+/** 合并配置头与本次请求头；缺凭据头时补上交换得到的 Bearer 令牌 */
+function requestWithToken(init, approvedHeaders, token) {
+  const headers = new Headers(approvedHeaders ?? {})
+  if (init.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value))
+  if (!headers.has('authorization') && !headers.has('x-api-key')) headers.set('Authorization', `Bearer ${token}`)
+  return { ...init, headers }
+}
+
+/**
+ * 连接器请求的 fetch 包装：没有静态凭据时自动带上 RFC 8693 交换来的短时令牌。
+ * 交换未开启/用户没令牌/交换失败一律落回原路径（现有 MCP OAuth），不阻断这一轮。
+ */
+/** 401 自动重试只对可安全重放的请求生效：流式请求体与 tools/call 一律交给上层处理 */
+function replayableRequest(init) {
+  if (init?.body === undefined || init?.body === null) return true
+  // 只有明确的只读 JSON-RPC 方法才允许自动重试；其余 body 形状默认不重放
+  if (typeof init.body !== 'string') return false
+  try {
+    return ['initialize', 'ping', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list']
+      .includes(JSON.parse(init.body)?.method)
+  } catch {
+    return false
+  }
+}
+
+export async function fetchWithConnectorToken(url, init, { approved, tokenBroker, server, username, runId, logger }) {
+  const input = init ?? {}
+  if (hasCredentialHeader(approved.headers) || hasCredentialHeader(input.headers)
+    || tokenBroker?.enabled?.() !== true || tokenBroker?.allows?.(server) === false) {
+    return fetchMcpResponse(url, input, logger, runId)
+  }
+  let token = ''
+  try {
+    token = await tokenBroker.accessToken(username)
+  } catch (error) {
+    logger?.warn?.('连接器令牌交换失败，回落到 MCP OAuth', { runId, err: error?.message })
+  }
+  if (!token) return fetchMcpResponse(url, input, logger, runId)
+
+  const base = { ...input, redirect: 'error' }
+  const response = await fetchMcpResponse(url, requestWithToken(base, approved.headers, token), logger, runId)
+  if (response.status !== 401) return response
+  // 无论是否重试，401 都先让缓存失效，避免后续请求继续用同一张过期令牌
+  tokenBroker.invalidate?.(username)
+  // 非安全/不可重放请求（如 tools/call、流式体）保留原始 401，交给上层 OAuth challenge 流程
+  if (!replayableRequest(input)) return response
+
+  let fresh = ''
+  try {
+    fresh = await tokenBroker.accessToken(username)
+  } catch (error) {
+    logger?.warn?.('连接器令牌重换失败', { runId, err: error?.message })
+  }
+  if (!fresh || fresh === token) return response
+  let retried
+  try {
+    retried = await fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+  } catch {
+    // 二次请求网络错误不能覆盖第一次 401 —— 那才是认证问题的原始证据
+    return response
+  }
+  if (retried.ok) {
+    // 只有重试成功才丢弃原始 401 body；失败时要保留它作为完整证据
+    try { await response.body?.cancel?.() } catch { /* 取消失败不影响成功结果 */ }
+    return retried
+  }
+  // 第二次也是 401：说明新令牌同样被拒，立即失效，别让后续请求继续命中
+  if (retried.status === 401) tokenBroker.invalidate?.(username)
+  // 二次失败只附加上下文，不让它覆盖第一次 401（那才是认证问题的原始证据）
+  try { await retried.body?.cancel?.() } catch { /* 忽略 */ }
+  return response
+}
+
+export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, tokenBroker = null, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {
   const servers = toMcpEntries(mcpServers, allowedUrls, logger)
   if (mcpOnly) {
     if (!servers.length || servers.length !== Object.keys(mcpServers).length) {
@@ -123,7 +203,7 @@ export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth
         authProvider: oauth?.provider({ username, server: name, serverUrl: approved.url, onChallenge(challenge) { oauth.challenges.set(`${username}:${name}`, challenge) } }),
         fetch(url, init) {
           if (String(url) !== approved.url) throw new Error('Unapproved MCP request')
-          return fetchMcpResponse(url, init, logger, runId)
+          return fetchWithConnectorToken(url, init, { approved, tokenBroker, server: name, username, runId, logger })
         },
       })
     },

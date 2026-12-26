@@ -590,6 +590,14 @@ export function createServer({
           if (!resolved) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
           const state = await users.authState(resolved.username, { issuer: info.claims.iss, sub: info.sub })
           if (!state || state.disabled) return sendJson(res, 403, { error: 'FORBIDDEN', message: '账号未开通或已禁用' })
+          // 保存 IdP 令牌，供服务端换取连接器令牌（自动授权）。失败不影响登录本身。
+          if (mcp?.tokenBroker?.enabled?.() && (info.tokens?.accessToken || info.tokens?.refreshToken)) {
+            try {
+              await mcp?.tokenBroker?.saveUserTokens?.(resolved.username, info.tokens)
+            } catch (error) {
+              reqLogger.warn('OIDC 令牌保存失败，连接器自动授权暂不可用', { username: resolved.username, err: error?.message })
+            }
+          }
           const oidcTtlSec = config.auth.password.sessionTtlHours * 3600
           const { token, expiresAt } = signToken(resolved.username, identity.passwordSecret, oidcTtlSec, state?.tokenVersion || 0)
           const browser = randomUUID()
@@ -1097,6 +1105,16 @@ export function createServer({
         // 该用户此刻是否在 GenUI 灰度内（前端据此决定是否启用 GenUI 渲染与提交）
         genui: { enabled: genuiEnabledFor(config, subject.username), schemaVersion: GENUI_SCHEMA_VERSION },
       })
+    }
+
+    // 登出：清掉该用户留存的 IdP 令牌（自动授权凭证），前端随后清本地会话
+    if (req.method === 'POST' && url.pathname === '/v1/auth/logout') {
+      try {
+        await mcp?.tokenBroker?.clearUserTokens?.(subject.username)
+      } catch {
+        throw Errors.upstream('服务端登出清理失败，请重试')
+      }
+      return sendJson(res, 200, { ok: true })
     }
 
     /* ─────────────── 侧栏菜单 ─────────────── */
