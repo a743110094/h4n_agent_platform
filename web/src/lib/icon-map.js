@@ -55,7 +55,7 @@ import { X } from 'pulsoicon-vue/icons/x'
 /**
  * 站内语义名 → PulsoIcon。调用方不关心图形的来源和命名差异。
  */
-export const APP_ICON_MAP = Object.freeze({
+const ICONS = {
   chart: ChartBar,
   plus: Plus,
   search: Search,
@@ -109,4 +109,17 @@ export const APP_ICON_MAP = Object.freeze({
   shield: Shield,
   mail: Mail,
   lock: Lock,
-})
+}
+
+export const APP_ICON_FALLBACK = 'file'
+export const APP_ICON_MAP = Object.freeze(Object.assign(Object.create(null), ICONS))
+
+export function resolveAppIcon(name) {
+  const known = typeof name === 'string' && Object.hasOwn(APP_ICON_MAP, name)
+  const resolvedName = known ? name : APP_ICON_FALLBACK
+  return {
+    name: resolvedName,
+    component: APP_ICON_MAP[resolvedName],
+    fallback: !known,
+  }
+}

@@ -7,6 +7,10 @@
 - WHEN 页面请求任意已登记的 AppIcon 语义名
 - THEN 适配层渲染对应的 PulsoIcon 组件并保持原有尺寸和颜色继承。
 
+#### Scenario: 未知图标
+- WHEN 菜单、扩展数据或未来调用方提供未登记、空值或原型链名称
+- THEN 适配层渲染稳定的文件兜底图标且不中断页面子树。
+
 #### Scenario: 图标状态
 - WHEN 图标表示待机、当前项、运行中或成功完成
 - THEN 待机使用 Outline，当前或关键状态使用 Solid，危险状态继续使用既有警示语义。
@@ -48,4 +52,4 @@
 
 #### Scenario: 发行检查
 - WHEN 构建并发布前端
-- THEN 产物包含 PulsoIcon 许可证归属，且品牌标和智能体头像不是 PulsoIcon 图标替代品。
+- THEN 产物包含 PulsoIcon 许可证归属，许可证可通过服务端公开读取，且品牌标和智能体头像不是 PulsoIcon 图标替代品。

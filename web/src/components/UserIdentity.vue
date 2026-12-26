@@ -85,10 +85,15 @@ const identity = computed(() => userIdentityView(props.user, props.fallback))
 }
 .id {
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .stacked .copy {
   flex-direction: column;

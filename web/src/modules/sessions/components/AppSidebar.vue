@@ -1,8 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
-import AgentAvatar from '@/components/AgentAvatar.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
+import MenuIcon from '@/components/MenuIcon.vue'
 import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
@@ -258,8 +258,13 @@ function onDevUsernameChange(event) {
         :aria-current="isMenuActive(item) ? 'page' : undefined"
         @click="openMenuItem(item)"
       >
-        <AgentAvatar v-if="item.id === 'agents'" class="nav-agent" :size="18" />
-        <AppIcon v-else :name="item.icon" :size="16" :solid="isMenuActive(item)" />
+        <MenuIcon
+          class="nav-agent"
+          :item-id="item.id"
+          :icon="item.icon"
+          :size="item.id === 'agents' ? 18 : 16"
+          :solid="isMenuActive(item)"
+        />
         <span class="nav-label">{{ item.label }}</span>
         <span v-if="menuBadge(item) !== null" class="pill">{{ menuBadge(item) }}</span>
       </button>

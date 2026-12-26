@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
-import { readWelcomeDesign, validateWelcomeDesign } from '../shared/welcome-design.js'
+import { readWelcomeDesign, validateWelcomeDesign, welcomeIcons } from '../shared/welcome-design.js'
 import { createAgentStore, VersionConflictError } from '../src/agents/store.js'
 import { createMemoryStorage } from './helpers/memory-storage.js'
 
 const card = { icon: 'tasks', label: '我的待办', description: '查看数量', prompt: '查询我目前的待办数量' }
 const design = { icon: 'sparkle', title: '业务助手', subtitle: '选择要查看的内容', cards: [card] }
 const makeStore = () => createAgentStore({ storage: createMemoryStorage(), config: {} })
+
+test('默认欢迎图标在编辑器中明确表述为智能体', () => {
+  assert.equal(welcomeIcons.sparkle, '智能体')
+})
 
 function testPng(width = 96, raw = Buffer.alloc(96 * 385), extra = '') {
   const chunk = (name, data) => {

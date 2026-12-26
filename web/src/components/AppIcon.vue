@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { APP_ICON_MAP } from '@/lib/icon-map.js'
+import { resolveAppIcon } from '@/lib/icon-map.js'
 
 /**
  * 兼容层：调用方继续使用站内的语义名，实际图形统一来自 PulsoIcon。
@@ -16,9 +16,11 @@ const props = defineProps({
 })
 
 const icon = computed(() => {
-  const component = APP_ICON_MAP[props.name]
-  if (!component) throw new Error(`Unknown AppIcon name: ${props.name}`)
-  return component
+  const resolved = resolveAppIcon(props.name)
+  if (resolved.fallback && import.meta.env.DEV) {
+    console.warn(`Unknown AppIcon name "${props.name}", using "${resolved.name}" fallback`)
+  }
+  return resolved.component
 })
 </script>
 
