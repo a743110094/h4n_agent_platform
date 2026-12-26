@@ -30,7 +30,12 @@ function memoryStorage() {
       async take(id) { const row = rows.get(id); rows.delete(id); return row },
     }
   }
-  return { maps, mapFor, globalMap: collection => mapFor(collection, '') }
+  return {
+    maps, mapFor, globalMap: collection => mapFor(collection, ''),
+    async usernames(collection) {
+      return [...maps.keys()].filter(key => key.startsWith(`${collection}\0`)).map(key => key.split('\0')[1]).filter(Boolean)
+    },
+  }
 }
 
 function stubKeycloak(t, reply) {
@@ -208,6 +213,81 @@ test('密钥轮换后旧记录读不到但被隔离保留', async () => {
   })
   assert.equal(await rotated.accessToken('alice'), '')
   assert.equal(firstStorage.maps.get('oidc-tokens\0alice').has('token'), true)
+})
+
+test('issuer/client 切换后旧记录隔离保留', async () => {
+  const storage = memoryStorage()
+  const first = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await first.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 })
+  const moved = createConnectorTokenBroker({
+    config: config({ auth: { oidc: { enabled: true, issuer: 'https://other.invalid/realms/main', clientId: 'agentpod', clientSecret: 's3cret', redirectUri: 'https://app.example/v1/auth/oidc/callback' } } }),
+    storage, logger: silent,
+  })
+  assert.equal(await moved.accessToken('alice'), '')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+})
+
+test('prune 只删除确认已过期的记录，无法确认过期则保留告警', async () => {
+  const storage = memoryStorage()
+  const warnings = []
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: { warn: (...args) => warnings.push(args) } })
+  const stale = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await broker.saveUserTokens('alice', {
+    accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() + 86_400_000, updatedAt: stale,
+  })
+  await broker.saveUserTokens('bob', {
+    accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() - 1000, updatedAt: stale,
+  })
+  assert.equal(await broker.pruneExpired(), 1)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+  assert.equal(storage.maps.get('oidc-tokens\0bob').has('token'), false)
+  assert.ok(warnings.some(([message, meta]) => /保留无法确认过期/.test(message) && meta?.username === 'alice'))
+})
+
+test('generation 变化会清掉负缓存', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let missingAccessToken = true
+  let exchanges = 0
+  stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') {
+      return missingAccessToken
+        ? Response.json({ refresh_token: 'r2', expires_in: 300 })
+        : Response.json({ access_token: 'user-access-2', refresh_token: 'r2', expires_in: 300, token_type: 'Bearer' })
+    }
+    exchanges += 1
+    return Response.json({ access_token: `connector-${exchanges}`, token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() - 1000 })
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(await broker.accessToken('alice'), '')
+
+  missingAccessToken = false
+  await broker.clearUserTokens('alice')
+  await broker.saveUserTokens('alice', { accessToken: 'user-access-new', refreshToken: 'refresh-new', expiresAt: Date.now() + 300_000 })
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+})
+
+test('config epoch 变化会清掉负缓存', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  const calls = stubKeycloak(t, body => body.grant_type === 'refresh_token'
+    ? Response.json({ refresh_token: 'r2', expires_in: 300 })
+    : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
+  const listeners = []
+  const base = config()
+  base.runtime = { configSnapshot: () => base, subscribe: fn => { listeners.push(fn); return () => {} } }
+  const broker = createConnectorTokenBroker({ config: base, storage: memoryStorage(), logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() - 1000 })
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(calls.length, 1)
+
+  listeners[0]()
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(calls.length, 2)
 })
 
 test('force refresh 成功：access 仍有效时也会真正 refresh 并用新 token 交换', async t => {

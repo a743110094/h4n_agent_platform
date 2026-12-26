@@ -175,6 +175,14 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     return guard.epoch === configEpoch && guard.generation === generationOf(username)
   }
 
+  /** access 与 refresh 都已确认过期（或没有 refresh）才允许不撤销直接本地删除 */
+  function confirmedExpired(saved) {
+    const accessExpired = Number(saved?.expiresAt) > 0 && Number(saved.expiresAt) - EXPIRY_SKEW_MS <= now()
+    const refreshExpired = !saved?.refreshToken
+      || (Number(saved?.refreshExpiresAt) > 0 && Number(saved.refreshExpiresAt) - EXPIRY_SKEW_MS <= now())
+    return accessExpired && refreshExpired
+  }
+
   async function loadUserTokens(store, username, cfg) {
     const record = await store.get(username)
     if (!record || typeof record.sealed !== 'string') return null
@@ -193,13 +201,18 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     }
     const staleAt = Number(saved.updatedAt) || (Number(saved.refreshExpiresAt) || 0) || 0
     if (!staleAt || now() - staleAt > MAX_AGE_MS) {
+      if (!confirmedExpired(saved)) {
+        logger?.warn?.('OIDC 令牌记录已长期未更新但无法确认过期，已隔离保留，需人工撤销', { username })
+        invalidate(username)
+        return null
+      }
       await store.casTake(username, record.sealed)
       invalidate(username)
       return null
     }
     // 换了 IdP / 换了 client 之后旧令牌不再是这个用户的身份凭证
     if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) {
-      await store.casTake(username, record.sealed)
+      logger?.warn?.('OIDC 令牌记录与当前 issuer/client 不匹配，已隔离保留，需人工撤销', { username })
       invalidate(username)
       return null
     }
@@ -281,7 +294,9 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         }
       }
       const revokeToken = saved?.refreshToken || saved?.accessToken || ''
-      if (revokeToken) {
+      if (confirmedExpired(saved)) {
+        // 两端都已过期，远端没有可撤销的有效凭证
+      } else if (revokeToken) {
         if (!cfg.issuer || !cfg.clientId) throw new Error('缺少 OIDC 配置，无法撤销 IdP 令牌')
         if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) {
           throw new Error('OIDC 配置已切换，无法撤销旧签发方的令牌')
@@ -325,7 +340,11 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         }
         const staleAt = Number(saved?.updatedAt) || (Number(saved?.refreshExpiresAt) || 0) || 0
         if (!staleAt || now() - staleAt > MAX_AGE_MS) {
-          if (await store.casTake(username, record.sealed)) { invalidate(username); removed += 1 }
+          if (confirmedExpired(saved)) {
+            if (await store.casTake(username, record.sealed)) { invalidate(username); removed += 1 }
+          } else {
+            logger?.warn?.('OIDC 令牌清理保留无法确认过期的记录，需人工撤销', { username })
+          }
         }
       } catch (error) {
         logger?.warn?.('OIDC 令牌清理失败', { username, err: error?.message })

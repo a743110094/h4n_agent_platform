@@ -41,10 +41,10 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - 可用 `mcp.token_exchange.servers` 做连接器级 opt-in；空=禁用，`*`=全部，具体 code=仅该连接器。
 - 建议配置 `MCP_TOKEN_SECRET` 作为专用加密密钥；未配置时回落 `LLM_CONFIG_SECRET` 并告警。
 - IdP 临时故障进入 30s 负缓存，避免每个 MCP 请求重复等待超时；配置热切换清空进程内缓存。
-- 令牌记录带 keyId；密钥轮换后旧记录读到时清理，专用密钥来源可在诊断中区分。
+- 令牌记录带 keyId；密钥轮换后旧记录隔离保留并告警，专用密钥来源可在诊断中区分。
 - 落库更新/删除走 payload CAS；config epoch 与用户 generation 保证配置切换、禁用、登出后在途 refresh 不写回。
-- 服务端提供 `POST /v1/auth/logout` 清理 IdP 令牌，broker 每 6h 清理 30 天未更新记录。
-- 内部清理（keyId/过期/解密失败/prune）一律条件删除自己读到的版本；只有登出/禁用允许无条件清理且失败向上抛出。
+- 服务端提供 `POST /v1/auth/logout` 清理 IdP 令牌，broker 每 6h 只清理确认已过期的记录；无法确认过期或无法撤销的记录隔离保留。
+- 内部清理只删除“确认已过期”或“已成功撤销”的记录；keyId 不匹配/解密失败/无法确认过期一律隔离保留并告警。
 - 真实 Postgres 双连接 CAS 回归由 `MCP_PG_INTEGRATION=1` 开启，使用独立容器，不读取外部数据库地址。
 - 跨副本 refresh/callback/logout 通过 `pg_advisory_xact_lock(username+issuer+client)` 串行化；CI 的“服务端测试”job 会实际运行该 PostgreSQL 用例。
 - 登出/禁用先走 RFC 7009 revocation 撤销 refresh token，成功后才删除本地记录并推进 generation；失败保留记录并向调用方返回 502。

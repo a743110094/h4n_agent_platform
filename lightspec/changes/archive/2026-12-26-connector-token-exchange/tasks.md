@@ -56,3 +56,6 @@
 - [x] 4.40 补 force refresh 成功路径测试（access 有效、refresh 有效、exchange 首次 invalid_grant）。
 - [x] 4.41 补负缓存后重新登录保存新 token 立即可用测试。
 - [x] 4.42 `.env.example` 与 design 同步每用户单 token、JWT TTL、共享 audience 信任域和跨副本缓存延迟约束。
+- [x] 4.43 issuer/client 不匹配、长期未更新但无法确认过期的记录改为隔离保留并告警；prune 只删除 access+refresh 都确认过期的记录。
+- [x] 4.44 补 issuer 切换保留、prune 保留/删除、generation/epoch 清负缓存测试。
+- [x] 4.45 修正 design 中“密钥轮换清理/prune 一律删除”的旧文案，与新 quarantine 语义一致。
