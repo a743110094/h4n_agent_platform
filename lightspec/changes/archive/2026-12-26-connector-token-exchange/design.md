@@ -60,6 +60,8 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - **共享 audience**：只允许同一信任域的连接器共用；存在高/低信任混合时必须拆独立 audience/client。
 - **local-only 开关**：`MCP_TOKEN_ALLOW_LOCAL_LOGOUT` 只覆盖“IdP 无 revocation endpoint”这一种失败；OIDC 配置缺失或 issuer/client 切换导致无法撤销时仍 fail closed 并保留记录。
 - **解密失败**：logout/禁用读到无法解密的记录时保留记录并返回 502，不执行无条件删除（无法确认远端已撤销）。
+- **密钥轮换/损坏记录**：普通读取与 prune 遇到无法解密或 keyId 不匹配的记录时隔离保留并告警，不静默删除；需要恢复旧密钥或人工撤销。
+- **跨副本缓存延迟**：logout/禁用/新登录只清当前副本的 connector 内存缓存；其他副本最多继续使用已换取的短时 token 到其 TTL 到期，需在运维文档中知悉。
 
 回落：
 

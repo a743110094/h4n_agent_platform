@@ -198,7 +198,7 @@ test('连接器 allowlist：空=禁用，* 或具体 code 才注入', async () =
   assert.equal(all.allows('any-server'), true)
 })
 
-test('密钥轮换后旧记录读不到并被清理', async () => {
+test('密钥轮换后旧记录读不到但被隔离保留', async () => {
   const firstStorage = memoryStorage()
   const first = createConnectorTokenBroker({ config: config(), storage: firstStorage, logger: silent })
   assert.equal(await first.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 }), true)
@@ -207,7 +207,32 @@ test('密钥轮换后旧记录读不到并被清理', async () => {
     config: config({ llm: { configSecret: 'rotated-secret' } }), storage: firstStorage, logger: silent,
   })
   assert.equal(await rotated.accessToken('alice'), '')
-  assert.equal(firstStorage.maps.get('oidc-tokens\0alice').has('token'), false)
+  assert.equal(firstStorage.maps.get('oidc-tokens\0alice').has('token'), true)
+})
+
+test('force refresh 成功：access 仍有效时也会真正 refresh 并用新 token 交换', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let exchangeCalls = 0
+  let refreshCalls = 0
+  stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') {
+      refreshCalls += 1
+      return Response.json({ access_token: 'user-access-2', refresh_token: 'refresh-2', expires_in: 300, token_type: 'Bearer' })
+    }
+    exchangeCalls += 1
+    return exchangeCalls === 1
+      ? Response.json({ error: 'invalid_grant', error_description: 'subject token revoked' }, { status: 400 })
+      : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', {
+    accessToken: 'user-access-1', refreshToken: 'refresh-1', expiresAt: Date.now() + 300_000, refreshExpiresAt: Date.now() + 3_600_000,
+  })
+  assert.equal(await broker.accessToken('alice'), 'connector-token')
+  assert.equal(refreshCalls, 1)
+  assert.equal(exchangeCalls, 2)
 })
 
 test('callback 保存新 IdP token 后清掉旧 connector 缓存', async t => {
@@ -357,6 +382,32 @@ test('refresh 200 但缺 access_token 会进入负缓存', async t => {
   assert.equal(calls.length, 1)
   assert.equal(await broker.accessToken('alice'), '')
   assert.equal(calls.length, 1)
+})
+
+test('负缓存后重新登录保存新 token 会立即可用', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let missingAccessToken = true
+  let exchanges = 0
+  stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') {
+      return missingAccessToken
+        ? Response.json({ refresh_token: 'r2', expires_in: 300 })
+        : Response.json({ access_token: 'user-access-2', refresh_token: 'r2', expires_in: 300, token_type: 'Bearer' })
+    }
+    exchanges += 1
+    return Response.json({ access_token: `connector-${exchanges}`, token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() - 1000 })
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(await broker.accessToken('alice'), '')
+
+  // 重新登录（callback 保存新 token）应清掉 negative，不能等 30s
+  missingAccessToken = false
+  await broker.saveUserTokens('alice', { accessToken: 'user-access-new', refreshToken: 'refresh-new', expiresAt: Date.now() + 300_000 })
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
 })
 
 test('账号清理（generation 变化）后在途 refresh 结果不会写回', async t => {

@@ -180,15 +180,14 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     if (!record || typeof record.sealed !== 'string') return null
     let saved
     try { saved = JSON.parse(box.open(record.sealed)) } catch (error) {
-      logger?.warn?.('OIDC 令牌记录无法解密，自动授权暂不可用', { username, err: error?.message })
-      // 多半是密钥轮换/配置漂移；只删除自己读到的那一版，别误删并发写入的新记录
-      await store.casTake(username, record.sealed)
+      // 密钥轮换/损坏：无法撤销远端 token，隔离保留而不是静默删除
+      logger?.warn?.('OIDC 令牌记录无法解密，已隔离保留，需人工撤销或恢复旧密钥', { username, err: error?.message })
       invalidate(username)
       return null
     }
     if (!saved || typeof saved !== 'object') return null
     if (saved.keyId !== keyId) {
-      await store.casTake(username, record.sealed)
+      logger?.warn?.('OIDC 令牌记录 keyId 与当前密钥不匹配，已隔离保留，需人工撤销或恢复旧密钥', { username })
       invalidate(username)
       return null
     }
@@ -320,7 +319,8 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         try {
           saved = JSON.parse(box.open(record.sealed))
         } catch {
-          if (await store.casTake(username, record.sealed)) { invalidate(username); removed += 1 }
+          // 无法撤销的旧密钥记录不能静默删除；保留下来等人工处理
+          logger?.warn?.('OIDC 令牌清理跳过无法解密的记录，需人工撤销或恢复旧密钥', { username })
           continue
         }
         const staleAt = Number(saved?.updatedAt) || (Number(saved?.refreshExpiresAt) || 0) || 0

@@ -52,3 +52,7 @@
 - [x] 4.36 401 强刷不再被“access 仍有效”短路；refresh 已过期时清理并回落。
 - [x] 4.37 refresh 200 缺 access_token 进入负缓存；补 revocation 500 保留记录、local-only 成功删除测试。
 - [x] 4.38 补 401 二次 500/网络错误时原始 401 body 可读测试。
+- [x] 4.39 普通读取/prune 遇到解密失败或 keyId 不匹配时隔离保留并告警，不静默删除。
+- [x] 4.40 补 force refresh 成功路径测试（access 有效、refresh 有效、exchange 首次 invalid_grant）。
+- [x] 4.41 补负缓存后重新登录保存新 token 立即可用测试。
+- [x] 4.42 `.env.example` 与 design 同步每用户单 token、JWT TTL、共享 audience 信任域和跨副本缓存延迟约束。
