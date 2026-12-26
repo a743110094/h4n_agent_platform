@@ -46,6 +46,10 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - 服务端提供 `POST /v1/auth/logout` 清理 IdP 令牌，broker 每 6h 清理 30 天未更新记录。
 - 内部清理（keyId/过期/解密失败/prune）一律条件删除自己读到的版本；只有登出/禁用允许无条件清理且失败向上抛出。
 - 真实 Postgres 双连接 CAS 回归由 `MCP_PG_INTEGRATION=1` 开启，使用独立容器，不读取外部数据库地址。
+- 跨副本 refresh/callback/logout 通过 `pg_advisory_xact_lock(username+issuer+client)` 串行化；CI 的“服务端测试”job 会实际运行该 PostgreSQL 用例。
+- 登出/禁用先走 RFC 7009 revocation 撤销 refresh token，成功后才删除本地记录并推进 generation；失败保留记录并向调用方返回 502。
+- 系统设置热更新与启动共用同一套 token exchange 交叉校验。
+- 401 自动重试只允许 initialize/ping/list 这类只读 JSON-RPC 方法；二次 401 会再次失效缓存。
 
 回落：
 

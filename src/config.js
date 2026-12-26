@@ -542,7 +542,7 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
         enabled: strictBool(env.MCP_TOKEN_EXCHANGE_ENABLED, false, 'MCP_TOKEN_EXCHANGE_ENABLED'),
         audience: str(env.MCP_TOKEN_EXCHANGE_AUDIENCE, ''),
         scope: str(env.MCP_TOKEN_EXCHANGE_SCOPE, ''),
-        /** 逗号分隔的 connector code；空 = 全部连接器。连接器级 opt-in，降低共享 audience 的重放面 */
+        /** 逗号分隔的 connector code；* = 全部，空 = 禁用。连接器级 opt-in，降低共享 audience 的重放面 */
         servers: csvExact(env.MCP_TOKEN_EXCHANGE_SERVERS),
         /** 专用加密密钥；未配置时回落到 LLM_CONFIG_SECRET（启动时告警） */
         secret: str(env.MCP_TOKEN_SECRET, ''),
@@ -940,6 +940,12 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
     errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
   }
+  }
+
+  /**
+   * 连接器令牌交换的交叉校验必须对“系统设置热更新”同样生效，
+   * 所以放在 deploymentOnly 分支之外，不随部署期校验一起跳过。
+   */
   if (config.mcp.tokenExchange?.enabled) {
     if (config.auth.oidc?.enabled !== true) errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 前必须开启 OIDC 登录')
     if (!String(config.auth.oidc?.issuer || '').trim() || !String(config.auth.oidc?.clientId || '').trim()) {
@@ -955,8 +961,6 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
     else if (servers.some(server => server !== '*' && !/^[a-z0-9_]{1,40}$/.test(String(server)))) {
       errors.push('MCP_TOKEN_EXCHANGE_SERVERS 只能包含 * 或 1–40 位小写字母、数字、下划线')
     }
-  }
-
   }
 
   if (config.userWorkspace.root && !path.isAbsolute(config.userWorkspace.root)) {

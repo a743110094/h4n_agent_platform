@@ -96,6 +96,11 @@ jobs:
       - name: 单元测试
         run: npm test
 
+      # 连接器令牌交换的 CAS/并发行为必须用真实 PostgreSQL 验证；
+      # 这个用例自己起 postgres:16 容器，不读取任何外部数据库地址。
+      - name: 连接器令牌交换 PostgreSQL 集成测试
+        run: MCP_PG_INTEGRATION=1 node --test test/mcp-token-exchange.postgres.integration.test.js
+
   security:
     name: 依赖安全审计
     runs-on: ubuntu-latest

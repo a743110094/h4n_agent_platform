@@ -139,10 +139,12 @@ function tokenBundle(tokens) {
   const accessToken = typeof tokens?.access_token === 'string' ? tokens.access_token : ''
   const refreshToken = typeof tokens?.refresh_token === 'string' ? tokens.refresh_token : ''
   const expiresIn = Number(tokens?.expires_in)
+  const refreshExpiresIn = Number(tokens?.refresh_expires_in)
   return {
     accessToken,
     refreshToken,
     expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : 0,
+    refreshExpiresAt: Number.isFinite(refreshExpiresIn) && refreshExpiresIn > 0 ? Date.now() + refreshExpiresIn * 1000 : 0,
     scope: typeof tokens?.scope === 'string' ? tokens.scope : '',
   }
 }
@@ -174,6 +176,14 @@ export async function exchangeAccessToken({ issuer, clientId, clientSecret, subj
     ...(scope ? { scope } : {}),
   })
   return tokenBundle(tokens)
+}
+
+/** RFC 7009 撤销（Keycloak revocation endpoint）；没有配置撤销端点时返回 false，不视为失败 */
+export async function revokeOidcToken({ issuer, clientId, clientSecret, token, tokenTypeHint = 'refresh_token' }) {
+  const config = await getConfig({ issuer, clientId, clientSecret })
+  if (!config.serverMetadata().revocation_endpoint) return false
+  await oidc.tokenRevocation(config, token, { token_type_hint: tokenTypeHint })
+  return true
 }
 
 /**

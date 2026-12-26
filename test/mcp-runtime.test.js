@@ -61,7 +61,8 @@ test('connector token injection: bearer, static credentials, 401 retry, exchange
   // 401：失效缓存、重换令牌并重试一次
   statuses = [401, 200]
   const retry = broker()
-  const res = await fetchWithConnectorToken(url, { method: 'POST', body: '{}' }, { approved: {}, tokenBroker: retry, username: 'alice', runId: 'r1', logger })
+  const safeBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  const res = await fetchWithConnectorToken(url, { method: 'POST', body: safeBody }, { approved: {}, tokenBroker: retry, username: 'alice', runId: 'r1', logger })
   assert.equal(res.status, 200)
   assert.equal(retry.n, 2)
   assert.equal(retry.invalidated, 1)

@@ -66,7 +66,8 @@ test('token exchange CAS keeps the rotated refresh token across two connections'
   const [tokenA, tokenB] = await Promise.all([brokerA.accessToken('alice'), brokerB.accessToken('alice')])
   assert.equal(tokenA, 'connector-token')
   assert.equal(tokenB, 'connector-token')
-  assert.equal(refreshCalls, 2)
+  // advisory lock 串行化：第二个请求复用第一个刚续期的 access token，不再刷新
+  assert.equal(refreshCalls, 1)
 
   const stored = await storageA.mapFor('oidc-tokens', 'alice').get('token')
   const saved = JSON.parse(createSecretBox({ passphrase: 'pg-integration-secret' }).open(stored.sealed))

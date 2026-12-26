@@ -33,3 +33,9 @@
 - [x] 4.17 服务端登出清理失败返回 502；前端登出等待结果，失败时显示提示而不是静默清本地会话。
 - [x] 4.18 broker 启动即执行一次 prune；401 重试网络异常/二次失败保留原始 401。
 - [x] 4.19 新增真实 Postgres 双连接 CAS 回归（`MCP_PG_INTEGRATION=1` 时运行，默认跳过）。
+- [x] 4.20 跨副本 refresh/callback/logout 使用 PostgreSQL advisory lock 串行化；集成测试本地实测通过并纳入 CI。
+- [x] 4.21 登出/禁用先调用 Keycloak revocation 撤销 refresh token，再删除本地记录；失败保留记录并返回 502。
+- [x] 4.22 前端登出失败把错误交给登录页错误态（不再被 showLogin 清掉的 banner）。
+- [x] 4.23 令牌交换交叉校验移出 deploymentOnly 分支，系统设置热更新同样拦截非法配置。
+- [x] 4.24 401 重试白名单仅限只读 JSON-RPC 方法；二次 401/网络错误保留原始 401 并再次失效缓存。
+- [x] 4.25 保存 refreshExpiresAt；prune 处理缺失 updatedAt、记录失败并带启动抖动。

@@ -117,11 +117,15 @@ function requestWithToken(init, approvedHeaders, token) {
  */
 /** 401 自动重试只对可安全重放的请求生效：流式请求体与 tools/call 一律交给上层处理 */
 function replayableRequest(init) {
-  if (typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream) return false
-  if (typeof init?.body === 'string') {
-    try { if (JSON.parse(init.body)?.method === 'tools/call') return false } catch { /* 非 JSON 请求体按可重放处理 */ }
+  if (init?.body === undefined || init?.body === null) return true
+  // 只有明确的只读 JSON-RPC 方法才允许自动重试；其余 body 形状默认不重放
+  if (typeof init.body !== 'string') return false
+  try {
+    return ['initialize', 'ping', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list']
+      .includes(JSON.parse(init.body)?.method)
+  } catch {
+    return false
   }
-  return true
 }
 
 export async function fetchWithConnectorToken(url, init, { approved, tokenBroker, server, username, runId, logger }) {
@@ -162,6 +166,8 @@ export async function fetchWithConnectorToken(url, init, { approved, tokenBroker
     return response
   }
   if (retried.ok) return retried
+  // 第二次也是 401：说明新令牌同样被拒，立即失效，别让后续请求继续命中
+  if (retried.status === 401) tokenBroker.invalidate?.(username)
   // 二次失败只附加上下文，不让它覆盖第一次 401（那才是认证问题的原始证据）
   try { await retried.body?.cancel?.() } catch { /* 忽略 */ }
   return response
