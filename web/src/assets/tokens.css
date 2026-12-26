@@ -18,6 +18,11 @@
   --muted: #fafafa;
   --muted-foreground: #71717a;
   --border: #e4e4e7;
+  /*
+    交互控件需要靠边界识别自己，不能和普通分隔线共用同一档低对比灰。
+    44% 前景混合在两套主题下都能超过 3:1，同时仍保持克制。
+  */
+  --control-border: #949494;
   --accent: #6366f1;
   --destructive: #b42318;
   --success: #15803d;
@@ -71,6 +76,7 @@
   --muted: #141417;
   --muted-foreground: #a1a1aa;
   --border: #27272b;
+  --control-border: #737375;
   --accent: #818cf8;
   --destructive: #f97066;
   --success: #4ade80;

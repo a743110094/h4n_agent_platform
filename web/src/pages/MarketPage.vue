@@ -475,6 +475,30 @@ function pickAll() {
   }
 }
 @media (max-width: 560px) {
+  .market:not(.standalone) .mk-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+  .market:not(.standalone) .mk-head h1,
+  .market:not(.standalone) .head-count {
+    white-space: nowrap;
+  }
+  .market:not(.standalone) .head-right {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search {
+    flex: 1;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
   .standalone .mk-head {
     flex-wrap: wrap;
     height: auto;
