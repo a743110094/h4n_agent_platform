@@ -284,6 +284,81 @@ test('logout 先撤销 IdP refresh token；无 revocation endpoint 且未允许 
   assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
 })
 
+test('logout 遇到无法解密记录时保留记录并抛错', async () => {
+  const storage = memoryStorage()
+  const first = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await first.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 })
+  const rotated = createConnectorTokenBroker({ config: config({ llm: { configSecret: 'rotated-secret' } }), storage, logger: silent })
+  await assert.rejects(rotated.clearUserTokens('alice'), /无法解密/)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+})
+
+test('revocation 非 2xx 保留记录；MCP_TOKEN_ALLOW_LOCAL_LOGOUT 覆盖无 endpoint 场景', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let revocationAvailable = true
+  t.mock.method(globalThis, 'fetch', async target => {
+    if (String(target) === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({
+        issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: tokenEndpoint, jwks_uri: `${issuer}/keys`,
+        ...(revocationAvailable ? { revocation_endpoint: `${issuer}/revoke` } : {}),
+      })
+    }
+    if (String(target) === `${issuer}/revoke`) return Response.json({ error: 'server_error' }, { status: 500 })
+    throw new Error(`unexpected provider request: ${target}`)
+  })
+  const strict = config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: false } } })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: strict, storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() + 300_000 })
+  await assert.rejects(broker.clearUserTokens('alice'))
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+
+  revocationAvailable = false
+  clearDiscoveryCache()
+  const localOnly = createConnectorTokenBroker({
+    config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: true } } }),
+    storage, logger: silent,
+  })
+  await localOnly.clearUserTokens('alice')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('force refresh 在 refresh 已过期时不会被有效 access 短路', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  let refreshCalls = 0
+  stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') { refreshCalls++; return Response.json({ access_token: 'u2', refresh_token: 'r2', expires_in: 300 }) }
+    return Response.json({ error: 'invalid_grant', error_description: 'subject token revoked' }, { status: 400 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+  await broker.saveUserTokens('alice', {
+    accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000, refreshExpiresAt: clock + 1,
+  })
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(refreshCalls, 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('refresh 200 但缺 access_token 会进入负缓存', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  const calls = stubKeycloak(t, body => body.grant_type === 'refresh_token'
+    ? Response.json({ refresh_token: 'r2', expires_in: 300 })
+    : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: Date.now() - 1000 })
+  // openid-client 会先拒绝缺少 access_token 的 200 响应；broker 只需兜住并进入负缓存
+  await assert.rejects(broker.accessToken('alice'))
+  assert.equal(calls.length, 1)
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(calls.length, 1)
+})
+
 test('账号清理（generation 变化）后在途 refresh 结果不会写回', async t => {
   clearDiscoveryCache()
   t.after(clearDiscoveryCache)

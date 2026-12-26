@@ -59,6 +59,7 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - **logout 语义**：清理服务端 IdP 令牌并尽力 RFC 7009 撤销 refresh token，前端清本地 JWT；平台签发的 Bearer JWT 不主动吊销，依赖其 TTL。若产品要求 logout 后旧 JWT 立即失效，需要增加 tokenVersion/session 撤销。
 - **共享 audience**：只允许同一信任域的连接器共用；存在高/低信任混合时必须拆独立 audience/client。
 - **local-only 开关**：`MCP_TOKEN_ALLOW_LOCAL_LOGOUT` 只覆盖“IdP 无 revocation endpoint”这一种失败；OIDC 配置缺失或 issuer/client 切换导致无法撤销时仍 fail closed 并保留记录。
+- **解密失败**：logout/禁用读到无法解密的记录时保留记录并返回 502，不执行无条件删除（无法确认远端已撤销）。
 
 回落：
 

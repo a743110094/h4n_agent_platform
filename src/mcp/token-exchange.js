@@ -276,16 +276,20 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       const record = await store.get(username)
       let saved = null
       if (record?.sealed) {
-        try { saved = JSON.parse(box.open(record.sealed)) } catch { saved = null }
+        try { saved = JSON.parse(box.open(record.sealed)) } catch {
+          // 记录存在但解不开：无法确认已撤销，绝不能“删了当登出成功”
+          throw new Error('IdP 令牌记录无法解密，无法撤销；已保留本地记录')
+        }
       }
-      if (saved?.refreshToken) {
+      const revokeToken = saved?.refreshToken || saved?.accessToken || ''
+      if (revokeToken) {
         if (!cfg.issuer || !cfg.clientId) throw new Error('缺少 OIDC 配置，无法撤销 IdP 令牌')
         if (saved.issuer !== cfg.issuer || saved.clientId !== cfg.clientId) {
           throw new Error('OIDC 配置已切换，无法撤销旧签发方的令牌')
         }
         const revoked = await revokeOidcToken({
           issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
-          token: saved.refreshToken,
+          token: revokeToken, tokenTypeHint: saved.refreshToken ? 'refresh_token' : 'access_token',
         })
         if (!revoked && !cfg.allowLocalLogout) {
           throw new Error('IdP 未提供 revocation endpoint，已保留本地令牌')
@@ -340,7 +344,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
         refreshToken: stored.refreshToken,
       })
-      if (!refreshed.accessToken) return null
+      if (!refreshed.accessToken) throw new Error('IdP 刷新未返回 access_token')
       // 另一个副本可能已经轮换成功：只认存储里更新后的 refresh token，绝不覆盖
       const latest = await loadUserTokens(store, username, cfg)
       if (latest?.refreshToken && latest.refreshToken !== stored.refreshToken) return latest
@@ -370,15 +374,29 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
 
   async function ensureUserAccessToken(store, username, stored, cfg, guard, { force = false } = {}) {
     const accessUsable = Boolean(stored.accessToken && stored.expiresAt - EXPIRY_SKEW_MS > now())
-    if (stored.refreshExpiresAt && stored.refreshExpiresAt - EXPIRY_SKEW_MS <= now()) {
+    const refreshExpired = Boolean(stored.refreshExpiresAt && stored.refreshExpiresAt - EXPIRY_SKEW_MS <= now())
+    if (force) {
+      // 401 后的强制刷新不能被“access 仍有效”短路；refresh 已过期则只能失败清理
+      if (!stored.refreshToken || refreshExpired) {
+        await store.casTake(username, stored.sealed)
+        invalidate(username)
+        return null
+      }
+      return refreshStored(store, username, stored, cfg, guard)
+    }
+    if (refreshExpired) {
       // refresh 过期但 access 仍有效：先用完当前 access token，别提前牺牲可用性
       if (accessUsable) return stored
       await store.casTake(username, stored.sealed)
       invalidate(username)
       return null
     }
-    if (!force && accessUsable) return stored
-    if (!stored.refreshToken) return null
+    if (accessUsable) return stored
+    if (!stored.refreshToken) {
+      await store.casTake(username, stored.sealed)
+      invalidate(username)
+      return null
+    }
     return refreshStored(store, username, stored, cfg, guard)
   }
 
@@ -389,7 +407,7 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
       issuer: cfg.issuer, clientId: cfg.clientId, clientSecret: cfg.clientSecret,
       subjectToken: usable.accessToken, audience: cfg.audience, scope: cfg.scope,
     })
-    if (!exchanged.accessToken) return ''
+    if (!exchanged.accessToken) throw new Error('IdP 令牌交换未返回 access_token')
     if (!guardValid(username, guard)) return ''
     cache.set(cacheKey(username, cfg), {
       token: exchanged.accessToken,

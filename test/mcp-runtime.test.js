@@ -195,3 +195,30 @@ test('buildMcpExtensions connects with the exchanged connector token', async t =
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('401 retry failure keeps the original 401 response body readable', async t => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return calls === 1 ? new Response('original-401', { status: 401 }) : new Response('upstream-500', { status: 500 })
+  })
+  const broker = { n: 0, enabled: () => true, async accessToken() { return `token-${++this.n}` }, invalidate() {} }
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  const res = await fetchWithConnectorToken(url, { method: 'POST', body }, { approved: {}, tokenBroker: broker, server: 'docs', username: 'alice', runId: 'r1', logger: { warn() {} } })
+  assert.equal(res.status, 401)
+  assert.equal(await res.text(), 'original-401')
+})
+
+test('401 retry network error keeps the original 401 response body readable', async t => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) return new Response('original-401', { status: 401 })
+    throw new Error('connect ECONNREFUSED')
+  })
+  const broker = { n: 0, enabled: () => true, async accessToken() { return `token-${++this.n}` }, invalidate() {} }
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  const res = await fetchWithConnectorToken(url, { method: 'POST', body }, { approved: {}, tokenBroker: broker, server: 'docs', username: 'alice', runId: 'r1', logger: { warn() {} } })
+  assert.equal(res.status, 401)
+  assert.equal(await res.text(), 'original-401')
+})

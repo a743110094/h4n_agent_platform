@@ -48,3 +48,7 @@
 - [x] 4.32 refresh 过期但 access 仍有效时先使用 access；access 过期后再清理，含 30s skew。
 - [x] 4.33 补 revocation endpoint 成功、缺 endpoint fail closed、refreshExpiresAt 写回测试。
 - [x] 4.34 补 web logout 失败/成功测试；在 design 中明确每用户单 token、local-only logout、共享 audience 部署约束。
+- [x] 4.35 logout/禁用遇到无法解密的记录时保留记录并抛错（不再删除后假成功）。
+- [x] 4.36 401 强刷不再被“access 仍有效”短路；refresh 已过期时清理并回落。
+- [x] 4.37 refresh 200 缺 access_token 进入负缓存；补 revocation 500 保留记录、local-only 成功删除测试。
+- [x] 4.38 补 401 二次 500/网络错误时原始 401 body 可读测试。
