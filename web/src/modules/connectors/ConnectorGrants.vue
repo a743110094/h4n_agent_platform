@@ -50,10 +50,16 @@ async function change(removeUrl) {
 </template>
 <style scoped>
 .grants { margin-top: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px; }
-header, form, li, label { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+header, li, label { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
 h2 { font-size: 16px; margin: 0 auto 0 0; }
 ul { list-style: none; padding: 0; }
 li { justify-content: space-between; border-bottom: 1px solid var(--border); padding: 8px 0; }
 code { overflow-wrap: anywhere; }
-input { font: inherit; background: var(--background); color: var(--foreground); padding: 7px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+label { min-width: 0; }
+input { flex: 1; min-width: 0; font: inherit; background: var(--background); color: var(--foreground); padding: 7px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+@media (max-width: 560px) {
+  form { grid-template-columns: minmax(0, 1fr); }
+  form .primary-btn { justify-self: start; }
+}
 </style>

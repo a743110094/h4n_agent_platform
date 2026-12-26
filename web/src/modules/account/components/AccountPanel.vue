@@ -1,10 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
 import SidePanel from '@/components/SidePanel.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { formatDateTime } from '@/lib/format.js'
-import { changePassword, state } from '@/stores/app.js'
+import { changePassword, saveProfile, state } from '@/stores/app.js'
 
 /**
  * 我的账号：看看自己是谁，以及改密码。
@@ -22,6 +23,16 @@ import { changePassword, state } from '@/stores/app.js'
  * 变成"永久接管"，而真正的主人连登录都做不到了。
  */
 const form = ref({ oldPassword: '', newPassword: '', confirm: '' })
+const profile = ref({ nickname: '', fullName: '', email: '', phone: '', avatarUrl: '' })
+watch(() => state.account, (account) => {
+  profile.value = {
+    nickname: account?.nickname || '',
+    fullName: account?.fullName || '',
+    email: account?.email || '',
+    phone: account?.phone || '',
+    avatarUrl: account?.avatarUrl || '',
+  }
+}, { immediate: true })
 
 const mismatch = computed(
   () => Boolean(form.value.confirm) && form.value.newPassword !== form.value.confirm,
@@ -35,11 +46,21 @@ async function onSubmit() {
   const ok = await changePassword(form.value.oldPassword, form.value.newPassword)
   if (ok) form.value = { oldPassword: '', newPassword: '', confirm: '' }
 }
+
+async function onSaveProfile() {
+  await saveProfile({
+    nickname: profile.value.nickname,
+    fullName: profile.value.fullName,
+    phone: profile.value.phone,
+    avatarUrl: profile.value.avatarUrl,
+  })
+}
 </script>
 
 <template>
   <SidePanel title="我的账号">
     <div class="account">
+      <UserIdentity :user="state.account" />
       <dl class="who">
         <div>
           <dt>用户名</dt>
@@ -57,6 +78,35 @@ async function onSubmit() {
           <dd>{{ formatDateTime(state.account.createdAt) }}</dd>
         </div>
       </dl>
+
+      <form class="form profile-form" @submit.prevent="onSaveProfile">
+        <h3>个人资料</h3>
+        <label>
+          <span>昵称</span>
+          <input v-model="profile.nickname" maxlength="64" autocomplete="nickname" />
+        </label>
+        <label>
+          <span>姓名</span>
+          <input v-model="profile.fullName" maxlength="100" autocomplete="name" />
+        </label>
+        <label>
+          <span>邮箱</span>
+          <input v-model="profile.email" type="email" readonly aria-describedby="profile-email-note" />
+        </label>
+        <small id="profile-email-note" class="hint">邮箱涉及账号查找与可信绑定，请联系管理员修改。</small>
+        <label>
+          <span>手机号</span>
+          <input v-model="profile.phone" type="tel" placeholder="+8613800138000" autocomplete="tel" />
+        </label>
+        <label>
+          <span>头像地址</span>
+          <input v-model="profile.avatarUrl" type="text" inputmode="url" placeholder="https://… 或 /avatars/…" />
+        </label>
+        <small class="hint">OIDC 配置了资料 Claim 时，下次登录可能同步更新这些字段。</small>
+        <button type="submit" class="primary-btn" :disabled="state.accountBusy">
+          <AppIcon name="check" :size="14" />{{ state.accountBusy ? '正在保存…' : '保存资料' }}
+        </button>
+      </form>
 
       <form class="form" @submit.prevent="onSubmit">
         <h3>修改密码</h3>
@@ -127,6 +177,15 @@ async function onSubmit() {
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+.profile-form {
+  padding-bottom: 4px;
+}
+.hint {
+  margin: -3px 0 2px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.45;
 }
 .form h3 {
   margin: 0 0 2px;

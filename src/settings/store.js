@@ -31,8 +31,8 @@ export const SCHEMA = [
     required: false, secret: false, description: '回调地址（如 https://app.example.com/v1/auth/oidc/callback）',
   },
   {
-    module: 'auth', code: 'auth.oidc.scopes', type: 'string', default: 'openid profile email',
-    required: false, secret: false, description: '请求的 scope（空格分隔）',
+    module: 'auth', code: 'auth.oidc.scopes', type: 'string', default: 'openid profile email phone',
+    required: false, secret: false, description: '请求的 scope（空格分隔；同步标准手机号需包含 phone）',
   },
   {
     module: 'auth', code: 'auth.oidc.username_claim', type: 'string', default: 'preferred_username',
@@ -41,6 +41,18 @@ export const SCHEMA = [
   {
     module: 'auth', code: 'auth.oidc.nickname_claim', type: 'string', default: 'nickname',
     required: false, secret: false, description: '用哪个 claim 作为显示昵称（留空＝不映射；Keycloak 只填姓名时用 name）',
+  },
+  {
+    module: 'auth', code: 'auth.oidc.full_name_claim', type: 'string', default: 'name',
+    required: false, secret: false, description: '用哪个 claim 作为姓名（留空＝不映射）',
+  },
+  {
+    module: 'auth', code: 'auth.oidc.phone_claim', type: 'string', default: 'phone_number',
+    required: false, secret: false, description: '用哪个 claim 作为手机号（留空＝不映射）',
+  },
+  {
+    module: 'auth', code: 'auth.oidc.avatar_claim', type: 'string', default: 'picture',
+    required: false, secret: false, description: '用哪个 claim 作为头像地址（留空＝不映射）',
   },
   {
     module: 'auth', code: 'auth.oidc.id_claim', type: 'string', default: 'sub',

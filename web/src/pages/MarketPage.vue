@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 
 import AppIcon from '@/components/AppIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import { formatTime } from '@/lib/format.js'
 import { KIND_META, kindIcon } from '@/modules/artifacts/artifact-view.js'
@@ -161,7 +162,7 @@ function pickAll() {
           <h3>{{ item.title }}</h3>
           <p v-if="item.summary" class="card-summary">{{ item.summary }}</p>
           <p class="card-meta">
-            <span class="by"><AppIcon name="user" :size="11" />{{ item.author }}</span>
+            <span class="by"><UserIdentity :user="item.authorIdentity" fallback="未知用户" small /></span>
             <span class="dot">·</span>{{ item.fileCount }} 个文件
             <span class="views"><AppIcon name="eye" :size="11" />{{ item.views }}</span>
           </p>
@@ -474,6 +475,30 @@ function pickAll() {
   }
 }
 @media (max-width: 560px) {
+  .market:not(.standalone) .mk-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+  .market:not(.standalone) .mk-head h1,
+  .market:not(.standalone) .head-count {
+    white-space: nowrap;
+  }
+  .market:not(.standalone) .head-right {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search {
+    flex: 1;
+    min-width: 0;
+  }
+  .market:not(.standalone) .search input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
   .standalone .mk-head {
     flex-wrap: wrap;
     height: auto;

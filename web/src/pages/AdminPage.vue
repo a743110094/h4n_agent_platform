@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import ConnectorsPanel from '@/modules/admin/ConnectorsPanel.vue'
 import DiagnosticsPanel from '@/modules/admin/DiagnosticsPanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import UserIdentity from '@/components/UserIdentity.vue'
 import SettingsPanel from '@/modules/admin/SettingsPanel.vue'
 import { formatDateTime, formatSince, formatTokens } from '@/lib/format.js'
 import { diffBeforeAfter, formatAuditDuration } from '@/lib/audit.js'
@@ -14,7 +15,7 @@ import {
   refreshAdminMenu, refreshGroups, refreshModels, refreshUsage, refreshUsers, refreshSettings,
   resetUserPassword, setAdminTab,
   setModelEnabled, setUsageDays, setUsageGroup, setUserDisabled, setUserGroup, setUserRole,
-  setUserSearch, state, updateGroup, updateModel,
+  setUserSearch, state, updateGroup, updateModel, updateUserProfile,
   moveMenuItem, moveTargetIndex, resetMenu, setMenuVisible,
   refreshAudit, setAuditMode, setAuditPage, setAuditFilter, submitAuditFilters, resetAuditFilters,
   openAuditDetail,
@@ -78,12 +79,14 @@ const AUDIT_MODES = [
 ]
 const AUDIT_OBJECT_TYPES = {
   account: '账号',
+  account_profile: '账号资料',
   account_role: '账号角色',
   account_status: '账号状态',
   account_group: '账号分组',
   group_quota: '分组额度',
 }
 const AUDIT_OPERATION_ACTIONS = {
+  profile_change: '改资料',
   role_change: '改角色',
   disable: '禁用',
   enable: '启用',
@@ -168,12 +171,11 @@ function auditValue(value) {
 
 /** 对象列：有名字用名字，没有就退回 id（两者都可能空） */
 function auditObjectName(item) {
-  return item?.objectName || item?.objectId || '—'
+  return item?.objectIdentity?.displayName || item?.objectName || '未知对象'
 }
 
-/** 触发者：优先记下的人名，没有就用触发方式（定时 / 手动 / 云端调度） */
-function auditTrigger(item) {
-  return item?.operatorName || item?.triggeredBy || '—'
+function userLabel(user) {
+  return user?.displayName || '未知用户'
 }
 
 /**
@@ -232,7 +234,11 @@ const creating = ref(false)
  * 不传表示"用默认分组"（服务端去查哪个组标了默认），传空串表示"明确不进任何分组"。
  * 表单里那个下拉的第一项就是"默认分组"，选它就是不传。
  */
-const form = ref({ username: '', password: '', email: '', role: 'user', groupId: undefined })
+const emptyAccountForm = () => ({
+  username: '', password: '', nickname: '', fullName: '', email: '', phone: '', avatarUrl: '',
+  role: 'user', groupId: undefined,
+})
+const form = ref(emptyAccountForm())
 
 async function onCreate() {
   const username = form.value.username.trim()
@@ -245,12 +251,16 @@ async function onCreate() {
     username,
     password: form.value.password,
     role: form.value.role,
+    nickname: form.value.nickname,
+    fullName: form.value.fullName,
+    phone: form.value.phone,
+    avatarUrl: form.value.avatarUrl,
     // 空串就干脆不传：传了会让服务端去跑一遍邮箱校验，而"没填"不是"填了个空的"
     ...(form.value.email.trim() ? { email: form.value.email.trim() } : {}),
     ...(form.value.groupId === undefined ? {} : { groupId: form.value.groupId }),
   })
   if (ok) {
-    form.value = { username: '', password: '', email: '', role: 'user', groupId: undefined }
+    form.value = emptyAccountForm()
     creating.value = false
   }
 }
@@ -269,27 +279,27 @@ const defaultGroupName = computed(() => state.adminGroups.find((group) => group.
 async function onToggleDisabled(user) {
   if (!user.disabled) {
     const ok = await askConfirm({
-      title: `禁用 ${user.username}`,
+      title: `禁用 ${userLabel(user)}`,
       message: '他将无法登录，但**数据全部保留**（会话、作品、记忆都还在），随时可以启用回来。',
       confirmText: '禁用',
       danger: true,
     })
     if (!ok) return
   }
-  await setUserDisabled(user.username, !user.disabled)
+  await setUserDisabled(user, !user.disabled)
 }
 
 async function onToggleRole(user) {
   const toAdmin = user.role !== 'admin'
   const ok = await askConfirm({
-    title: toAdmin ? `把 ${user.username} 设为管理员` : `取消 ${user.username} 的管理员`,
+    title: toAdmin ? `把 ${userLabel(user)} 设为管理员` : `取消 ${userLabel(user)} 的管理员`,
     message: toAdmin
       ? '管理员能创建账号、禁用别人、重置任何人的密码。'
       : '他将只能管理自己的账号。',
     confirmText: toAdmin ? '设为管理员' : '取消管理员',
     danger: !toAdmin,
   })
-  if (ok) await setUserRole(user.username, toAdmin ? 'admin' : 'user')
+  if (ok) await setUserRole(user, toAdmin ? 'admin' : 'user')
 }
 
 /**
@@ -301,19 +311,47 @@ async function onToggleRole(user) {
  */
 const resetting = ref('')
 const newPassword = ref('')
+const editingProfile = ref('')
+const profileForm = ref({ nickname: '', fullName: '', email: '', phone: '', avatarUrl: '' })
 
-function startReset(username) {
-  resetting.value = resetting.value === username ? '' : username
+function startReset(user) {
+  editingProfile.value = ''
+  resetting.value = resetting.value === user.username ? '' : user.username
   newPassword.value = ''
 }
 
-async function onReset(username) {
+async function onReset(user) {
   if (!newPassword.value) return
-  const ok = await resetUserPassword(username, newPassword.value)
+  const ok = await resetUserPassword(user, newPassword.value)
   if (ok) {
     resetting.value = ''
     newPassword.value = ''
   }
+}
+
+function startProfileEdit(user) {
+  resetting.value = ''
+  editingProfile.value = editingProfile.value === user.username ? '' : user.username
+  profileForm.value = {
+    nickname: user.nickname || '',
+    fullName: user.fullName || '',
+    email: user.email || '',
+    phone: user.phone || '',
+    avatarUrl: user.avatarUrl || '',
+  }
+}
+
+async function onSaveProfile(user) {
+  const patch = {}
+  for (const field of ['nickname', 'fullName', 'email', 'phone', 'avatarUrl']) {
+    if (profileForm.value[field] !== (user[field] || '')) patch[field] = profileForm.value[field]
+  }
+  if (!Object.keys(patch).length) {
+    editingProfile.value = ''
+    return
+  }
+  const ok = await updateUserProfile(user, patch)
+  if (ok) editingProfile.value = ''
 }
 
 /**
@@ -594,7 +632,11 @@ const usageRows = computed(() => {
    * 见下面 searchScopeNote。
    */
   return rows.filter((row) => String(rowKey(row) || '').toLowerCase().includes(keyword)
-    || rowChildren(row).some((child) => String(childKey(child) || '').toLowerCase().includes(keyword)))
+    || String(row.identity?.displayName || '').toLowerCase().includes(keyword)
+    || rowChildren(row).some((child) => (
+      String(childKey(child) || '').toLowerCase().includes(keyword)
+      || String(child.identity?.displayName || '').toLowerCase().includes(keyword)
+    )))
 })
 
 /**
@@ -774,7 +816,8 @@ function partialNote(row) {
             :value="state.adminSearch"
             type="search"
             :placeholder="state.adminTab === 'usage' ? '搜用户名或模型'
-              : state.adminTab === 'models' ? '搜模型名 / ID / 地址' : '搜用户名'"
+              : state.adminTab === 'models' ? '搜模型名 / ID / 地址'
+                : state.adminTab === 'users' ? '搜账号、昵称、姓名、邮箱或手机号' : '搜用户名'"
             @input="onSearch($event.target.value)"
           />
         </div>
@@ -838,7 +881,8 @@ function partialNote(row) {
           <table v-if="market.agents.length" class="users">
             <thead><tr><th>智能体</th><th>作者</th><th>市场精选</th></tr></thead>
             <tbody><tr v-for="agent in market.agents" :key="agent.id">
-              <td>{{ agent.name }}</td><td>{{ agent.author || '平台' }}</td>
+              <td>{{ agent.name }}</td>
+              <td><UserIdentity :user="agent.authorIdentity" fallback="平台" small /></td>
               <td>
                 <button type="button" class="ghost-btn" :aria-label="`${agent.name}：市场精选`"
                   :aria-pressed="!!agent.featured" :disabled="market.busy" @click="refreshMarket(agent)">
@@ -996,7 +1040,9 @@ function partialNote(row) {
               <template v-for="item in auditItems" :key="item.id">
                 <tr>
                   <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
-                  <td>{{ item.operatorName || item.operatorId || '—' }}</td>
+                  <td>
+                    <UserIdentity :user="item.operatorIdentity" fallback="未知用户" small />
+                  </td>
                   <td>
                     <span class="name">{{ auditObjectName(item) }}</span>
                     <span v-if="item.objectType" class="tag">{{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</span>
@@ -1017,8 +1063,15 @@ function partialNote(row) {
                     <div class="audit-detail">
                       <dl>
                         <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
-                        <div><dt>操作者</dt><dd>{{ item.operatorName || '—' }}<span v-if="item.operatorId" class="muted">（{{ item.operatorId }}）</span></dd></div>
-                        <div><dt>对象</dt><dd>{{ auditObjectName(item) }} · {{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}</dd></div>
+                        <div><dt>操作者</dt><dd><UserIdentity :user="item.operatorIdentity" fallback="未知用户" show-id small /></dd></div>
+                        <div>
+                          <dt>对象</dt>
+                          <dd>
+                            <UserIdentity v-if="item.objectIdentity" :user="item.objectIdentity" fallback="未知用户" show-id small />
+                            <template v-else>{{ auditObjectName(item) }}</template>
+                            · {{ auditLabel(AUDIT_OBJECT_TYPES, item.objectType) }}
+                          </dd>
+                        </div>
                         <div><dt>时间</dt><dd>{{ formatDateTime(item.createdAt) || '—' }}</dd></div>
                       </dl>
                       <p v-if="auditDetailBusy('operations', item.id)" role="status" class="note"><span class="spinner" />正在读取详情…</p>
@@ -1054,7 +1107,7 @@ function partialNote(row) {
                     <span class="tag">{{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</span>
                   </td>
                   <td :class="{ warnnum: item.status === 'failed' }">{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</td>
-                  <td>{{ auditTrigger(item) }}</td>
+                  <td><UserIdentity :user="item.operatorIdentity" fallback="未知用户" small /></td>
                   <td class="time">{{ formatAuditDuration(item.durationMs) }}</td>
                   <td class="audit-reason" :title="item.reason || ''">{{ item.reason || '—' }}</td>
                   <td class="acts-col">
@@ -1077,7 +1130,17 @@ function partialNote(row) {
                           <div><dt>运行 ID</dt><dd class="mono">{{ auditDetail[item.id].runId || item.runId || '—' }}</dd></div>
                           <div><dt>任务名称</dt><dd>{{ item.taskName || '—' }} · {{ auditLabel(AUDIT_TASK_TYPES, item.taskType) }}</dd></div>
                           <div><dt>状态</dt><dd>{{ auditLabel(AUDIT_RUN_STATUS, item.status) }}</dd></div>
-                          <div><dt>触发者</dt><dd>{{ auditTrigger(item) }}</dd></div>
+                          <div>
+                            <dt>触发者</dt>
+                            <dd>
+                              <UserIdentity
+                                :user="item.operatorIdentity"
+                                fallback="未知用户"
+                                :show-id="!['schedule', 'cloud'].includes(item.triggeredBy)"
+                                small
+                              />
+                            </dd>
+                          </div>
                           <div><dt>错误码</dt><dd class="mono">{{ auditDetail[item.id].errorCode || '—' }}</dd></div>
                           <div><dt>Trace ID</dt><dd class="mono">{{ auditDetail[item.id].traceId || '—' }}</dd></div>
                           <div><dt>开始</dt><dd>{{ formatDateTime(item.startedAt) || '—' }}</dd></div>
@@ -1105,7 +1168,7 @@ function partialNote(row) {
               <template v-for="item in auditItems" :key="item.id">
                 <tr>
                   <td class="time">{{ formatDateTime(item.createdAt) || '—' }}</td>
-                  <td>{{ item.actor || '—' }}</td>
+                  <td><UserIdentity :user="item.actorIdentity" fallback="未知用户" small /></td>
                   <td :title="item.action">{{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</td>
                   <td class="mono">{{ item.target || '—' }}</td>
                   <td :class="{ warnnum: item.result && item.result !== 'success' }">{{ auditLabel(AUDIT_RESULTS, item.result) }}</td>
@@ -1124,7 +1187,7 @@ function partialNote(row) {
                     <div class="audit-detail">
                       <dl>
                         <div><dt>记录 ID</dt><dd class="mono">{{ item.id }}</dd></div>
-                        <div><dt>操作者</dt><dd>{{ item.actor || '—' }}</dd></div>
+                        <div><dt>操作者</dt><dd><UserIdentity :user="item.actorIdentity" fallback="未知用户" show-id small /></dd></div>
                         <div><dt>操作类型</dt><dd><span class="mono">{{ item.action }}</span> · {{ auditLabel(AUDIT_SETTINGS_ACTIONS, item.action) }}</dd></div>
                         <div><dt>对象</dt><dd class="mono">{{ item.target || '—' }}</dd></div>
                         <div><dt>结果</dt><dd>{{ auditLabel(AUDIT_RESULTS, item.result) }}</dd></div>
@@ -1192,6 +1255,22 @@ function partialNote(row) {
               <span>邮箱<span class="opt">（选填）</span></span>
               <input v-model="form.email" type="email" placeholder="用于联系" autocomplete="off" />
             </label>
+            <label>
+              <span>昵称<span class="opt">（选填）</span></span>
+              <input v-model="form.nickname" maxlength="64" autocomplete="off" />
+            </label>
+            <label>
+              <span>姓名<span class="opt">（选填）</span></span>
+              <input v-model="form.fullName" maxlength="100" autocomplete="off" />
+            </label>
+            <label>
+              <span>手机号<span class="opt">（选填）</span></span>
+              <input v-model="form.phone" type="tel" placeholder="+8613800138000" autocomplete="off" />
+            </label>
+            <label class="wide">
+              <span>头像地址<span class="opt">（选填）</span></span>
+              <input v-model="form.avatarUrl" type="text" inputmode="url" placeholder="https://… 或 /avatars/…" autocomplete="off" />
+            </label>
             <label class="narrow">
               <span>角色</span>
               <select v-model="form.role">
@@ -1236,12 +1315,12 @@ function partialNote(row) {
         <table v-else-if="shown.length" class="users accounts">
           <thead>
             <tr>
-              <th>用户名</th>
-              <th>昵称</th>
+              <th>用户</th>
+              <th>姓名</th>
+              <th>联系方式</th>
               <th>外部 ID</th>
               <th>角色</th>
               <th>分组</th>
-              <th>邮箱</th>
               <th>状态</th>
               <th>创建时间</th>
               <th class="acts-col">操作</th>
@@ -1251,18 +1330,18 @@ function partialNote(row) {
             <template v-for="user in shown" :key="user.username">
               <tr :class="{ off: user.disabled }">
                 <td class="name">
-                  <AppIcon name="user" :size="13" />{{ user.username }}
+                  <UserIdentity :user="user" fallback="未命名用户" show-id />
                   <span v-if="isMe(user)" class="tag me">这是你</span>
                 </td>
-                <!--
-                  昵称是独立的 nickname 字段（OIDC 的 nickname_claim 写的），
-                  不从 username 或 email 推导。非 OIDC 账号没有这个值，这里留空显示 —
-                  而不是拿 username 顶上去 —— 旁边那列已经是 username 了。
-                -->
-                <td>{{ user.nickname || '—' }}</td>
+                <td>{{ user.fullName || '—' }}</td>
+                <td class="contact">
+                  <span v-if="user.email">{{ user.email }}</span>
+                  <span v-if="user.phone">{{ user.phone }}</span>
+                  <span v-if="!user.email && !user.phone" class="muted">—</span>
+                </td>
                 <!--
                   外部用户 ID：OIDC 登录时按 auth.oidc.id_claim 从 id_token 取的（默认 sub），
-                  给运维按 IdP 那边的 id 反查账号用。**不是** username 的副本，
+                  只给管理员按 IdP 那边的 id 反查账号用。**不是** username 的副本，
                   也不是绑定状态 oidcBinding.sub；非 OIDC 账号没有这个值，留空显示 —。
                 -->
                 <td class="mono muted">{{ user.oidcId || '—' }}</td>
@@ -1280,7 +1359,7 @@ function partialNote(row) {
                     class="row-select"
                     :value="user.groupId"
                     :disabled="state.adminBusy"
-                    @change="setUserGroup(user.username, $event.target.value)"
+                    @change="setUserGroup(user, $event.target.value)"
                   >
                     <option value="">无分组</option>
                     <option v-for="group in state.adminGroups" :key="group.id" :value="group.id">
@@ -1292,7 +1371,6 @@ function partialNote(row) {
                     </option>
                   </select>
                 </td>
-                <td class="muted">{{ user.email || '—' }}</td>
                 <td>
                   <span v-if="user.disabled" class="tag off-tag">已禁用</span>
                   <!--
@@ -1309,7 +1387,13 @@ function partialNote(row) {
                     type="button"
                     class="ghost-btn"
                     :disabled="state.adminBusy"
-                    @click="startReset(user.username)"
+                    @click="startProfileEdit(user)"
+                  >编辑资料</button>
+                  <button
+                    type="button"
+                    class="ghost-btn"
+                    :disabled="state.adminBusy"
+                    @click="startReset(user)"
                   >重置密码</button>
                   <button
                     type="button"
@@ -1328,11 +1412,40 @@ function partialNote(row) {
                   >{{ user.disabled ? '启用' : '禁用' }}</button>
                 </td>
               </tr>
+              <tr v-if="editingProfile === user.username" class="reset-row">
+                <td colspan="9">
+                  <form class="profile-edit" @submit.prevent="onSaveProfile(user)">
+                    <label>
+                      <span>昵称</span>
+                      <input v-model="profileForm.nickname" maxlength="64" />
+                    </label>
+                    <label>
+                      <span>姓名</span>
+                      <input v-model="profileForm.fullName" maxlength="100" />
+                    </label>
+                    <label>
+                      <span>邮箱</span>
+                      <input v-model="profileForm.email" type="email" />
+                    </label>
+                    <label>
+                      <span>手机号</span>
+                      <input v-model="profileForm.phone" type="tel" placeholder="+8613800138000" />
+                    </label>
+                    <label class="wide">
+                      <span>头像地址</span>
+                      <input v-model="profileForm.avatarUrl" type="text" inputmode="url" placeholder="https://… 或 /avatars/…" />
+                    </label>
+                    <div class="profile-actions">
+                      <button type="submit" class="primary-btn" :disabled="state.adminBusy">保存资料</button>
+                      <button type="button" class="ghost-btn" @click="editingProfile = ''">取消</button>
+                    </div>
+                  </form>
+                </td>
+              </tr>
               <tr v-if="resetting === user.username" class="reset-row">
-                <!-- 列数跟着上面那张表头走：用户名 / 角色 / 分组 / 邮箱 / 状态 / 创建时间 / 操作 -->
-                <td colspan="7">
-                  <form class="reset" @submit.prevent="onReset(user.username)">
-                    <span class="reset-label">给 <strong>{{ user.username }}</strong> 设一个新密码：</span>
+                <td colspan="9">
+                  <form class="reset" @submit.prevent="onReset(user)">
+                    <span class="reset-label">给 <strong><UserIdentity :user="user" fallback="未知用户" small /></strong> 设一个新密码：</span>
                     <input
                       v-model="newPassword"
                       type="password"
@@ -1692,20 +1805,22 @@ function partialNote(row) {
 
       <!-- ══════════ 分组 ══════════ -->
       <template v-else-if="state.adminTab === 'groups'">
-        <p class="note">
-          分组决定<strong>一个人能用哪些模型</strong>、<strong>能用多少 token</strong>。它不是角色（能不能管别人那是「账号」页的管理员开关），
-          也不是隔离边界 —— 会话、作品、记忆一直是按账号隔离的，与分组无关。
-          没有分组的人能用的是那些<strong>没有限制可用范围</strong>的模型，且不受额度限制。
-        </p>
         <!--
           这两句要写在页面上，不能只写在代码注释里 —— 它们是管理员**填之前**
           就必须知道的事，填完再从别处发现"原来是每人一份"就晚了。
         -->
-        <p class="note">
-          两个额度都是<strong>按人算</strong>的：填 100 万的意思是"组里每个人各有 100 万"，不是全组共用。
-          口径是<strong>输入 + 输出</strong>（不含缓存读入），与「用量」页那张表一致；
-          总额度<strong>永不重置</strong>，每日额度按 {{ state.adminQuotaTimezone || 'Asia/Shanghai' }} 的零点归零。留空或 0 = 不限。
-        </p>
+        <div class="note group-guide">
+          <ul>
+            <li>
+              <strong>分组只决定模型范围与额度</strong>，不改变管理员角色，也不是账号隔离边界；
+              无分组使用不限范围的模型，且不受额度限制。
+            </li>
+            <li>
+              <strong>额度按人计算</strong>，口径为输入 + 输出（不含缓存读入），总额度永不重置；
+              每日额度按 {{ state.adminQuotaTimezone || 'Asia/Shanghai' }} 的零点归零。留空或 0 表示不限。
+            </li>
+          </ul>
+        </div>
 
         <form v-if="state.adminGroupEditing === 'new'" class="create" @submit.prevent="onSubmitGroup">
           <div class="create-row">
@@ -2007,7 +2122,7 @@ function partialNote(row) {
           <table v-if="usageRows.length" class="users usage">
             <thead>
               <tr>
-                <th>{{ byModel ? '模型' : '用户名' }}</th>
+                <th>{{ byModel ? '模型' : '用户' }}</th>
                 <th class="dim-col">{{ byModel ? '使用者' : '模型' }}</th>
                 <th class="num">合计</th>
                 <th v-if="priced" class="num">成本（{{ currency }}）</th>
@@ -2032,8 +2147,11 @@ function partialNote(row) {
                 >
                   <td class="name">
                     <!-- sparkle 是这个界面里代表"模型/助手"的那个记号（见 AssistantMessage） -->
-                    <AppIcon :name="byModel ? 'sparkle' : 'user'" :size="13" :filled="byModel" />
-                    <span class="row-name" :title="rowKey(row)">{{ label(rowKey(row)) }}</span>
+                    <template v-if="byModel">
+                      <AppIcon name="sparkle" :size="13" filled />
+                      <span class="row-name" :title="rowKey(row)">{{ label(rowKey(row)) }}</span>
+                    </template>
+                    <UserIdentity v-else :user="row.identity" fallback="未知用户" show-id small />
                     <span v-if="!byModel && row.role === 'admin'" class="tag admin">管理员</span>
                     <span v-if="row.disabled" class="tag off-tag">已禁用</span>
                     <!-- 账号已经不在了，但它的账还在台账里。藏起来只会让合计对不上 -->
@@ -2094,7 +2212,10 @@ function partialNote(row) {
                         <h3>{{ byModel ? '这个模型被谁用了' : '这个人用了哪些模型' }}</h3>
                         <ul class="bars" :class="{ models: !byModel }">
                           <li v-for="child in rowChildren(row)" :key="childKey(child)">
-                            <span class="bar-label wide" :title="childKey(child)">{{ label(childKey(child)) }}</span>
+                            <span class="bar-label wide" :title="childKey(child)">
+                              <UserIdentity v-if="byModel" :user="child.identity" fallback="未知用户" small />
+                              <template v-else>{{ label(childKey(child)) }}</template>
+                            </span>
                             <span class="bar" aria-hidden="true">
                               <span class="bar-fill" :style="{ width: barWidth(child.tokens, barMax(rowChildren(row))) }" />
                             </span>
@@ -2340,6 +2461,18 @@ function partialNote(row) {
 .note.warn {
   border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
   color: var(--warning);
+}
+.group-guide {
+  width: min(1080px, 100%);
+}
+.group-guide ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.25em;
+}
+.group-guide li {
+  padding-left: 2px;
 }
 
 /* ── 新建表单 ── */
@@ -2600,6 +2733,12 @@ function partialNote(row) {
 .acts .ghost-btn.danger:hover:not(:disabled) {
   color: var(--destructive);
 }
+.contact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
 
 /* ── 就地重置密码 ── */
 .reset-row td {
@@ -2638,6 +2777,51 @@ function partialNote(row) {
 }
 .reset .primary-btn,
 .reset .ghost-btn {
+  padding: 5px 11px;
+  font-size: 12.5px;
+}
+.profile-edit {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 34%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--brand-accent) 5%, var(--background));
+}
+.profile-edit label {
+  display: flex;
+  flex: 1 1 170px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.profile-edit label.wide {
+  flex-basis: 260px;
+}
+.profile-edit input {
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+.profile-edit input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--brand-accent) 50%, var(--border));
+}
+.profile-actions {
+  display: flex;
+  gap: 5px;
+  padding-bottom: 1px;
+}
+.profile-actions .primary-btn,
+.profile-actions .ghost-btn {
   padding: 5px 11px;
   font-size: 12.5px;
 }
@@ -3124,9 +3308,13 @@ function partialNote(row) {
 .menu-foot {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   max-width: 820px;
   margin-top: 14px;
+}
+.menu-foot .hint {
+  flex: 1 1 220px;
 }
 
 /*
@@ -3171,7 +3359,32 @@ function partialNote(row) {
   }
   .head-right .search { flex: 1 1 100%; }
   .head-right .ranges { flex: 0 0 auto; }
-  .ad-body { padding: 16px; }
+  .ad-body {
+    padding: 16px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  /*
+    数据表在手机宽度保留各列的真实含义，让横向滚动承担溢出；
+    不再通过压缩列宽把名称、说明和操作逐字竖排。
+  */
+  .users {
+    min-width: 760px;
+  }
+  .users.accounts,
+  .users.audit-table {
+    min-width: 960px;
+  }
+  .users.groups {
+    min-width: 820px;
+  }
+  .users.usage {
+    min-width: 680px;
+  }
+  .users:not(.audit-diff) th,
+  .users:not(.audit-diff) > tbody > tr:not(.audit-detail-row) > td {
+    white-space: nowrap;
+  }
   .acts {
     flex-wrap: wrap;
   }
@@ -3179,11 +3392,14 @@ function partialNote(row) {
     display: none;
   }
   /*
-    账号表：藏掉「创建时间」（第 5 列，分组那一列插进来之后它往后挪了一位）。
+    账号表：藏掉外部 ID 和「创建时间」。
     表格的类名必须写具体 —— 靠 `:not(.usage)` 排除的写法在多了模型表和分组表
     之后就不成立了：那两张表的第 5 列分别是「可用分组」和「操作」。
   */
-  .users.accounts th:nth-child(5) {
+  .users.accounts th:nth-child(4),
+  .users.accounts td:nth-child(4):not([colspan]),
+  .users.accounts th:nth-child(8),
+  .users.accounts td:nth-child(8):not([colspan]) {
     display: none;
   }
   /* 模型表窄屏砍掉「接口地址」和「Key」：核对配置是坐下来做的事，不是路上做的 */

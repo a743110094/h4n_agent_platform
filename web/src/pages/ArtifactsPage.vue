@@ -75,7 +75,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
           常驻。指引只画在空状态里的话，用户做出第一份之后就再也看不到了 ——
           于是"原来还能画流程图、还能写 Vue 组件"这件事永远没人知道。
         -->
-        <button type="button" class="primary-btn" title="选类型、写一句想要什么" @click="openWizard()">
+        <button v-if="state.libraryArtifacts.length" type="button" class="primary-btn" title="选类型、写一句想要什么" @click="openWizard()">
           <AppIcon name="plus" :size="14" />新建作品
         </button>
       </div>
@@ -161,7 +161,7 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
         <div class="guide-logo"><AppIcon name="app-window" :size="26" /></div>
         <h2>还没有作品</h2>
         <p class="guide-lead">
-          作品是助手做出来的**成品**：网页、Vue 组件、文档、图、成段的代码。
+          作品是助手做出来的<strong>成品</strong>：网页、Vue 组件、文档、图、成段的代码。
           它不贴在对话里，而是单独存成一组文件，可以预览、切版本、下载，
           后续想改就在那条对话里接着说，助手会在原来那份上出新版本。
         </p>
@@ -500,8 +500,29 @@ const sessionTitle = (sessionKey) => state.sessions.find((item) => item.sessionK
 }
 
 @media (max-width: 760px) {
+  .lib-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--head-h);
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+  .lib-head h1,
+  .head-count {
+    white-space: nowrap;
+  }
+  .head-right {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .search {
+    flex: 1;
+    min-width: 0;
+  }
   .search input {
-    width: 110px;
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>
