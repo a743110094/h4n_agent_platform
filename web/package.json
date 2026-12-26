@@ -16,6 +16,7 @@
     "@json-render/core": "0.24.0",
     "@json-render/vue": "0.24.0",
     "mermaid": "^11.16.1",
+    "pulsoicon-vue": "7.0.0",
     "vue": "^3.5.47",
     "zod": "4.6.7"
   },

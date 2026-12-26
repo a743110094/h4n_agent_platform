@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
+import AgentAvatar from '@/components/AgentAvatar.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import UserIdentity from '@/components/UserIdentity.vue'
 import { platformName } from '@/lib/platform.js'
 import SessionRow from './SessionRow.vue'
@@ -92,7 +94,7 @@ function onDevUsernameChange(event) {
   >
     <div class="brand">
       <div class="brand-lockup">
-        <span class="brand-mark"><AppIcon name="sparkle" :size="14" filled /></span>
+        <span class="brand-mark"><BrandMark /></span>
         <span class="brand-name" :title="platformName">{{ platformName }}</span>
       </div>
       <!--
@@ -256,7 +258,9 @@ function onDevUsernameChange(event) {
         :aria-current="isMenuActive(item) ? 'page' : undefined"
         @click="openMenuItem(item)"
       >
-        <AppIcon :name="item.icon" :size="16" /><span>{{ item.label }}</span>
+        <AgentAvatar v-if="item.id === 'agents'" class="nav-agent" :size="18" />
+        <AppIcon v-else :name="item.icon" :size="16" :solid="isMenuActive(item)" />
+        <span class="nav-label">{{ item.label }}</span>
         <span v-if="menuBadge(item) !== null" class="pill">{{ menuBadge(item) }}</span>
       </button>
 
@@ -446,6 +450,10 @@ function onDevUsernameChange(event) {
   border-radius: 6px;
   background: var(--brand-accent);
   color: #fff;
+}
+.brand-mark :deep(.brand-mark-svg) {
+  width: 86%;
+  height: 86%;
 }
 .brand-name {
   overflow: hidden;
@@ -653,7 +661,10 @@ function onDevUsernameChange(event) {
   background: var(--secondary);
   color: var(--foreground);
 }
-.navrow span:not(.pill) {
+.navrow .nav-agent {
+  flex: 0 0 auto;
+}
+.navrow > .nav-label {
   flex: 1;
   min-width: 0;
 }

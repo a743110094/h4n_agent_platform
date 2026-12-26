@@ -28,7 +28,7 @@ const argsText = computed(() => {
   <div class="tool-card" :class="`is-${props.block.status}`">
     <button type="button" class="tool-head" @click="open = !open">
       <span class="spinner" v-if="running" />
-      <AppIcon v-else :name="icon" :size="14" class="tool-icon" />
+      <AppIcon v-else :name="icon" :size="14" :solid="props.block.status === 'done'" class="tool-icon" />
       <span class="tool-name">{{ label }}</span>
       <span class="tool-brief">{{ brief }}</span>
       <span class="tool-status">{{ TOOL_STATUS_TEXT[props.block.status] || '' }}</span>
