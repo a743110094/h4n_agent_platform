@@ -810,7 +810,7 @@ function partialNote(row) {
                   而那一页的用法是"看前几名"不是"找某一个人" ——
                   所以它会在筛不全时明说（见 searchScopeNote）。
         -->
-        <div v-if="!['groups', 'audit', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search">
+        <div v-if="!['groups', 'audit', 'market', 'settings', 'menu'].includes(state.adminTab)" class="search" data-control-boundary>
           <AppIcon name="search" :size="14" />
           <input
             :value="state.adminSearch"
@@ -1816,7 +1816,8 @@ function partialNote(row) {
               无分组使用不限范围的模型，且不受额度限制。
             </li>
             <li>
-              <strong>额度按人计算</strong>，口径为输入 + 输出（不含缓存读入），总额度永不重置；
+              <strong>额度按人计算</strong>：填 100 万表示组里每人各有 100 万，不是全组共用；
+              口径为输入 + 输出（不含缓存读入），与「用量」页那张表一致。总额度永不重置；
               每日额度按 {{ state.adminQuotaTimezone || 'Asia/Shanghai' }} 的零点归零。留空或 0 表示不限。
             </li>
           </ul>

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>视觉控件 follow-up 修正前后对比</title>
+  <style>
+    :root { color-scheme: light; font-family: "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif; color: #18181b; background: #f4f4f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 14px 24px; border-bottom: 1px solid #d4d4d8; background: rgb(255 255 255 / .95); backdrop-filter: blur(12px); }
+    header h1 { margin: 0; font-size: 18px; }
+    header span { color: #52525b; font-size: 13px; }
+    header strong { margin-left: auto; color: #15803d; font-size: 13px; }
+    nav { display: flex; gap: 6px; overflow-x: auto; padding: 12px 24px; border-bottom: 1px solid #e4e4e7; background: #fff; }
+    nav a { flex: none; padding: 5px 10px; border: 1px solid #d4d4d8; border-radius: 999px; color: #3f3f46; font-size: 12px; text-decoration: none; }
+    main { width: min(1500px, 100%); margin: 0 auto; padding: 24px; }
+    .issue { margin-bottom: 28px; padding: 20px; border: 1px solid #d4d4d8; border-radius: 16px; background: #fff; box-shadow: 0 8px 26px -22px #18181b; }
+    .issue-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+    .issue h2 { margin: 0 auto 0 0; font-size: 18px; }
+    .badge { padding: 2px 8px; border-radius: 999px; background: #fef2f2; color: #b42318; font-size: 12px; font-weight: 600; }
+    .meta, .result { margin: 4px 0; color: #52525b; font-size: 13px; line-height: 1.6; }
+    .result { color: #166534; }
+    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+    .compare.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    figure { margin: 0; overflow: hidden; border: 1px solid #d4d4d8; border-radius: 10px; background: #fafafa; }
+    figcaption { padding: 7px 10px; border-bottom: 1px solid #e4e4e7; color: #52525b; font-size: 12px; font-weight: 600; }
+    img { display: block; width: 100%; height: auto; }
+    table { width: 100%; margin: 14px 0; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid #e4e4e7; text-align: left; vertical-align: top; }
+    th { background: #fafafa; color: #3f3f46; }
+    code { padding: 1px 5px; border-radius: 5px; background: #f4f4f5; font-family: ui-monospace, monospace; }
+    footer { padding: 24px; color: #71717a; font-size: 12px; text-align: center; }
+    @media (max-width: 960px) { .compare.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 620px) { header { padding-inline: 14px; } header strong { margin-left: 0; } main { padding: 14px; } .issue { padding: 14px; } .compare, .compare.four { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>视觉控件 follow-up 修正前后对比</h1>
+    <span>同一 Vue 组件 · 角色 · 状态 · Chromium CDP viewport</span>
+    <strong>VH-005 重新关闭 · 24 / 24 浏览器回归通过</strong>
+  </header>
+  <nav aria-label="问题索引"><a href="#fu-001">FU-001 搜索框</a><a href="#fu-002">FU-002 Hover / Muted</a><a href="#fu-003">FU-003 真实视口</a><a href="#fu-004">FU-004/005 归档证据</a><a href="#fu-006">FU-006 文案范围</a></nav>
+  <main>
+    <section class="issue" id="fu-001">
+      <div class="issue-head"><h2>FU-001 · 七个真实页面搜索框边界达到 3:1</h2><span class="badge">High</span></div>
+      <p class="meta">作品库、市场、管理台、连接器、记忆、定时任务、技能 · 1440×900 · 浅色与深色</p>
+      <p class="result">验收：七页实际计算边界对比度均不少于 3:1；普通分隔线没有整体加重。</p>
+      <div class="compare four"><figure><figcaption>作品库浅色修正前</figcaption><img src="before/artifacts-light.png" alt="作品库浅色修正前"></figure><figure><figcaption>作品库浅色修正后</figcaption><img src="after/artifacts-light.png" alt="作品库浅色修正后"></figure><figure><figcaption>作品库深色修正前</figcaption><img src="before/artifacts-dark.png" alt="作品库深色修正前"></figure><figure><figcaption>作品库深色修正后</figcaption><img src="after/artifacts-dark.png" alt="作品库深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>市场浅色修正前</figcaption><img src="before/market-light.png" alt="市场浅色修正前"></figure><figure><figcaption>市场浅色修正后</figcaption><img src="after/market-light.png" alt="市场浅色修正后"></figure><figure><figcaption>市场深色修正前</figcaption><img src="before/market-dark.png" alt="市场深色修正前"></figure><figure><figcaption>市场深色修正后</figcaption><img src="after/market-dark.png" alt="市场深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>管理台浅色修正前</figcaption><img src="before/admin-light.png" alt="管理台浅色修正前"></figure><figure><figcaption>管理台浅色修正后</figcaption><img src="after/admin-light.png" alt="管理台浅色修正后"></figure><figure><figcaption>管理台深色修正前</figcaption><img src="before/admin-dark.png" alt="管理台深色修正前"></figure><figure><figcaption>管理台深色修正后</figcaption><img src="after/admin-dark.png" alt="管理台深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>连接器浅色修正前</figcaption><img src="before/connectors-light.png" alt="连接器浅色修正前"></figure><figure><figcaption>连接器浅色修正后</figcaption><img src="after/connectors-light.png" alt="连接器浅色修正后"></figure><figure><figcaption>连接器深色修正前</figcaption><img src="before/connectors-dark.png" alt="连接器深色修正前"></figure><figure><figcaption>连接器深色修正后</figcaption><img src="after/connectors-dark.png" alt="连接器深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>记忆浅色修正前</figcaption><img src="before/memory-light.png" alt="记忆浅色修正前"></figure><figure><figcaption>记忆浅色修正后</figcaption><img src="after/memory-light.png" alt="记忆浅色修正后"></figure><figure><figcaption>记忆深色修正前</figcaption><img src="before/memory-dark.png" alt="记忆深色修正前"></figure><figure><figcaption>记忆深色修正后</figcaption><img src="after/memory-dark.png" alt="记忆深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>定时任务浅色修正前</figcaption><img src="before/cron-light.png" alt="定时任务浅色修正前"></figure><figure><figcaption>定时任务浅色修正后</figcaption><img src="after/cron-light.png" alt="定时任务浅色修正后"></figure><figure><figcaption>定时任务深色修正前</figcaption><img src="before/cron-dark.png" alt="定时任务深色修正前"></figure><figure><figcaption>定时任务深色修正后</figcaption><img src="after/cron-dark.png" alt="定时任务深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>技能浅色修正前</figcaption><img src="before/skills-light.png" alt="技能浅色修正前"></figure><figure><figcaption>技能浅色修正后</figcaption><img src="after/skills-light.png" alt="技能浅色修正后"></figure><figure><figcaption>技能深色修正前</figcaption><img src="before/skills-dark.png" alt="技能深色修正前"></figure><figure><figcaption>技能深色修正后</figcaption><img src="after/skills-dark.png" alt="技能深色修正后"></figure></div>
+    </section>
+
+    <section class="issue" id="fu-002">
+      <div class="issue-head"><h2>FU-002 · Hover、Muted 背景与 GenUI 组合控件</h2><span class="badge">High</span></div>
+      <p class="meta">市场搜索 hover、GenUI 标签、原生 input/select/textarea · 浅色与深色</p>
+      <p class="result">验收：hover 不使用低对比回退；错误、focus、disabled 语义保留。</p>
+      <div class="compare four"><figure><figcaption>市场 hover 浅色修正前</figcaption><img src="before/market-light-hover.png" alt="市场 hover 浅色修正前"></figure><figure><figcaption>市场 hover 浅色修正后</figcaption><img src="after/market-light-hover.png" alt="市场 hover 浅色修正后"></figure><figure><figcaption>市场 hover 深色修正前</figcaption><img src="before/market-dark-hover.png" alt="市场 hover 深色修正前"></figure><figure><figcaption>市场 hover 深色修正后</figcaption><img src="after/market-dark-hover.png" alt="市场 hover 深色修正后"></figure></div>
+      <div class="compare four"><figure><figcaption>GenUI 标签浅色修正前</figcaption><img src="before/tags-light.png" alt="GenUI 标签浅色修正前"></figure><figure><figcaption>GenUI 标签浅色修正后</figcaption><img src="after/tags-light.png" alt="GenUI 标签浅色修正后"></figure><figure><figcaption>GenUI 标签深色修正前</figcaption><img src="before/tags-dark.png" alt="GenUI 标签深色修正前"></figure><figure><figcaption>GenUI 标签深色修正后</figcaption><img src="after/tags-dark.png" alt="GenUI 标签深色修正后"></figure></div>
+      <table><thead><tr><th>背景</th><th>浅色默认</th><th>浅色 hover</th><th>深色默认</th><th>深色 hover</th></tr></thead><tbody><tr><td><code>--background</code></td><td>3.39:1</td><td>4.46:1</td><td>4.16:1</td><td>6.34:1</td></tr><tr><td><code>--muted</code></td><td>3.25:1</td><td>4.27:1</td><td>3.89:1</td><td>5.93:1</td></tr><tr><td><code>--secondary</code></td><td>3.09:1</td><td>4.06:1</td><td>3.55:1</td><td>5.42:1</td></tr></tbody></table>
+    </section>
+
+    <section class="issue" id="fu-003">
+      <div class="issue-head"><h2>FU-003 · 390px 使用真实 CSS viewport</h2><span class="badge">Medium</span></div>
+      <table><thead><tr><th>项目</th><th>修正前</th><th>修正后</th></tr></thead><tbody><tr><td>视口设置</td><td><code>--window-size=390,844</code> 实测 innerWidth=500；部分用例只设置 #app 宽度</td><td>CDP <code>Emulation.setDeviceMetricsOverride</code></td></tr><tr><td>宽度断言</td><td>未统一断言真实 viewport</td><td><code>innerWidth === width</code></td></tr><tr><td>页面溢出</td><td>未覆盖 document 级宽度</td><td><code>documentElement.scrollWidth &lt;= innerWidth</code></td></tr><tr><td>应用外壳</td><td>部分场景只挂单页组件</td><td>对话 390px、应用外壳 768px 均使用真实 CDP 视口</td></tr></tbody></table>
+    </section>
+
+    <section class="issue" id="fu-004">
+      <div class="issue-head"><h2>FU-004 / FU-005 · 归档和证据准确性</h2><span class="badge" style="background:#eff6ff;color:#1d4ed8">Medium + Low</span></div>
+      <p class="result">归档任务已区分“已审计、无改动”和“已实施”。三项 PR 复核修复明确写为 3 个自动浏览器回归覆盖，没有伪造历史视觉图证。</p>
+    </section>
+
+    <section class="issue" id="fu-006">
+      <div class="issue-head"><h2>FU-006 · VH-008 信息范围恢复</h2><span class="badge" style="background:#f0fdf4;color:#166534">Low</span></div>
+      <p class="result">修正后恢复“填 100 万表示每人各有 100 万，不是全组共用”和“与用量页那张表一致”；规则区仍保持受宽度约束的紧凑布局。</p>
+    </section>
+  </main>
+  <footer>截图由项目内 Chromium 对真实 Vue 组件和 CSS 生成；修正前来自 d90bce5，修正后来自本分支。</footer>
+</body>
+</html>

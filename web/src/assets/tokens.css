@@ -20,9 +20,10 @@
   --border: #e4e4e7;
   /*
     交互控件需要靠边界识别自己，不能和普通分隔线共用同一档低对比灰。
-    44% 前景混合在两套主题下都能超过 3:1，同时仍保持克制。
+    对最亮的 --secondary 也要超过 3:1；hover 再提高一档，不回落成 --border。
   */
-  --control-border: #949494;
+  --control-border: #8b8b8f;
+  --control-border-hover: #77777b;
   --accent: #6366f1;
   --destructive: #b42318;
   --success: #15803d;
@@ -77,6 +78,7 @@
   --muted-foreground: #a1a1aa;
   --border: #27272b;
   --control-border: #737375;
+  --control-border-hover: #929296;
   --accent: #818cf8;
   --destructive: #f97066;
   --success: #4ade80;
