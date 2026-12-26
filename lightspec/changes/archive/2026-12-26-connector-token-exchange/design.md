@@ -53,6 +53,13 @@ Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 aud
 - advisory lock 内的 token store 读写全部走同一事务连接（tx），避免持锁事务再向共享 pool 借第二条连接。
 - IdP 无 revocation endpoint 时默认保留本地记录并让登出返回 502；`MCP_TOKEN_ALLOW_LOCAL_LOGOUT=1` 才允许 local-only 登出。
 
+## 部署与产品约束
+
+- **每用户单 token**：`oidc-tokens` 以 username 为 key；同一用户多设备共享一份自动授权凭证，后登录覆盖先登录，logout/禁用会影响该用户所有自动授权。若要求多设备互不影响，需改为 username+session/browser 分区。
+- **logout 语义**：清理服务端 IdP 令牌并尽力 RFC 7009 撤销 refresh token，前端清本地 JWT；平台签发的 Bearer JWT 不主动吊销，依赖其 TTL。若产品要求 logout 后旧 JWT 立即失效，需要增加 tokenVersion/session 撤销。
+- **共享 audience**：只允许同一信任域的连接器共用；存在高/低信任混合时必须拆独立 audience/client。
+- **local-only 开关**：`MCP_TOKEN_ALLOW_LOCAL_LOGOUT` 只覆盖“IdP 无 revocation endpoint”这一种失败；OIDC 配置缺失或 issuer/client 切换导致无法撤销时仍 fail closed 并保留记录。
+
 回落：
 
 - Keycloak 未开 token-exchange、用户登录时未拿到 refresh_token（如未配 `offline_access`，会话过期后）、

@@ -90,7 +90,7 @@ test('用户 access_token 过期时先用 refresh_token 静默续期，再交换
   let clock = Date.now()
   const calls = stubKeycloak(t, body => {
     if (body.grant_type === 'refresh_token') {
-      return Response.json({ access_token: 'user-access-2', refresh_token: 'refresh-2', expires_in: 300, token_type: 'Bearer' })
+      return Response.json({ access_token: 'user-access-2', refresh_token: 'refresh-2', expires_in: 300, refresh_expires_in: 3600, token_type: 'Bearer' })
     }
     return Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
   })
@@ -109,6 +109,7 @@ test('用户 access_token 过期时先用 refresh_token 静默续期，再交换
   const saved = JSON.parse(createSecretBox({ passphrase: 'test-secret' }).open(sealed))
   assert.equal(saved.accessToken, 'user-access-2')
   assert.equal(saved.refreshToken, 'refresh-2')
+  assert.ok(saved.refreshExpiresAt > Date.now())
 })
 
 test('无令牌/无 refresh_token 回落，invalidate 后重新交换，用户之间隔离', async t => {
@@ -207,6 +208,80 @@ test('密钥轮换后旧记录读不到并被清理', async () => {
   })
   assert.equal(await rotated.accessToken('alice'), '')
   assert.equal(firstStorage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('callback 保存新 IdP token 后清掉旧 connector 缓存', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let count = 0
+  const calls = stubKeycloak(t, () => Response.json({ access_token: `connector-${++count}`, token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-1', refreshToken: 'refresh-1', expiresAt: Date.now() + 300_000 })
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+  assert.equal(calls.length, 1)
+
+  await broker.saveUserTokens('alice', { accessToken: 'user-2', refreshToken: 'refresh-2', expiresAt: Date.now() + 300_000 })
+  assert.equal(await broker.accessToken('alice'), 'connector-2')
+  assert.equal(calls.length, 2)
+})
+
+test('refresh 过期但 access 仍有效时先用完 access，access 过期后清理', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  let refreshCalls = 0
+  stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') { refreshCalls++; return Response.json({ error: 'invalid_grant' }, { status: 400 }) }
+    return Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+  await broker.saveUserTokens('alice', {
+    accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 120_000, refreshExpiresAt: clock + 1,
+  })
+  assert.equal(await broker.accessToken('alice'), 'connector-token')
+  assert.equal(refreshCalls, 0)
+  clock += 200_000
+  broker.invalidate('alice')
+  assert.equal(await broker.accessToken('alice'), '')
+  assert.equal(refreshCalls, 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('logout 先撤销 IdP refresh token；无 revocation endpoint 且未允许 local-only 时保留记录并抛错', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let revocationAvailable = true
+  const revoked = []
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    if (String(target) === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({
+        issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: tokenEndpoint, jwks_uri: `${issuer}/keys`,
+        ...(revocationAvailable ? { revocation_endpoint: `${issuer}/revoke` } : {}),
+      })
+    }
+    if (String(target) === `${issuer}/revoke`) {
+      revoked.push(Object.fromEntries(new URLSearchParams(init.body)))
+      return new Response('', { status: 200 })
+    }
+    throw new Error(`unexpected provider request: ${target}`)
+  })
+  const strict = config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: false } } })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: strict, storage, logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh-1', expiresAt: Date.now() + 300_000 })
+  await broker.clearUserTokens('alice')
+  assert.equal(revoked[0].token, 'refresh-1')
+  assert.equal(revoked[0].token_type_hint, 'refresh_token')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+
+  revocationAvailable = false
+  clearDiscoveryCache()
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh-2', expiresAt: Date.now() + 300_000 })
+  await assert.rejects(broker.clearUserTokens('alice'), /revocation endpoint/)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
 })
 
 test('账号清理（generation 变化）后在途 refresh 结果不会写回', async t => {

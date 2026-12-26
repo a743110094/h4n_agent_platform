@@ -44,3 +44,7 @@
 - [x] 4.28 账号禁用 revocation 失败映射为上游 502，而不是 400。
 - [x] 4.29 refresh 轮换写回 refreshExpiresAt，并在 accessToken 入口按真实 refresh TTL 提前失效。
 - [x] 4.30 401 重试成功后才丢弃原始 401 body；二次失败保留完整原始响应。
+- [x] 4.31 callback 保存新 IdP token 后清空该用户 connector cache，并补回归测试。
+- [x] 4.32 refresh 过期但 access 仍有效时先使用 access；access 过期后再清理，含 30s skew。
+- [x] 4.33 补 revocation endpoint 成功、缺 endpoint fail closed、refreshExpiresAt 写回测试。
+- [x] 4.34 补 web logout 失败/成功测试；在 design 中明确每用户单 token、local-only logout、共享 audience 部署约束。

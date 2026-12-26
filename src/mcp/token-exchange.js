@@ -252,13 +252,14 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
     }
     if (store) {
       const ok = await write(store)
-      if (ok) negative.delete(cacheKey(username, cfg))
+      // 登录回调写入新 IdP 令牌后必须清掉该用户旧的 connector 缓存，否则会继续返回旧 token
+      if (ok) invalidate(username)
       return ok
     }
     // 登录回调写入与 refresh/logout 串行，避免并发 callback/logout 互相覆盖
     return withRefreshLock(username, cfg, async txStore => {
       const ok = await write(txStore)
-      if (ok) negative.delete(cacheKey(username, cfg))
+      if (ok) invalidate(username)
       return ok
     })
   }
@@ -368,12 +369,15 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
   }
 
   async function ensureUserAccessToken(store, username, stored, cfg, guard, { force = false } = {}) {
-    if (stored.refreshExpiresAt && stored.refreshExpiresAt <= now()) {
+    const accessUsable = Boolean(stored.accessToken && stored.expiresAt - EXPIRY_SKEW_MS > now())
+    if (stored.refreshExpiresAt && stored.refreshExpiresAt - EXPIRY_SKEW_MS <= now()) {
+      // refresh 过期但 access 仍有效：先用完当前 access token，别提前牺牲可用性
+      if (accessUsable) return stored
       await store.casTake(username, stored.sealed)
       invalidate(username)
       return null
     }
-    if (!force && stored.accessToken && stored.expiresAt - EXPIRY_SKEW_MS > now()) return stored
+    if (!force && accessUsable) return stored
     if (!stored.refreshToken) return null
     return refreshStored(store, username, stored, cfg, guard)
   }
