@@ -1,0 +1,39 @@
+## 方案
+
+Keycloak 侧一次性配置：开启 token-exchange 特性，建一个共享 audience client（如 `mcp-connectors`），
+允许平台 client 以用户令牌换取该 audience 的令牌。之后接入新连接器只需在平台登记 URL，
+不再改 Keycloak。
+
+服务端数据流：
+
+1. OIDC 回调：`handleCallback` 在验签后一并返回 `access_token` / `refresh_token` / 过期时间；
+   `server.js` 把令牌按 username 加密存入 `oidc-tokens` 集合（`secret-box`，`LLM_CONFIG_SECRET`）。
+2. 连接器令牌 broker（`src/mcp/token-exchange.js`）：
+   - 读用户令牌；access_token 过期则用 refresh_token 走 refresh 授权，更新存储；
+   - 用 `genericGrantRequest`（`openid-client` 原生支持 `urn:ietf:params:oauth:grant-type:token-exchange`）
+     向 Keycloak 换目标 audience 令牌，携带 `subject_token`、`subject_token_type`、
+     `requested_token_type`、`audience`、可选 `scope`；
+   - 交换结果只放进程内缓存（含过期时间，提前 30s 视为过期），不落库、不出进程；
+   - `invalidate(username)` 清缓存，下次请求重新换。
+3. MCP 运行时（`src/agent/mcp.js`）：`createTransport` 的 fetch 包装在每次请求前注入
+   `Authorization: Bearer <交换令牌>`：
+   - 连接器已配置静态 `Authorization` 或 `x-api-key` 时不注入、不覆盖；
+   - 交换未开启、用户无令牌或交换报错时不注入，沿用现有 `authProvider`，行为与改动前一致；
+   - 带交换令牌的请求收到 401 时失效缓存、重新换取并重试一次（请求体为流时不重试，避免二次消费）。
+
+开关与配置（`mcp.token_exchange.*`）：
+
+- `enabled`：默认 `false`；关闭时运行时完全不读用户令牌。
+- `audience`：交换目标 audience（Keycloak 里共享的 connector client id）；开启时必填。
+- `scope`：可选，进一步收窄换取令牌的 scope。
+
+安全：
+
+- IdP/连接器令牌只存在服务端加密存储和进程内存；接口、SSE、日志、前端一律不出现令牌。
+- 换取令牌短 TTL 且限定 audience，过期即重换；401 即视为失效。
+- 存储按 username 分区，不同用户之间互不可见（沿用 `storage.mapFor` 隔离）。
+
+回落：
+
+- Keycloak 未开 token-exchange、用户登录时未拿到 refresh_token（如未配 `offline_access`，会话过期后）、
+  或交换被拒：broker 抛错/返回空，运行时保持原有 401 challenge → `/connectors` 手动授权路径。

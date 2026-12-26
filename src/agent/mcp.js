@@ -96,7 +96,57 @@ export async function fetchMcpResponse(url, init, logger, runId) {
   return response
 }
 
-export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {
+/** 连接器是否已有静态凭据头（Authorization / X-API-Key）。有就不交换、不覆盖 */
+function hasCredentialHeader(headers) {
+  if (!headers) return false
+  const names = new Headers(headers)
+  return names.has('authorization') || names.has('x-api-key')
+}
+
+/** 合并配置头与本次请求头；缺凭据头时补上交换得到的 Bearer 令牌 */
+function requestWithToken(init, approvedHeaders, token) {
+  const headers = new Headers(approvedHeaders ?? {})
+  if (init.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value))
+  if (!headers.has('authorization') && !headers.has('x-api-key')) headers.set('Authorization', `Bearer ${token}`)
+  return { ...init, headers }
+}
+
+/**
+ * 连接器请求的 fetch 包装：没有静态凭据时自动带上 RFC 8693 交换来的短时令牌。
+ * 交换未开启/用户没令牌/交换失败一律落回原路径（现有 MCP OAuth），不阻断这一轮。
+ */
+export async function fetchWithConnectorToken(url, init, { approved, tokenBroker, username, runId, logger }) {
+  const input = init ?? {}
+  if (hasCredentialHeader(approved.headers) || hasCredentialHeader(input.headers) || tokenBroker?.enabled?.() !== true) {
+    return fetchMcpResponse(url, input, logger, runId)
+  }
+  let token = ''
+  try {
+    token = await tokenBroker.accessToken(username)
+  } catch (error) {
+    logger?.warn?.('连接器令牌交换失败，回落到 MCP OAuth', { runId, err: error?.message })
+  }
+  if (!token) return fetchMcpResponse(url, input, logger, runId)
+
+  const base = { ...input, redirect: 'error' }
+  const response = await fetchMcpResponse(url, requestWithToken(base, approved.headers, token), logger, runId)
+  if (response.status !== 401) return response
+  // 流式请求体无法重放；仍交给上层按现有 OAuth challenge 流程处理
+  if (typeof ReadableStream !== 'undefined' && input.body instanceof ReadableStream) return response
+
+  tokenBroker.invalidate?.(username)
+  let fresh = ''
+  try {
+    fresh = await tokenBroker.accessToken(username)
+  } catch (error) {
+    logger?.warn?.('连接器令牌重换失败', { runId, err: error?.message })
+  }
+  if (!fresh || fresh === token) return response
+  try { await response.body?.cancel?.() } catch { /* 旧响应已无用，取消失败不影响重试 */ }
+  return fetchMcpResponse(url, requestWithToken(base, approved.headers, fresh), logger, runId)
+}
+
+export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth, tokenBroker = null, username, agentDir, startupWaitMs, logger, mcpOnly = false }) {
   const servers = toMcpEntries(mcpServers, allowedUrls, logger)
   if (mcpOnly) {
     if (!servers.length || servers.length !== Object.keys(mcpServers).length) {
@@ -123,7 +173,7 @@ export async function buildMcpExtensions({ runId, mcpServers, allowedUrls, oauth
         authProvider: oauth?.provider({ username, server: name, serverUrl: approved.url, onChallenge(challenge) { oauth.challenges.set(`${username}:${name}`, challenge) } }),
         fetch(url, init) {
           if (String(url) !== approved.url) throw new Error('Unapproved MCP request')
-          return fetchMcpResponse(url, init, logger, runId)
+          return fetchWithConnectorToken(url, init, { approved, tokenBroker, username, runId, logger })
         },
       })
     },

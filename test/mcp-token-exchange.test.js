@@ -1,0 +1,165 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createConnectorTokenBroker } from '../src/mcp/token-exchange.js'
+import { clearDiscoveryCache } from '../src/identity/oidc.js'
+import { createSecretBox } from '../src/credentials/secret-box.js'
+
+const issuer = 'https://kc.example/realms/main'
+const tokenEndpoint = `${issuer}/protocol/openid-connect/token`
+const exchangeGrant = 'urn:ietf:params:oauth:grant-type:token-exchange'
+const silent = { warn() {} }
+
+function config(overrides = {}) {
+  return {
+    llm: { configSecret: 'test-secret' },
+    auth: { oidc: { enabled: true, issuer, clientId: 'agentpod', clientSecret: 's3cret', redirectUri: 'https://app.example/v1/auth/oidc/callback', scopes: 'openid profile email' } },
+    mcp: { tokenExchange: { enabled: true, audience: 'mcp-connectors', scope: 'connectors' } },
+    ...overrides,
+  }
+}
+
+function memoryStorage() {
+  const maps = new Map()
+  function mapFor(collection, owner) {
+    const key = `${collection}\0${owner}`
+    if (!maps.has(key)) maps.set(key, new Map())
+    const rows = maps.get(key)
+    return {
+      async get(id) { return rows.get(id) },
+      async put(id, value) { rows.set(id, structuredClone(value)) },
+      async take(id) { const row = rows.get(id); rows.delete(id); return row },
+    }
+  }
+  return { maps, mapFor, globalMap: collection => mapFor(collection, '') }
+}
+
+function stubKeycloak(t, reply) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({
+        issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: tokenEndpoint, jwks_uri: `${issuer}/keys`,
+      })
+    }
+    if (String(url) === tokenEndpoint) {
+      const body = Object.fromEntries(new URLSearchParams(init.body))
+      calls.push(body)
+      return reply(body)
+    }
+    throw new Error(`unexpected provider request: ${url}`)
+  })
+  return calls
+}
+
+test('令牌交换使用 RFC 8693 参数并缓存，过期后重换', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  let count = 0
+  const calls = stubKeycloak(t, () => Response.json({
+    access_token: `connector-${++count}`, token_type: 'Bearer', expires_in: 120,
+  }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000 })
+
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+  const [exchange] = calls
+  assert.equal(exchange.grant_type, exchangeGrant)
+  assert.equal(exchange.subject_token, 'user-access')
+  assert.equal(exchange.subject_token_type, 'urn:ietf:params:oauth:token-type:access_token')
+  assert.equal(exchange.requested_token_type, 'urn:ietf:params:oauth:token-type:access_token')
+  assert.equal(exchange.audience, 'mcp-connectors')
+  assert.equal(exchange.scope, 'connectors')
+  assert.equal(exchange.client_id, 'agentpod')
+
+  // 缓存命中：不再打 token 端点
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+  assert.equal(calls.length, 1)
+
+  // 过了换取令牌的 TTL：重新换，但用户 access_token 仍有效，不触发 refresh
+  clock += 200_000
+  assert.equal(await broker.accessToken('alice'), 'connector-2')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].grant_type, exchangeGrant)
+})
+
+test('用户 access_token 过期时先用 refresh_token 静默续期，再交换', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  const calls = stubKeycloak(t, body => {
+    if (body.grant_type === 'refresh_token') {
+      return Response.json({ access_token: 'user-access-2', refresh_token: 'refresh-2', expires_in: 300, token_type: 'Bearer' })
+    }
+    return Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 })
+  })
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access-1', refreshToken: 'refresh-1', expiresAt: clock + 10_000 })
+
+  assert.equal(await broker.accessToken('alice'), 'connector-token')
+  assert.equal(calls[0].grant_type, 'refresh_token')
+  assert.equal(calls[0].refresh_token, 'refresh-1')
+  assert.equal(calls[1].grant_type, exchangeGrant)
+  assert.equal(calls[1].subject_token, 'user-access-2')
+
+  // 续期后的令牌写回加密存储，下次刷新用新的 refresh_token
+  const sealed = storage.maps.get('oidc-tokens\0alice').get('token').sealed
+  const saved = JSON.parse(createSecretBox({ passphrase: 'test-secret' }).open(sealed))
+  assert.equal(saved.accessToken, 'user-access-2')
+  assert.equal(saved.refreshToken, 'refresh-2')
+})
+
+test('无令牌/无 refresh_token 回落，invalidate 后重新交换，用户之间隔离', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let clock = Date.now()
+  let count = 0
+  const calls = stubKeycloak(t, () => Response.json({
+    access_token: `connector-${++count}`, token_type: 'Bearer', expires_in: 120,
+  }))
+  const storage = memoryStorage()
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: silent, now: () => clock })
+
+  assert.equal(await broker.accessToken('nobody'), '')
+  assert.equal(calls.length, 0)
+
+  // 用户只有 access_token、没有 refresh_token：过期后无法续期 → 回落
+  await broker.saveUserTokens('bob', { accessToken: 'old', expiresAt: clock + 1000 })
+  assert.equal(await broker.accessToken('bob'), '')
+  assert.equal(calls.length, 0)
+
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', refreshToken: 'refresh', expiresAt: clock + 300_000 })
+  assert.equal(await broker.accessToken('alice'), 'connector-1')
+  assert.equal(await broker.accessToken('bob'), '')
+  assert.equal(calls.length, 1)
+
+  // 401 → invalidate → 重新交换
+  broker.invalidate('alice')
+  assert.equal(await broker.accessToken('alice'), 'connector-2')
+  assert.equal(calls.length, 2)
+})
+
+test('开关关闭时不交换；交换失败抛错且不缓存坏结果', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  let fail = true
+  const calls = stubKeycloak(t, () => fail
+    ? Response.json({ error: 'access_denied', error_description: 'Client not allowed to exchange' }, { status: 403 })
+    : Response.json({ access_token: 'connector-token', token_type: 'Bearer', expires_in: 120 }))
+
+  const disabled = createConnectorTokenBroker({ config: config({ mcp: { tokenExchange: { enabled: false, audience: 'mcp-connectors' } } }), storage: memoryStorage(), logger: silent })
+  await disabled.saveUserTokens('alice', { accessToken: 'user-access', expiresAt: Date.now() + 300_000 })
+  assert.equal(disabled.enabled(), false)
+  assert.equal(await disabled.accessToken('alice'), '')
+  assert.equal(calls.length, 0)
+
+  const broker = createConnectorTokenBroker({ config: config(), storage: memoryStorage(), logger: silent })
+  await broker.saveUserTokens('alice', { accessToken: 'user-access', expiresAt: Date.now() + 300_000 })
+  await assert.rejects(broker.accessToken('alice'), error => error?.error === 'access_denied')
+  assert.equal(calls.length, 1)
+  fail = false
+  assert.equal(await broker.accessToken('alice'), 'connector-token')
+  assert.equal(calls.length, 2)
+})

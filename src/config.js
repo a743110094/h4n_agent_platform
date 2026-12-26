@@ -521,6 +521,16 @@ export function loadConfig({ cwd = process.cwd(), env = process.env, deferAuthSe
       oauthCallbackUrl: str(env.MCP_OAUTH_CALLBACK_URL, 'https://agent-test.emxee.vip/v1/mcp/oauth/callback'),
       oauthClientId: str(env.MCP_OAUTH_CLIENT_ID, 'emxee-connector-client'),
       oauthClientName: str(env.MCP_OAUTH_CLIENT_NAME, 'AgentPod'),
+      /**
+       * 连接器令牌自动交换（RFC 8693）：用 OIDC 登录留存的用户令牌向 Keycloak 换
+       * 目标 audience 的短时令牌，运行时直接注入连接器请求，用户无需手动点授权。
+       * 关闭/失败时回落到现有 MCP OAuth 流程。
+       */
+      tokenExchange: {
+        enabled: bool(env.MCP_TOKEN_EXCHANGE_ENABLED, false),
+        audience: str(env.MCP_TOKEN_EXCHANGE_AUDIENCE, ''),
+        scope: str(env.MCP_TOKEN_EXCHANGE_SCOPE, ''),
+      },
     },
 
     cron: {
@@ -913,6 +923,9 @@ export function validate(config, deferAuthSettings = false, { deploymentOnly = f
   }
   if (!(config.mcp.startupWaitMs >= 0 && config.mcp.startupWaitMs <= 120_000)) {
     errors.push(`MCP_STARTUP_WAIT_MS 必须落在 0~120000 毫秒，当前 ${config.mcp.startupWaitMs}`)
+  }
+  if (config.mcp.tokenExchange?.enabled && !String(config.mcp.tokenExchange.audience || '').trim()) {
+    errors.push('开启 MCP_TOKEN_EXCHANGE_ENABLED 时必须设置 MCP_TOKEN_EXCHANGE_AUDIENCE')
   }
 
   }

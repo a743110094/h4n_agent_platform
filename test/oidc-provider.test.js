@@ -32,7 +32,7 @@ test('OIDC authorization and callback with a controlled provider', async t => {
         const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(claims)}`
         const signature = sign('RSA-SHA256', Buffer.from(payload), key.privateKey)
         if (corruptSignature) signature[0] ^= 1
-        return Response.json({ access_token: 'access', token_type: 'Bearer',
+        return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 300, token_type: 'Bearer',
           id_token: `${payload}.${signature.toString('base64url')}` })
       }
       default: throw new Error(`unexpected provider request: ${url}`)
@@ -64,6 +64,9 @@ test('OIDC authorization and callback with a controlled provider', async t => {
         assert.equal(identity.nickname, '测试员')
         assert.equal(identity.oidcId, 'subject')
         assert.equal(identity.claims.nonce, nonce)
+        assert.equal(identity.tokens.accessToken, 'access')
+        assert.equal(identity.tokens.refreshToken, 'refresh')
+        assert.ok(identity.tokens.expiresAt > Date.now())
       } else {
         await assert.rejects(result, err => new RegExp(scenario, 'i').test(`${err.message} ${err.cause?.message}`))
       }

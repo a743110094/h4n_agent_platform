@@ -121,7 +121,51 @@ export async function handleCallback({ issuer, clientId, clientSecret, redirectU
     // 静默回退会让人以为 id_claim 配成 email 生效了，实际一直是 sub。
     oidcId: pickClaim(claims, idClaim, ID_MAX),
     claims,
+    // 供服务端换取连接器令牌用。**只留在服务端**，调用方负责加密留存、不得下发浏览器或写日志。
+    tokens: tokenBundle(tokens),
   }
+}
+
+/** 把 openid-client 的令牌响应收成平台内部形状；缺字段一律降级为空/0，而不是猜一个值。 */
+function tokenBundle(tokens) {
+  const accessToken = typeof tokens?.access_token === 'string' ? tokens.access_token : ''
+  const refreshToken = typeof tokens?.refresh_token === 'string' ? tokens.refresh_token : ''
+  const expiresIn = Number(tokens?.expires_in)
+  return {
+    accessToken,
+    refreshToken,
+    expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : 0,
+    scope: typeof tokens?.scope === 'string' ? tokens.scope : '',
+  }
+}
+
+export const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange'
+export const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token'
+
+/**
+ * 用 refresh_token 续期用户的 IdP access_token。
+ * 失败一律抛错（调用方决定回落），不在这里吞掉。
+ */
+export async function refreshOidcTokens({ issuer, clientId, clientSecret, refreshToken }) {
+  const config = await getConfig({ issuer, clientId, clientSecret })
+  const tokens = await oidc.refreshTokenGrant(config, refreshToken)
+  return tokenBundle(tokens)
+}
+
+/**
+ * RFC 8693 Token Exchange：用用户的 IdP access_token 换取目标 audience 的短时令牌。
+ * 需求方拿到的令牌与平台登录令牌隔离，只能用于声明的 audience。
+ */
+export async function exchangeAccessToken({ issuer, clientId, clientSecret, subjectToken, audience, scope }) {
+  const config = await getConfig({ issuer, clientId, clientSecret })
+  const tokens = await oidc.genericGrantRequest(config, TOKEN_EXCHANGE_GRANT_TYPE, {
+    subject_token: subjectToken,
+    subject_token_type: ACCESS_TOKEN_TYPE,
+    requested_token_type: ACCESS_TOKEN_TYPE,
+    audience,
+    ...(scope ? { scope } : {}),
+  })
+  return tokenBundle(tokens)
 }
 
 /**
