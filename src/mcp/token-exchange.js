@@ -293,6 +293,9 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
           throw new Error('IdP 令牌记录无法解密，无法撤销；已保留本地记录')
         }
       }
+      if (saved && saved.keyId !== keyId) {
+        throw new Error('IdP 令牌记录 keyId 不匹配，已隔离保留；需恢复旧密钥或人工撤销')
+      }
       const revokeToken = saved?.refreshToken || saved?.accessToken || ''
       if (confirmedExpired(saved)) {
         // 两端都已过期，远端没有可撤销的有效凭证
@@ -336,6 +339,15 @@ export function createConnectorTokenBroker({ config, storage, logger = console, 
         } catch {
           // 无法撤销的旧密钥记录不能静默删除；保留下来等人工处理
           logger?.warn?.('OIDC 令牌清理跳过无法解密的记录，需人工撤销或恢复旧密钥', { username })
+          continue
+        }
+        if (saved?.keyId !== keyId) {
+          logger?.warn?.('OIDC 令牌清理跳过 keyId 不匹配的记录，需人工撤销或恢复旧密钥', { username })
+          continue
+        }
+        const cfg = settings()
+        if (saved?.issuer !== cfg.issuer || saved?.clientId !== cfg.clientId) {
+          logger?.warn?.('OIDC 令牌清理跳过 issuer/client 不匹配的记录，需人工撤销', { username })
           continue
         }
         const staleAt = Number(saved?.updatedAt) || (Number(saved?.refreshExpiresAt) || 0) || 0

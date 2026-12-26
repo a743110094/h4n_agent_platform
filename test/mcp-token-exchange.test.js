@@ -290,6 +290,61 @@ test('config epoch 变化会清掉负缓存', async t => {
   assert.equal(calls.length, 2)
 })
 
+test('可解密但 keyId 不匹配的记录在 logout/prune 中隔离保留', async () => {
+  const storage = memoryStorage()
+  const box = createSecretBox({ passphrase: 'test-secret' })
+  const stale = Date.now() - 40 * 24 * 60 * 60 * 1000
+  const sealed = box.seal(JSON.stringify({
+    keyId: 'stale-key', issuer, clientId: 'agentpod',
+    accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() - 1000, updatedAt: stale,
+  }))
+  await storage.mapFor('oidc-tokens', 'alice').put('token', { sealed })
+  const warnings = []
+  const broker = createConnectorTokenBroker({ config: config(), storage, logger: { warn: (...args) => warnings.push(args) } })
+  await assert.rejects(broker.clearUserTokens('alice'), /keyId/)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+  assert.equal(await broker.pruneExpired(), 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+  assert.ok(warnings.some(([message, meta]) => /keyId/.test(message) && meta?.username === 'alice'))
+})
+
+test('access-only 过期 logout 直接删除；未过期且无 endpoint 时保留并报错', async t => {
+  clearDiscoveryCache()
+  t.after(clearDiscoveryCache)
+  stubKeycloak(t, () => Response.json({ access_token: 'unused', token_type: 'Bearer', expires_in: 120 }))
+  const storage = memoryStorage()
+  const strict = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: false } } }), storage, logger: silent })
+
+  await strict.saveUserTokens('alice', { accessToken: 'expired-access', expiresAt: Date.now() - 1000 })
+  await strict.clearUserTokens('alice')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+
+  await strict.saveUserTokens('alice', { accessToken: 'valid-access', expiresAt: Date.now() + 300_000 })
+  await assert.rejects(strict.clearUserTokens('alice'), /revocation endpoint/)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+
+  const localOnly = createConnectorTokenBroker({ config: config({ mcp: { enabled: true, tokenExchange: { enabled: true, audience: 'mcp-connectors', servers: ['*'], allowLocalLogout: true } } }), storage, logger: silent })
+  await localOnly.clearUserTokens('alice')
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), false)
+})
+
+test('prune 跳过 issuer/client 不匹配的记录', async () => {
+  const storage = memoryStorage()
+  const first = createConnectorTokenBroker({ config: config(), storage, logger: silent })
+  const stale = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await first.saveUserTokens('alice', {
+    accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() - 1000, updatedAt: stale,
+  })
+  const warnings = []
+  const moved = createConnectorTokenBroker({
+    config: config({ auth: { oidc: { enabled: true, issuer: 'https://other.invalid/realms/main', clientId: 'agentpod', clientSecret: 's3cret', redirectUri: 'https://app.example/v1/auth/oidc/callback' } } }),
+    storage, logger: { warn: (...args) => warnings.push(args) },
+  })
+  assert.equal(await moved.pruneExpired(), 0)
+  assert.equal(storage.maps.get('oidc-tokens\0alice').has('token'), true)
+  assert.ok(warnings.some(([message, meta]) => /issuer\/client/.test(message) && meta?.username === 'alice'))
+})
+
 test('force refresh 成功：access 仍有效时也会真正 refresh 并用新 token 交换', async t => {
   clearDiscoveryCache()
   t.after(clearDiscoveryCache)

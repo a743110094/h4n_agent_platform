@@ -26,10 +26,10 @@
 - [x] 4.10 refresh 结果保存前重读存储，发现他副本已轮换则采用新值，避免覆盖。
 - [x] 4.11 `tools/call` 与流式请求体收到 401 不自动重试，保留原始 401 交给上层 OAuth challenge。
 - [x] 4.12 令牌记录更新/清理改为 JSONB payload CAS；in-flight refresh 用 config epoch + user generation 丢弃旧结果。
-- [x] 4.13 新增服务端 `POST /v1/auth/logout` 清理 IdP 令牌，前端登出调用；broker 每 6h 清理 30 天未更新记录。
-- [x] 4.14 记录增加 keyId；密钥变化时清理旧记录，`diagnostics()` 暴露非敏感密钥来源与缓存状态。
+- [x] 4.13 新增服务端 `POST /v1/auth/logout` 清理 IdP 令牌，前端登出调用；broker 每 6h 只清理确认已过期的记录，无法确认过期则隔离保留。
+- [x] 4.14 记录增加 keyId；密钥变化时旧记录隔离保留并告警，`diagnostics()` 暴露非敏感密钥来源与缓存状态。
 - [x] 4.15 allowlist 语义收紧为空=禁用、`*`=全部；`MCP_TOKEN_EXCHANGE_ENABLED` 非法值启动即报错。
-- [x] 4.16 keyId 不匹配、30 天过期、解密失败与 prune 清理全部改为条件删除，避免误删并发新令牌。
+- [x] 4.16 解密失败/keyId 不匹配/无法确认过期的记录隔离保留；仅确认过期或已撤销的记录条件删除，避免误删并发新令牌。
 - [x] 4.17 服务端登出清理失败返回 502；前端登出等待结果，失败时显示提示而不是静默清本地会话。
 - [x] 4.18 broker 启动即执行一次 prune；401 重试网络异常/二次失败保留原始 401。
 - [x] 4.19 新增真实 Postgres 双连接 CAS 回归（`MCP_PG_INTEGRATION=1` 时运行，默认跳过）。
@@ -59,3 +59,6 @@
 - [x] 4.43 issuer/client 不匹配、长期未更新但无法确认过期的记录改为隔离保留并告警；prune 只删除 access+refresh 都确认过期的记录。
 - [x] 4.44 补 issuer 切换保留、prune 保留/删除、generation/epoch 清负缓存测试。
 - [x] 4.45 修正 design 中“密钥轮换清理/prune 一律删除”的旧文案，与新 quarantine 语义一致。
+- [x] 4.46 clearUserTokens/prune 对可解密但 keyId 不匹配的记录复检并隔离保留。
+- [x] 4.47 补 access-only 已过期删除、未过期 502 保留、local-only 删除测试。
+- [x] 4.48 补 prune issuer/client 不匹配隔离保留测试；修正任务历史旧文案。
