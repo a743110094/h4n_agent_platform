@@ -24,6 +24,7 @@ import { assertEnum, normalizePage, parseTimeRange, text } from '../../audit/que
 import { ACTIONS, OBJECT_TYPES } from '../../audit/operations.js'
 import { TASK_TYPES } from '../../audit/task-runs.js'
 import { createUserDirectory } from '../../identity/user-directory.js'
+import { PAGE_MAX } from '../../persistence/page.js'
 
 const TASK_STATUSES = ['success', 'failed']
 
@@ -88,6 +89,19 @@ export function createAuditRoutes({
     })
   }
 
+  async function matchingUserIds(search) {
+    if (!search || typeof users?.page !== 'function') return []
+    const ids = []
+    let cursor = ''
+    for (;;) {
+      const found = await users.page({ cursor, limit: PAGE_MAX, search })
+      ids.push(...(found.items || []).map(user => user.username).filter(Boolean))
+      if (!found.hasMore || !found.nextCursor) break
+      cursor = found.nextCursor
+    }
+    return [...new Set(ids)]
+  }
+
   return async function handleAuditRoutes({ req, res, url, subject, sendJson }) {
     /**
      * 前缀匹配到这里是安全的：`/v1/admin/` 那一整块已经判过登录，
@@ -150,11 +164,13 @@ export function createAuditRoutes({
         startTime: params.get('startTime'),
         endTime: params.get('endTime'),
       })
+      const operator = text(params.get('operator'))
       const found = await taskRuns.page({
         taskId: text(params.get('taskId')),
         taskType: assertEnum(params.get('taskType'), TASK_TYPES, 'taskType'),
         status: assertEnum(params.get('status'), TASK_STATUSES, 'status'),
-        operator: text(params.get('operator')),
+        operator,
+        operatorIds: await matchingUserIds(operator),
         start,
         end,
         page: normalizePage({ page: params.get('page'), pageSize: params.get('pageSize') }),

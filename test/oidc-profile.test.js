@@ -76,6 +76,9 @@ test('OIDC 登录同步姓名、手机号和头像，缺失或非法值保留旧
 
 test('OIDC 资料 claim 配置默认取标准字段，空串可关闭', () => {
   const byCode = new Map(SCHEMA.map(item => [item.code, item]))
+  assert.deepEqual(byCode.get('auth.oidc.scopes').default.split(/\s+/).sort(), [
+    'email', 'openid', 'phone', 'profile',
+  ])
   assert.equal(byCode.get('auth.oidc.full_name_claim').default, 'name')
   assert.equal(byCode.get('auth.oidc.phone_claim').default, 'phone_number')
   assert.equal(byCode.get('auth.oidc.avatar_claim').default, 'picture')

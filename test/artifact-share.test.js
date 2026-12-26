@@ -188,6 +188,16 @@ test('公开分享和市场只返回作者姓名与头像摘要，不暴露账�
   assert.equal(publicText.includes('+8613800138000'), false)
 })
 
+test('公开市场按作者搜索时可匹配展示姓名，也保留原账号匹配', async () => {
+  const { id, token } = await shared()
+  assert.equal((await api.patch(`/v1/artifacts/${id}/share`, { market: true })).status, 200)
+
+  for (const keyword of ['作者小艾', 'u1']) {
+    const { items } = (await api.anon(`/v1/public/market?q=${encodeURIComponent(keyword)}`)).body
+    assert.deepEqual(items.map(item => item.token), [token], keyword)
+  }
+})
+
 describe('生成与撤销', () => {
   test('默认不分享 —— 作者不点，作品就没有任何对外的入口', async () => {
     const meta = await server.artifacts.create({

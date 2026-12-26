@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: OIDC 用户资料 claim 映射
-系统 SHALL 复用 `auth.oidc.nickname_claim`，并新增可配置的姓名、手机号和头像 claim，默认分别为 `name`、`phone_number` 和 `picture`；空串 SHALL 表示关闭该字段映射。系统 MUST NOT 在该字段缺失时隐式读取另一个 claim 来冒充配置结果。
+系统 SHALL 复用 `auth.oidc.nickname_claim`，并新增可配置的姓名、手机号和头像 claim，默认分别为 `name`、`phone_number` 和 `picture`；空串 SHALL 表示关闭该字段映射。默认请求 scope SHALL 包含 `profile`、`email` 和 `phone`，以覆盖姓名、头像、邮箱和标准手机号 claim；管理员显式配置时 MAY 覆盖默认值。系统 MUST NOT 在该字段缺失时隐式读取另一个 claim 来冒充配置结果。
 
 #### Scenario: 默认资料 claim
 - **WHEN** 管理员未修改新增配置，OIDC id_token 返回标准的姓名、手机号和头像 claim
-- **THEN** 系统分别使用 `name`、`phone_number` 和 `picture` 更新账号对应资料
+- **THEN** 授权请求包含 `phone` scope，系统分别使用 `name`、`phone_number` 和 `picture` 更新账号对应资料
 
 #### Scenario: 显式关闭映射
 - **WHEN** 管理员把姓名、手机号或头像 claim 配置为空串

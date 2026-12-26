@@ -621,6 +621,14 @@ describe('审计接口', () => {
         profiles[username] ? { ...profiles[username], role: roles[username] || profiles[username].role } : null
       )).filter(Boolean)
     },
+    async page({ search = '' } = {}) {
+      const keyword = String(search || '').trim().toLowerCase()
+      const items = Object.values(profiles).filter(profile => !keyword
+        || [profile.username, profile.nickname, profile.fullName].some(value => (
+          String(value || '').toLowerCase().includes(keyword)
+        )))
+      return { items, hasMore: false, nextCursor: '' }
+    },
   }
 
   beforeEach(async () => {
@@ -800,7 +808,7 @@ describe('审计接口', () => {
       avatarUrl: '',
     })
 
-    const runs = (await call('GET', '/v1/admin/audit/task-runs?operator=zhangsan')).body.items
+    const runs = (await call('GET', `/v1/admin/audit/task-runs?operator=${encodeURIComponent('张三')}`)).body.items
     assert.equal(runs[0].operatorName, '张三')
     assert.deepEqual(runs[0].operatorIdentity, {
       id: 'zhangsan',

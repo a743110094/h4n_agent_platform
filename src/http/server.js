@@ -1007,6 +1007,7 @@ export function createServer({
         const items = await shares.listMarket({
           q: url.searchParams.get('q') || '',
           kind: url.searchParams.get('kind') || '',
+          resolveAuthors: ids => userDirectory.resolve(ids),
         })
         const identities = await userDirectory.resolve(items.map(item => item.author))
         return sendJson(res, 200, {

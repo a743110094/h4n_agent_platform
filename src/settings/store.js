@@ -31,8 +31,8 @@ export const SCHEMA = [
     required: false, secret: false, description: '回调地址（如 https://app.example.com/v1/auth/oidc/callback）',
   },
   {
-    module: 'auth', code: 'auth.oidc.scopes', type: 'string', default: 'openid profile email',
-    required: false, secret: false, description: '请求的 scope（空格分隔）',
+    module: 'auth', code: 'auth.oidc.scopes', type: 'string', default: 'openid profile email phone',
+    required: false, secret: false, description: '请求的 scope（空格分隔；同步标准手机号需包含 phone）',
   },
   {
     module: 'auth', code: 'auth.oidc.username_claim', type: 'string', default: 'preferred_username',
